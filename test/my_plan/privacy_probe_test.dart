@@ -941,7 +941,7 @@ void main() {
     );
 
     testWidgets(
-      'renders 1-line helper microcopy, triggers auto-due & manual 立即检测 probe, and saves client_ipv6_enabled',
+      'shows shared privacy guidance, triggers auto-due & manual 立即检测 probe, and saves client_ipv6_enabled',
       (tester) async {
         final fakeRepo = _ProbeFakeRepo();
         var probeRuns = 0;
@@ -1009,13 +1009,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Concise 1-line helpers present, including IPv6 transport clarification.
-        expect(
-          find.textContaining('不影响客户端与节点间的 IPv6 传输'),
-          findsOneWidget,
-        );
-        expect(find.textContaining('防止 WebRTC 泄漏真实公网 IP'), findsOneWidget);
-        expect(find.textContaining('降低海外域名泄漏风险'), findsOneWidget);
+        expect(find.textContaining('可降低 IP 和域名泄漏风险'), findsOneWidget);
+        expect(find.textContaining('业务 IPv6 不影响与节点的连接'), findsOneWidget);
+        expect(find.text('立即检测'), findsOneWidget);
 
         // Auto-due probe ran on initial mount when cache had no report.
         expect(probeRuns, greaterThanOrEqualTo(2));
@@ -1148,7 +1144,7 @@ void main() {
             dnsQueriedHosts.add(host);
             if (host == defaultDomesticStunHost &&
                 type == InternetAddressType.IPv4) {
-              return [InternetAddress('120.92.1.1')];
+              return [InternetAddress('192.0.2.41')];
             }
             if (defaultDnsCheckDomains.contains(host)) {
               return [
@@ -1160,18 +1156,18 @@ void main() {
             return const [];
           },
           localIpv6Addresses: () async => [
-            InternetAddress('2408:8200:1111:2222::10'),
+            InternetAddress('2001:db8:1111:2222::10'),
           ],
           udpExchange: (addr, port, req, timeout) async {
             contacted.add('${addr.address}:$port');
-            if (addr.address == '120.92.1.1') {
+            if (addr.address == '192.0.2.41') {
               return _buildStunResponse(
                 txnId: txnId,
                 attributes: [
                   (
                     type: stunAttrXorMappedAddress,
                     value: _encodeXorMappedIpv4(
-                      InternetAddress('112.109.10.20'),
+                      InternetAddress('198.51.100.42'),
                       40001,
                     ),
                   ),
@@ -1245,7 +1241,7 @@ void main() {
           dnsLookupByType: (host, type) async {
             if (host == defaultDomesticStunHost &&
                 type == InternetAddressType.IPv4) {
-              return [InternetAddress('120.92.1.1')];
+              return [InternetAddress('192.0.2.41')];
             }
             if (defaultDnsCheckDomains.contains(host) &&
                 type == InternetAddressType.IPv4) {
@@ -1254,14 +1250,14 @@ void main() {
             return const [];
           },
           udpExchange: (addr, port, req, timeout) async {
-            if (addr.address == '120.92.1.1') {
+            if (addr.address == '192.0.2.41') {
               return _buildStunResponse(
                 txnId: txnId,
                 attributes: [
                   (
                     type: stunAttrXorMappedAddress,
                     value: _encodeXorMappedIpv4(
-                      InternetAddress('112.109.10.20'),
+                      InternetAddress('198.51.100.42'),
                       40001,
                     ),
                   ),
@@ -1345,7 +1341,7 @@ void main() {
           dnsLookupByType: (host, type) async {
             if (host == defaultDomesticStunHost &&
                 type == InternetAddressType.IPv4) {
-              return [InternetAddress('120.92.1.1')];
+              return [InternetAddress('192.0.2.41')];
             }
             if (defaultDnsCheckDomains.contains(host) &&
                 type == InternetAddressType.IPv4) {
@@ -1354,14 +1350,14 @@ void main() {
             return const [];
           },
           udpExchange: (addr, port, req, timeout) async {
-            if (addr.address == '120.92.1.1') {
+            if (addr.address == '192.0.2.41') {
               return _buildStunResponse(
                 txnId: txnId,
                 attributes: [
                   (
                     type: stunAttrXorMappedAddress,
                     value: _encodeXorMappedIpv4(
-                      InternetAddress('112.109.10.20'),
+                      InternetAddress('198.51.100.42'),
                       40001,
                     ),
                   ),

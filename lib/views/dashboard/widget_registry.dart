@@ -33,7 +33,9 @@ extension DashboardWidgetView on DashboardWidget {
     DashboardWidget.memoryInfo => AppGlyphs.memory,
   };
 
-  String label(BuildContext context) {
+  String label(BuildContext context, {bool managed = false}) {
+    if (managed && this == DashboardWidget.outboundMode) return '默认线路';
+    if (managed && this == DashboardWidget.proxyGroups) return '场景分流';
     final appLocalizations = context.appLocalizations;
     return switch (this) {
       DashboardWidget.currentOutbound => appLocalizations.status,

@@ -64,6 +64,22 @@ void main() {
     expect(nodes.first.isEgressCapable, isFalse);
     expect(nodes.first.supportsWarp, isFalse);
     expect(nodes.last.isEgressCapable, isTrue);
+    const route = MyPlanOutboundProfile(
+      id: 'line', name: 'Route', entryId: 'entry',
+      exitMode: 'egress', exitKind: 'managed', exitId: 'exit',
+    );
+    expect(legacy.canSelectOutbound(route), isTrue);
+    expect(empty.canSelectOutbound(route), isFalse);
+    final entryOnly = empty.copyWith(nodeOptions: const [
+      MyPlanRoutingTreeNodeOption(nodeId: 'entry', name: 'Entry'),
+    ]);
+    expect(entryOnly.canSelectOutbound(route), isFalse);
+    expect(entryOnly.copyWith(nodeOptions: [
+      ...entryOnly.nodeOptions,
+      const MyPlanRoutingTreeNodeOption(
+        nodeId: 'exit', name: 'Exit', role: 'egress',
+      ),
+    ]).canSelectOutbound(route), isTrue);
   });
 
   test(

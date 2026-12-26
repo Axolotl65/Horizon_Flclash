@@ -154,7 +154,16 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
   @override
   Widget build(BuildContext context) {
     final picker = widget.picker;
-    if (!picker && ref.watch(myPlanManagedActiveProvider)) {
+    if (ref.watch(myPlanManagedActiveProvider)) {
+      if (picker) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              ref.read(myPlanManagedActiveProvider) &&
+              ModalRoute.of(context)?.isCurrent == true) {
+            Navigator.of(context).maybePop();
+          }
+        });
+      }
       return Scaffold(
         resizeToAvoidBottomInset: false,
         title: context.appLocalizations.proxies,

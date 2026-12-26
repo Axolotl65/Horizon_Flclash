@@ -1,3 +1,5 @@
+import 'package:fl_clash/my_plan/profile_integrity.dart';
+import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/common/provider_reader.dart';
 import 'package:fl_clash/common/window.dart';
 import 'package:fl_clash/enum/enum.dart';
@@ -39,32 +41,111 @@ bool isHorizonManagedProfile({
   return false;
 }
 
+enum HorizonOwnership { ordinary, unverified, bound, current }
+
+HorizonOwnership horizonOwnership({
+  required Profile profile,
+  required MyPlanProfileBaseline? baseline,
+  required String? account,
+  required String? subscription,
+  required bool hint,
+}) {
+  if (baseline != null &&
+      baseline.profileId == profile.id &&
+      baseline.url == profile.url &&
+      baseline.accountKey.isNotEmpty) {
+    return baseline.accountKey == account
+        ? HorizonOwnership.current
+        : HorizonOwnership.bound;
+  }
+  if (profile.url.isEmpty) return HorizonOwnership.ordinary;
+  if (account != null &&
+      profile.url == subscription &&
+      (baseline == null ||
+          baseline.accountKey.isEmpty ||
+          baseline.accountKey == account)) {
+    return HorizonOwnership.current;
+  }
+  return hint || baseline?.url == profile.url
+      ? HorizonOwnership.unverified
+      : HorizonOwnership.ordinary;
+}
+
+final horizonOwnershipProvider = Provider.autoDispose
+    .family<HorizonOwnership, Profile>((ref, profile) {
+      ref.watch(myPlanProfileIntegrityTickProvider);
+      final session = ref.watch(myPlanSessionProvider);
+      final store = ref.watch(myPlanProfileIntegrityStoreProvider);
+      final url = ref.watch(myPlanSubscriptionSourceProvider);
+      return horizonOwnership(
+        profile: profile,
+        baseline: store.cached(profile.id),
+        account: session == null ? null : myPlanAccountKey(session),
+        subscription: url?.toString(),
+        hint: isHorizonManagedProfile(
+          profileId: profile.id,
+          profileUrl: profile.url,
+          sessionServerHost: session?.server.host,
+          managedProfileIds:
+              MyPlanDeviceTrustStore.instance.cachedManagedProfileIds,
+          appliedProfileId: ref
+              .watch(myPlanAppliedSubscriptionProvider)
+              ?.profileId,
+          hasHorizonCfHeader:
+              MyPlanCfHeaderCache.instance.getMemoryByProfileId(profile.id) !=
+              null,
+        ),
+      );
+    });
+
 final myPlanManagedActiveProvider = Provider<bool>((ref) {
-  if (ref.watch(safeModeProvider)) {
+  if (ref.watch(safeModeProvider) ||
+      ref.watch(currentProfileIdProvider) == null) {
     return false;
   }
   final profile = ref.watch(currentProfileProvider);
-  if (profile == null) {
-    return false;
-  }
-  final session = ref.watch(myPlanSessionProvider);
-  final applied = ref.watch(myPlanAppliedSubscriptionProvider);
-  final trustIds = MyPlanDeviceTrustStore.instance.cachedManagedProfileIds;
-  final hasCfHeader =
-      MyPlanCfHeaderCache.instance.getMemoryByProfileId(profile.id) != null;
-  return isHorizonManagedProfile(
-    profileId: profile.id,
-    profileUrl: profile.url,
-    sessionServerHost: session?.server.host,
-    managedProfileIds: trustIds,
-    appliedProfileId: applied?.profileId,
-    hasHorizonCfHeader: hasCfHeader,
-  );
+  return profile != null &&
+      switch (ref.watch(horizonOwnershipProvider(profile))) {
+        HorizonOwnership.current || HorizonOwnership.bound => true,
+        _ => false,
+      };
 });
 
-List<TrayMenuItem> buildMyPlanTrayGroupMenu({
-  required ProviderReader read,
-}) {
+final horizonAdvancedProvider = Provider<bool>((ref) {
+  if (!ref.watch(myPlanManagedActiveProvider)) return false;
+  final session = ref.watch(myPlanSessionProvider);
+  if (session == null ||
+      ref.watch(horizonOwnershipProvider(ref.watch(currentProfileProvider)!)) !=
+          HorizonOwnership.current) {
+    return false;
+  }
+  return (ref.watch(myPlanLocalWorkspaceModeProvider) ??
+          ref.watch(myPlanPreferencesProvider(session)).value?.workspaceMode) ==
+      'advanced';
+});
+
+// Temporary per selection. The upstream preference always belongs to ordinary profiles.
+class _ManagedMode extends Notifier<Mode> {
+  @override
+  Mode build() {
+    ref.watch(currentProfileProvider.select((p) => (p?.id, p?.url)));
+    ref.watch(myPlanManagedActiveProvider);
+    return Mode.rule;
+  }
+
+  void select(Mode mode) => state = mode;
+}
+
+final horizonModeProvider = NotifierProvider<_ManagedMode, Mode>(
+  _ManagedMode.new,
+);
+final effectiveOutboundModeProvider = Provider<Mode>(
+  (ref) => ref.watch(myPlanManagedActiveProvider)
+      ? ref.watch(horizonModeProvider)
+      : ref.watch(patchClashConfigProvider.select((state) => state.mode)),
+);
+
+List<TrayMenuItem> buildMyPlanTrayGroupMenu({required ProviderReader read}) {
   return [
     TrayMenuAction(
       label: '进入 Horizon 配置',
@@ -83,9 +164,7 @@ class MyPlanManagedProxiesPlaceholder extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final cs = context.colorScheme;
-    final mode = ref.watch(
-      patchClashConfigProvider.select((config) => config.mode),
-    );
+    final mode = ref.watch(effectiveOutboundModeProvider);
     final group = switch (mode) {
       Mode.global => GroupName.GLOBAL.name,
       Mode.rule => 'PROXY',
@@ -111,11 +190,7 @@ class MyPlanManagedProxiesPlaceholder extends ConsumerWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              GlyphIcon(
-                AppGlyphs.cloudSync,
-                size: 36,
-                color: cs.primary,
-              ),
+              GlyphIcon(AppGlyphs.cloudSync, size: 36, color: cs.primary),
               const SizedBox(height: 12),
               Text(
                 '正在使用 Horizon 托管代理',

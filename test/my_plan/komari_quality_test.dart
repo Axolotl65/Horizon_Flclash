@@ -224,7 +224,7 @@ void main() {
       );
       expect(
         formatMyPlanNodeQualityLine(cn2Telecom),
-        'CN2 GIA · 电信 148ms / 0%',
+        'CN2 GIA / 电信 148ms / 0%',
       );
 
       const v6Recommended = MyPlanRoutingTreeNodeOption(
@@ -242,7 +242,7 @@ void main() {
       );
       expect(
         formatMyPlanNodeQualityLine(v6Recommended),
-        'v6 205ms / 1% · 推荐直连',
+        'v6 205ms / 1% / 推荐直连',
       );
 
       const emptyNested = MyPlanRoutingTreeNodeOption(
@@ -433,7 +433,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('CN2 GIA · 电信 148ms / 0%'), findsOneWidget);
+        expect(find.text('CN2 GIA / 电信 148ms / 0%'), findsOneWidget);
         expect(find.text('Edge Plain'), findsOneWidget);
       },
     );

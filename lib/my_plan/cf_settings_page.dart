@@ -58,6 +58,8 @@ class MyPlanCfSettingsPage extends StatefulWidget {
 }
 
 class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
+  bool get _zh => Localizations.localeOf(context).languageCode == 'zh';
+
   late CfOptimizerSettings _settings;
   late TextEditingController _cnamesController;
   late TextEditingController _downloadHostController;
@@ -104,7 +106,11 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
     _cnamesController.text = _active.preferredCnames.join(', ');
   }
 
-  void _update(CfOptimizerSettings next, {bool applyLive = false, String? banner}) {
+  void _update(
+    CfOptimizerSettings next, {
+    bool applyLive = false,
+    String? banner,
+  }) {
     setState(() {
       _settings = next;
       _statusMessage = null;
@@ -150,7 +156,9 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
       setState(() => _settings = nextSettings);
       await widget.onApplyOptimizerSettings!(
         nextSettings,
-        bannerText: '已将 ${picked.ip} 驻留到「${updatedProfile.name}」并应用到全部关联节点',
+        bannerText: (_zh
+            ? '已将 ${picked.ip} 应用到「${cfProfileLabel(updatedProfile, _zh)}」的全部关联节点'
+            : 'Applied ${picked.ip} to all nodes using "${cfProfileLabel(updatedProfile, _zh)}".'),
       );
     } else {
       _update(nextSettings);
@@ -168,7 +176,8 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
 
   Future<void> _runAuxiliaryDownloadCheck() async {
     if (_auxiliaryTesting) return;
-    final ip = _active.pinnedIpv4 ??
+    final ip =
+        _active.pinnedIpv4 ??
         (widget.ipv6MasterEnabled ? _active.pinnedIpv6 : null);
     if (ip == null) return;
     final seed = widget.plans.isNotEmpty ? widget.plans.first : null;
@@ -206,7 +215,8 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
       if (!mounted) return;
       if (rawList.isNotEmpty && rawList.first is Map) {
         final item = rawList.first as Map;
-        final ttfb = (item['ttfbMs'] as num?)?.toInt() ??
+        final ttfb =
+            (item['ttfbMs'] as num?)?.toInt() ??
             (item['httpsMs'] as num?)?.toInt();
         final jitter = (item['jitterMs'] as num?)?.toInt();
         final loss = (item['lossRate'] as num?)?.toDouble();
@@ -226,14 +236,25 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
         );
         _update(_settings.upsertProfile(updated));
         setState(() {
-          _statusMessage =
-              '辅助复测完成：TTFB ${ttfb ?? '--'} ms · 丢包 ${((loss ?? 0) * 100).round()}%${mbps != null && mbps > 0 ? ' · ${mbps.toStringAsFixed(1)} Mbps' : ''}';
+          _statusMessage = (_zh
+              ? 'TTFB ${ttfb ?? '--'} ms / 丢包 ${((loss ?? 0) * 100).round()}%${mbps != null && mbps > 0 ? ' / ${mbps.toStringAsFixed(1)} Mbps' : ''}'
+              : 'TTFB ${ttfb ?? '--'} ms / loss ${((loss ?? 0) * 100).round()}%${mbps != null && mbps > 0 ? ' / ${mbps.toStringAsFixed(1)} Mbps' : ''}');
         });
       } else {
-        setState(() => _statusMessage = '驻留地址当前不可达，建议重新扫描优选');
+        setState(
+          () => _statusMessage = (_zh
+              ? '当前地址不可达，请重新测速'
+              : 'Address unreachable. Run the test again.'),
+        );
       }
     } catch (_) {
-      if (mounted) setState(() => _statusMessage = '辅助复测失败，请稍后重试');
+      if (mounted) {
+        setState(
+          () => _statusMessage = (_zh
+              ? '复测失败，请稍后重试'
+              : 'Retest failed. Try again later.'),
+        );
+      }
     } finally {
       if (mounted) setState(() => _auxiliaryTesting = false);
     }
@@ -246,36 +267,50 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
       parts.add(
         widget.ipv6MasterEnabled
             ? 'IPv6 ${_active.pinnedIpv6}'
-            : 'IPv6 已由总开关暂停',
+            : (_zh ? 'IPv6 已关闭' : 'IPv6 is off'),
       );
     }
-    if (parts.isEmpty) return '尚未驻留优选地址（当前走原生域名）';
+    if (parts.isEmpty) return (_zh ? '使用订阅域名' : 'Using subscription domain');
     final metrics = <String>[];
     if (_active.lastColo != null) metrics.add(_active.lastColo!);
     if (_active.lastTtfbMs != null) metrics.add('${_active.lastTtfbMs}ms');
     if (_active.lastLossRate != null) {
-      metrics.add('丢包 ${(_active.lastLossRate! * 100).round()}%');
+      metrics.add(
+        (_zh
+            ? '丢包 ${(_active.lastLossRate! * 100).round()}%'
+            : 'Loss ${(_active.lastLossRate! * 100).round()}%'),
+      );
     }
     if (_active.lastH3Ok == true) metrics.add('H3✓');
     if (_active.lastDownloadMbps != null) {
       metrics.add('${_active.lastDownloadMbps!.toStringAsFixed(1)} Mbps');
     }
     return metrics.isEmpty
-        ? parts.join('  ·  ')
-        : '${parts.join('  ·  ')}\n${metrics.join(' · ')}';
+        ? parts.join('  /  ')
+        : '${parts.join('  /  ')}\n${metrics.join(' / ')}';
   }
 
   String _overrideSummary(CfNodeOverride? ov) {
     if (ov == null || ov.isDefault) {
-      return '跟随默认档案（${_active.name}）';
+      return (_zh
+          ? '默认方案（${cfProfileLabel(_active, _zh)}）'
+          : 'Default (${cfProfileLabel(_active, _zh)})');
     }
     return switch (ov.mode) {
-      CfNodeOverrideMode.followDefault => '跟随默认档案（${_active.name}）',
+      CfNodeOverrideMode.followDefault =>
+        (_zh
+            ? '默认方案（${cfProfileLabel(_active, _zh)}）'
+            : 'Default (${cfProfileLabel(_active, _zh)})'),
       CfNodeOverrideMode.profile =>
-        '指定档案：${_settings.profileById(ov.profileId)?.name ?? _active.name}',
+        (_zh
+            ? '方案 ${_settings.profileById(ov.profileId)?.name ?? _active.name}'
+            : 'Profile ${_settings.profileById(ov.profileId)?.name ?? _active.name}'),
       CfNodeOverrideMode.fixed =>
-        '固定 IP：${[?ov.fixedIpv4, ?ov.fixedIpv6].join(' / ')}',
-      CfNodeOverrideMode.domain => '原生域名（跳过优选）',
+        (_zh
+            ? '固定 IP：${[?ov.fixedIpv4, ?ov.fixedIpv6].join(' / ')}'
+            : 'Fixed IP ${[?ov.fixedIpv4, ?ov.fixedIpv6].join(' / ')}'),
+      CfNodeOverrideMode.domain =>
+        (_zh ? '订阅域名（不优选）' : 'Subscription domain (no testing)'),
     };
   }
 
@@ -287,7 +322,7 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
 
     return Scaffold(
       isLoading: _auxiliaryTesting,
-      title: 'Cloudflare 优选档案',
+      title: (_zh ? 'Cloudflare 优选' : 'Cloudflare IP selection'),
       body: Builder(
         builder: (bodyContext) => ListView(
           padding: EdgeInsets.fromLTRB(
@@ -298,24 +333,25 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
           ),
           children: [
             generateSection(
-              title: '当前默认档案',
               items: [
                 ListItem<String>.options(
                   key: const Key('cf_active_profile_selector'),
-                  title: const Text('生效档案'),
+                  title: Text((_zh ? '默认方案' : 'Default profile')),
                   value: _active.id,
                   options: [for (final p in profiles) p.id],
-                  textBuilder: (id) =>
-                      _settings.profileById(id)?.name ?? defaultCfProfileName,
+                  textBuilder: (id) => cfProfileLabel(
+                    _settings.profileById(id) ?? const CfProfile(),
+                    _zh,
+                  ),
                   onChanged: (id) => _update(
                     _settings.copyWith(activeProfileId: id),
                     applyLive: true,
-                    banner: '已切换默认 CF 优选档案',
+                    banner: (_zh ? '已切换默认优选方案' : 'Default profile changed'),
                   ),
                 ),
                 ListItem(
                   key: const Key('cf_active_profile_status'),
-                  title: const Text('驻留边缘节点'),
+                  title: Text((_zh ? '当前地址' : 'Current address')),
                   subtitle: Text(
                     _activeSummaryLine(),
                     style: AppTextStyle.caption1.of(context).toTabular,
@@ -326,8 +362,10 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                     key: const Key('cf_aux_retest_btn'),
                     title: Text(
                       _auxiliaryTesting
-                          ? '正在辅助复测...'
-                          : '单点辅助测速（TTFB / 丢包 / 1 MB）',
+                          ? (_zh ? '正在复测…' : 'Retesting…')
+                          : (_zh
+                                ? '复测当前地址（TTFB / 丢包 / 1 MB）'
+                                : 'Retest address (TTFB / loss / 1 MB)'),
                     ),
                     trailing: const GlyphIcon(AppGlyphs.bolt),
                     onTap: _auxiliaryTesting
@@ -337,7 +375,11 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                 if (_active.hasPinnedIp)
                   ListItem(
                     key: const Key('cf_clear_pinned_btn'),
-                    title: const Text('清除此档案驻留地址（恢复原生域名）'),
+                    title: Text(
+                      (_zh
+                          ? '清除地址，恢复订阅域名'
+                          : 'Clear addresses and use subscription domain'),
+                    ),
                     onTap: () => _update(
                       _settings.upsertProfile(
                         _active.copyWith(
@@ -347,7 +389,7 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                         ),
                       ),
                       applyLive: true,
-                      banner: '已清除驻留地址',
+                      banner: (_zh ? '已清除优选地址' : 'Selected addresses cleared'),
                     ),
                   ),
               ],
@@ -358,7 +400,9 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                 key: const Key('cf_open_speedtest_btn'),
                 size: TonalButtonSize.bar,
                 glyph: AppGlyphs.bolt,
-                label: '扫描并更新「${_active.name}」',
+                label: (_zh
+                    ? '测速并更新「${cfProfileLabel(_active, _zh)}」'
+                    : 'Test and update "${cfProfileLabel(_active, _zh)}"'),
                 onPressed: _openSpeedtest,
               ),
             ),
@@ -377,12 +421,12 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
             ],
             const SizedBox(height: 12),
             generateSection(
-              title: '优先观察区域',
+              title: (_zh ? '优先区域' : 'Preferred regions'),
               items: [
                 for (final code in allCloudflareRegionTags)
                   ListItem.toggle(
                     key: Key('cf_region_toggle_$code'),
-                    title: Text(formatCfRegionLabel(code)),
+                    title: Text(_zh ? formatCfRegionLabel(code) : code),
                     value: _active.preferredRegions.contains(code),
                     onChanged: (enabled) {
                       final next = List<String>.from(_active.preferredRegions);
@@ -402,11 +446,13 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
             ),
             const SizedBox(height: 12),
             generateSection(
-              title: '候选池与档案管理',
+              title: (_zh ? '域名与方案' : 'Domains and profiles'),
               items: [
                 ListItem.toggle(
                   key: const Key('cf_cname_hybrid_toggle'),
-                  title: const Text('CNAME + IP 混合优选'),
+                  title: Text(
+                    (_zh ? '同时测试 CNAME 和 IP' : 'Test CNAMEs and IPs together'),
+                  ),
                   value: _active.enableCnameHybrid,
                   onChanged: (v) => _update(
                     _settings.upsertProfile(
@@ -417,9 +463,11 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                 if (_active.enableCnameHybrid) ...[
                   ListItem(
                     key: const Key('cf_cname_edit_toggle'),
-                    title: const Text('优选 CNAME 域名'),
+                    title: Text((_zh ? 'CNAME 域名' : 'CNAMEs')),
                     subtitle: Text(
-                      '${_active.preferredCnames.length} 个域名',
+                      (_zh
+                          ? '${_active.preferredCnames.length} 个域名'
+                          : '${_active.preferredCnames.length} domains'),
                       style: AppTextStyle.caption1.of(context).toTabular,
                     ),
                     trailing: GlyphIcon(
@@ -432,7 +480,7 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                   ),
                   if (_editingCnames) ...[
                     FormRow(
-                      title: '逗号分隔',
+                      title: (_zh ? '用逗号分隔' : 'Comma-separated'),
                       trailing: FormRowTextField(
                         key: const Key('cf_cname_list_field'),
                         controller: _cnamesController,
@@ -443,7 +491,7 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                     ),
                     ListItem(
                       key: const Key('cf_cname_save_btn'),
-                      title: const Text('保存 CNAME 列表'),
+                      title: Text((_zh ? '保存 CNAME' : 'Save CNAMEs')),
                       onTap: () {
                         final parsed = _cnamesController.text.split(
                           RegExp(r'[\n,;]+'),
@@ -460,7 +508,7 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                 ],
                 ListItem(
                   key: const Key('cf_add_profile_toggle'),
-                  title: const Text('新建优选档案'),
+                  title: Text((_zh ? '新建优选方案' : 'New profile')),
                   trailing: GlyphIcon(
                     _addingProfile
                         ? AppGlyphs.chevronDown
@@ -470,18 +518,18 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                 ),
                 if (_addingProfile) ...[
                   FormRow(
-                    title: '档案名',
+                    title: (_zh ? '方案名称' : 'Profile name'),
                     trailing: FormRowTextField(
                       key: const Key('cf_new_profile_name_field'),
                       controller: _newProfileNameController,
-                      hintText: '例如：美西下载 / 亚洲低延迟',
+                      hintText: (_zh ? '如亚洲低延迟' : 'e.g. Low latency in Asia'),
                       autocorrect: false,
                       enableSuggestions: false,
                     ),
                   ),
                   ListItem(
                     key: const Key('cf_new_profile_save_btn'),
-                    title: const Text('创建并切换'),
+                    title: Text((_zh ? '创建并切换' : 'Create and switch')),
                     onTap: () {
                       final name = _newProfileNameController.text.trim();
                       if (name.isEmpty) return;
@@ -501,40 +549,50 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                 if (_active.id != defaultCfProfileId)
                   ListItem(
                     key: const Key('cf_delete_profile_btn'),
-                    title: Text('删除档案「${_active.name}」'),
+                    title: Text(
+                      (_zh
+                          ? '删除方案「${cfProfileLabel(_active, _zh)}」'
+                          : 'Delete profile "${cfProfileLabel(_active, _zh)}"'),
+                    ),
                     onTap: () => _update(
                       _settings.deleteProfile(_active.id),
                       applyLive: true,
-                      banner: '已删除档案并切回默认优选',
+                      banner: (_zh
+                          ? '已删除方案并恢复默认优选'
+                          : 'Profile deleted. Default restored.'),
                     ),
                   ),
               ],
             ),
             const SizedBox(height: 12),
             generateSection(
-              title: '质量监控与验活源',
+              title: (_zh ? '自动复测' : 'Automatic retesting'),
               items: [
                 ListItem<int>.options(
                   key: const Key('cf_auto_cooldown_selector'),
-                  title: const Text('劣化重测冷却'),
-                  subtitle: const Text('异常触发的最短间隔'),
+                  title: Text((_zh ? '异常复测最短间隔' : 'Minimum retest interval')),
                   value: _settings.autoCooldownMinutes,
                   options: cfAutoCooldownMinuteOptions,
-                  textBuilder: formatCfCooldownLabel,
+                  textBuilder: (v) => _zh ? formatCfCooldownLabel(v) : '$v min',
                   onChanged: (v) =>
                       _update(_settings.copyWith(autoCooldownMinutes: v)),
                 ),
                 ListItem.toggle(
                   key: const Key('cf_auto_fallback_toggle'),
-                  title: const Text('失败自动回退'),
-                  subtitle: const Text('自动优选劣化时自动切换备用节点'),
+                  title: Text(
+                    (_zh
+                        ? '连接变差时切换备用节点'
+                        : 'Switch to backup when quality drops'),
+                  ),
                   value: _settings.autoFallbackEnabled,
                   onChanged: (v) =>
                       _update(_settings.copyWith(autoFallbackEnabled: v)),
                 ),
                 ListItem(
                   key: const Key('cf_download_source_toggle'),
-                  title: const Text('1 MB 验活测速源'),
+                  title: Text(
+                    (_zh ? '下载测速源（1 MB）' : 'Download test source (1 MB)'),
+                  ),
                   subtitle: Text(
                     _settings.downloadTestHost,
                     style: AppTextStyle.caption1.of(context).toTabular,
@@ -549,7 +607,7 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                 ),
                 if (_editingDownload) ...[
                   FormRow(
-                    title: '主机',
+                    title: (_zh ? '主机' : 'Host'),
                     trailing: FormRowTextField(
                       key: const Key('cf_download_host_field'),
                       controller: _downloadHostController,
@@ -559,7 +617,7 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                     ),
                   ),
                   FormRow(
-                    title: '路径',
+                    title: (_zh ? '路径' : 'Path'),
                     trailing: FormRowTextField(
                       key: const Key('cf_download_path_field'),
                       controller: _downloadPathController,
@@ -570,7 +628,7 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                   ),
                   ListItem(
                     key: const Key('cf_download_save_btn'),
-                    title: const Text('保存验活测速源'),
+                    title: Text((_zh ? '保存测速源' : 'Save test source')),
                     onTap: () {
                       _update(
                         _settings.copyWith(
@@ -587,15 +645,18 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
             if (hostGroups.isNotEmpty) ...[
               const SizedBox(height: 14),
               generateSection(
-                title: '个别节点独立覆写',
                 items: [
                   ListItem(
                     key: const Key('cf_host_overrides_toggle'),
-                    title: const Text('按主机节点覆写'),
+                    title: Text((_zh ? '按主机设置' : 'Per-host settings')),
                     subtitle: Text(
                       hasOverrideCount > 0
-                          ? '已自定义 $hasOverrideCount 台主机（其余跟随默认档案）'
-                          : '全部 ${hostGroups.length} 台主机均跟随默认档案',
+                          ? (_zh
+                                ? '已单独设置 $hasOverrideCount 台，其余跟随默认方案'
+                                : '$hasOverrideCount customized, others use the default')
+                          : (_zh
+                                ? '${hostGroups.length} 台主机均使用默认方案'
+                                : 'All ${hostGroups.length} hosts use the default'),
                       style: AppTextStyle.caption1.of(context).toTabular,
                     ),
                     trailing: GlyphIcon(
@@ -636,7 +697,9 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                                 key: Key('cf_host_override_${host.nodeId}'),
                                 title: Text(host.displayName),
                                 subtitle: Text(
-                                  '${_overrideSummary(ov)} · 覆盖 ${host.plans.length} 条 CF 路径',
+                                  (_zh
+                                      ? '${_overrideSummary(ov)} / ${host.plans.length} 条 CF 线路'
+                                      : '${_overrideSummary(ov)} / ${host.plans.length} CF routes'),
                                   style: AppTextStyle.caption1
                                       .of(context)
                                       .toTabular,
@@ -645,17 +708,21 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                                 options: optionKeys,
                                 textBuilder: (opt) {
                                   if (opt == '__default__') {
-                                    return '跟随默认档案（${_active.name}）';
+                                    return (_zh
+                                        ? '默认方案（${cfProfileLabel(_active, _zh)}）'
+                                        : 'Default (${cfProfileLabel(_active, _zh)})');
                                   }
                                   if (opt == '__domain__') {
-                                    return '原生域名（不优选）';
+                                    return (_zh ? '订阅域名（不优选）' : 'Use domain');
                                   }
                                   if (opt == '__fixed__') {
-                                    return '自定义固定 IP';
+                                    return (_zh ? '固定 IP' : 'Fixed IP');
                                   }
                                   if (opt.startsWith('profile:')) {
                                     final pid = opt.substring(8);
-                                    return '指定档案：${_settings.profileById(pid)?.name ?? pid}';
+                                    return (_zh
+                                        ? '方案 ${_settings.profileById(pid)?.name ?? pid}'
+                                        : 'Profile ${_settings.profileById(pid)?.name ?? pid}');
                                   }
                                   return opt;
                                 },
@@ -666,7 +733,8 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                                       _settings.withNodeOverride(
                                         host.nodeId,
                                         const CfNodeOverride(
-                                          mode: CfNodeOverrideMode.followDefault,
+                                          mode:
+                                              CfNodeOverrideMode.followDefault,
                                         ),
                                       ),
                                       applyLive: true,
@@ -706,28 +774,37 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                               ),
                               if (_editingFixedNodeId == host.nodeId) ...[
                                 FormRow(
-                                  title: '固定 IP',
+                                  title: (_zh ? '固定 IP' : 'Fixed IP'),
                                   trailing: FormRowTextField(
-                                    key: Key('cf_host_fixed_field_${host.nodeId}'),
+                                    key: Key(
+                                      'cf_host_fixed_field_${host.nodeId}',
+                                    ),
                                     controller: _fixedIpController,
-                                    hintText: '输入 IPv4 或 IPv6',
+                                    hintText: (_zh
+                                        ? '输入 IPv4 或 IPv6'
+                                        : 'IPv4 or IPv6'),
                                     autocorrect: false,
                                     enableSuggestions: false,
                                   ),
                                 ),
                                 ListItem(
                                   key: Key('cf_host_fixed_save_${host.nodeId}'),
-                                  title: const Text('保存固定 IP'),
+                                  title: Text(
+                                    (_zh ? '保存固定 IP' : 'Save fixed IP'),
+                                  ),
                                   onTap: () {
                                     final ip = _fixedIpController.text.trim();
                                     final parsed = InternetAddress.tryParse(ip);
                                     if (parsed == null) {
                                       setState(
-                                        () => _statusMessage = '请输入合法的 IPv4 或 IPv6 地址',
+                                        () => _statusMessage = (_zh
+                                            ? '请输入有效的 IPv4 或 IPv6 地址'
+                                            : 'Enter a valid IPv4 or IPv6 address.'),
                                       );
                                       return;
                                     }
-                                    final isV6 = parsed.type == InternetAddressType.IPv6;
+                                    final isV6 =
+                                        parsed.type == InternetAddressType.IPv6;
                                     setState(() => _editingFixedNodeId = null);
                                     _update(
                                       _settings.withNodeOverride(
@@ -739,7 +816,9 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                                         ),
                                       ),
                                       applyLive: true,
-                                      banner: '已为 ${host.displayName} 绑定固定 IP $ip',
+                                      banner: (_zh
+                                          ? '已为 ${host.displayName} 设置固定 IP $ip'
+                                          : 'Set $ip for ${host.displayName}'),
                                     );
                                   },
                                 ),

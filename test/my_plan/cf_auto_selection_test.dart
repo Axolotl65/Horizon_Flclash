@@ -230,7 +230,7 @@ void main() {
       await tester.ensureVisible(find.text('192.0.2.42'));
       await tester.pumpAndSettle();
       expect(find.text(issue!), findsOneWidget);
-      expect(find.text('已完成 1 个，仅供参考'), findsOneWidget);
+      expect(find.text('已测 1 个，仅供参考'), findsOneWidget);
       expect(find.text('22 ms'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },

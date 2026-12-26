@@ -4,33 +4,33 @@ import 'outbound_transport.dart';
 import 'routing_sync.dart';
 import 'routing_tree_models.dart';
 
-String formatMyPlanSceneLabel(String sceneKey) {
+String formatMyPlanSceneLabel(String sceneKey, {bool isZh = true}) {
   return switch (sceneKey) {
-    'AdBlock' => '广告拦截',
-    'CN-Direct' => '国内网站',
+    'AdBlock' => isZh ? '广告' : 'Ads',
+    'CN-Direct' => isZh ? '国内网站' : 'China sites',
     'AI-Anthropic' => 'Claude (Anthropic)',
     'AI-OpenAI' => 'OpenAI',
     'AI-Gemini' => 'Gemini',
-    'AI-Others' => '其他 AI',
+    'AI-Others' => isZh ? '其他 AI' : 'Other AI',
     'YouTube' => 'YouTube',
     'Google' => 'Google',
     'GitHub' => 'GitHub',
-    'Academic' => '学术资源',
-    'CDN' => 'CDN / 下载',
+    'Academic' => isZh ? '学术资源' : 'Academic',
+    'CDN' => isZh ? '网页资源' : 'Web resources',
     'Telegram' => 'Telegram',
-    'Social' => '社交平台',
-    'Media' => '流媒体',
-    'Games' => '游戏',
+    'Social' => isZh ? '社交平台' : 'Social',
+    'Media' => isZh ? '流媒体' : 'Streaming',
+    'Games' => isZh ? '游戏' : 'Games',
     _ => sceneKey,
   };
 }
 
-String formatMyPlanSceneActionLabel(String action) {
+String formatMyPlanSceneActionLabel(String action, {bool isZh = true}) {
   return switch (action) {
-    'inherit' => '跟随默认',
-    'direct' => '系统直连',
-    'reject' => '拒绝',
-    'custom' => '指定节点配置',
+    'inherit' => isZh ? '跟随默认' : 'Follow default',
+    'direct' => isZh ? '本地直连' : 'Local direct',
+    'reject' => isZh ? '拦截' : 'Block',
+    'custom' => isZh ? '指定线路' : 'Choose route',
     _ => action,
   };
 }
@@ -105,9 +105,7 @@ String formatMyPlanXhttpTransportSummary(
     if (isUplink && endpoint.kind == 'relay_node') {
       final relay = capabilities?.relayUplinkById(endpoint.relayNodeId);
       final name = relay?.name ?? endpoint.relayNodeId;
-      final label = name.isNotEmpty
-          ? name
-          : (isZh ? '中转节点' : 'Relay');
+      final label = name.isNotEmpty ? name : (isZh ? '中转节点' : 'Relay');
       return isZh ? '$label 上行' : '$label up';
     }
     final door = formatMyPlanXhttpDoorLabel(endpoint.kind, isZh: isZh);
@@ -131,7 +129,7 @@ String formatMyPlanXhttpTransportSummary(
     if (transport.downlink case final down?)
       formatEndpoint(down, isUplink: false),
   ];
-  return parts.isEmpty ? (isZh ? '自定义' : 'Custom') : parts.join(' · ');
+  return parts.isEmpty ? (isZh ? '自定义' : 'Custom') : parts.join(' / ');
 }
 
 String formatMyPlanIspPreferenceLabel(String value, {bool isZh = true}) {
@@ -194,8 +192,7 @@ String? formatMyPlanNodeQualityLine(
   final channel = decision?.selectedChannel.trim().toLowerCase() ?? '';
   if (channel.isNotEmpty) {
     final channelLabel = switch (channel) {
-      'direct_reality' || 'direct_tls' || 'direct' =>
-        isZh ? '推荐直连' : 'Direct',
+      'direct_reality' || 'direct_tls' || 'direct' => isZh ? '推荐直连' : 'Direct',
       'cf' || 'cf_cdn' || 'xhttp-cf' => isZh ? '推荐 CF' : 'CF',
       'relay' || 'relay_node' => isZh ? '推荐中转' : 'Relay',
       'h3' || 'xhttp-h3' => isZh ? '推荐 H3' : 'H3',
@@ -207,14 +204,14 @@ String? formatMyPlanNodeQualityLine(
   if (parts.isEmpty) {
     return null;
   }
-  return parts.join(' · ');
+  return parts.join(' / ');
 }
 
-String formatMyPlanExitModeLabel(String exitMode) {
+String formatMyPlanExitModeLabel(String exitMode, {bool isZh = true}) {
   return switch (exitMode) {
-    'direct' => '使用入口节点出口',
+    'direct' => isZh ? '直接上网' : 'Direct exit',
     'warp' => 'CF WARP',
-    'egress' => '其他出口节点',
+    'egress' => isZh ? '其他出口节点' : 'Another node',
     _ => exitMode,
   };
 }
@@ -317,7 +314,10 @@ String formatMyPlanCustomRuleFormatLabel(String format) {
   };
 }
 
-String formatMyPlanCustomRuleBehaviorLabel(String behavior, {bool isZh = true}) {
+String formatMyPlanCustomRuleBehaviorLabel(
+  String behavior, {
+  bool isZh = true,
+}) {
   return switch (behavior.trim().toLowerCase()) {
     'domain' => isZh ? '域名' : 'Domain',
     'ipcidr' => 'IP/CIDR',
@@ -336,8 +336,17 @@ String formatMyPlanParentGroupOptionLabel(String groupKey, {bool isZh = true}) {
     'google_services' => isZh ? 'Google 服务' : 'Google',
     'work_dev' => isZh ? '工作与学术' : 'Work & Dev',
     'social_media' => isZh ? '流媒体与日常' : 'Media & Daily',
-    'AdBlock' || 'CN-Direct' || 'YouTube' || 'Google' || 'GitHub' || 'Academic' || 'CDN' || 'Telegram' || 'Social' || 'Media' || 'Games' =>
-      isZh ? formatMyPlanSceneLabel(groupKey.trim()) : groupKey.trim(),
+    'AdBlock' ||
+    'CN-Direct' ||
+    'YouTube' ||
+    'Google' ||
+    'GitHub' ||
+    'Academic' ||
+    'CDN' ||
+    'Telegram' ||
+    'Social' ||
+    'Media' ||
+    'Games' => formatMyPlanSceneLabel(groupKey.trim(), isZh: isZh),
     _ => groupKey,
   };
 }
@@ -347,19 +356,11 @@ class MyPlanRoutingStrings {
 
   const MyPlanRoutingStrings._({required this.isZh});
 
-  String get globalSectionTitle => isZh
-      ? '全局智能分流（一级，全设备同步）'
-      : 'Global Smart Routing (Tier 1, Synced Across Devices)';
-
   String get globalEntryTitle => isZh ? '全局智能分流' : 'Global Smart Routing';
 
   String get globalScopeFooter => isZh
-      ? '一级配置同步至云端面板，对 iOS、桌面端与移动端所有订阅生效'
-      : 'Tier 1 settings sync to the cloud panel and apply to iOS, desktop, and mobile subscriptions.';
-
-  String get globalScopeBanner => isZh
-      ? '全局生效：此处的免代理、强制代理、隐私隔离与 AI 默认路由会同步到云端面板，对所有订阅设备生效'
-      : 'Synced Globally: direct/proxy hosts, privacy isolation, and default AI routes saved here sync across all subscribed devices.';
+      ? '保存后同步到云端，对所有订阅设备生效。'
+      : 'Saved settings sync to all subscribed devices.';
 
   String globalSummary({
     required bool sshPort22Direct,
@@ -367,64 +368,57 @@ class MyPlanRoutingStrings {
     int proxyCount = 0,
     required int customAiCount,
   }) {
-    if (isZh) {
-      final sshText = sshPort22Direct ? 'SSH 22 直连开启' : 'SSH 22 直连关闭';
-      return '$sshText / 直连 $directCount 条 / 代理 $proxyCount 条 / AI 自定义 $customAiCount 项';
-    }
-    final sshText = sshPort22Direct ? 'SSH 22 direct on' : 'SSH 22 direct off';
-    return '$sshText / $directCount direct / $proxyCount proxy / $customAiCount AI custom';
+    return [
+      isZh ? '所有订阅设备' : 'All subscribed devices',
+      if (sshPort22Direct) isZh ? 'SSH 22 直连' : 'SSH 22 direct',
+      if (directCount > 0) isZh ? '直连 $directCount 条' : '$directCount direct',
+      if (proxyCount > 0) isZh ? '代理 $proxyCount 条' : '$proxyCount proxy',
+      if (customAiCount > 0) isZh ? 'AI $customAiCount 项' : '$customAiCount AI',
+    ].join(' / ');
   }
 
   String get bypassManagedNodeIpsTitle =>
-      isZh ? '节点服务器 IP 自动免代理' : 'Bypass Managed Node IPs';
+      isZh ? '托管节点 IP 直连' : 'Bypass proxy for managed node IPs';
 
-  String get bypassManagedNodeIpsSubtitle => isZh
-      ? '自动识别托管节点入口 IP 并跳过代理，防止回环与断连'
-      : 'Automatically exempt managed node IPs from proxying';
+  String get bypassManagedNodeIpsSubtitle =>
+      isZh ? '避免代理回环导致断连' : 'Avoid connection loops.';
 
   String get sshPort22DirectTitle =>
-      isZh ? 'SSH 默认 22 端口直连' : 'Direct SSH Port 22';
+      isZh ? '22 端口直连（SSH）' : 'Direct on port 22 (SSH)';
 
-  String get sshPort22DirectSubtitle =>
-      isZh ? '所有设备的 22 端口流量默认直连' : 'Send port 22 traffic direct across devices';
+  String get globalDirectEntriesTitle => isZh ? '直连规则' : 'Direct rules';
 
-  String get globalDirectEntriesTitle =>
-      isZh ? '全局免代理主机 / 网段 / 端口' : 'Global Direct Hosts / CIDRs / Ports';
-
-  String get globalProxyEntriesTitle =>
-      isZh ? '全局强制代理主机 / 网段 / 端口' : 'Global Forced-Proxy Hosts / CIDRs / Ports';
+  String get globalProxyEntriesTitle => isZh ? '强制代理规则' : 'Proxy rules';
 
   String get globalProxyEntriesHelper => isZh
-      ? '优先级高于内置直连规则，命中后强制走主代理链路'
-      : 'Overrides built-in direct rules and forces matching hosts via proxy.';
+      ? '优先于内置直连规则，使用默认代理。'
+      : 'Overrides built-in direct rules and uses the default proxy.';
 
   String get advancedPrivacySectionTitle =>
       isZh ? '隐私与解析策略' : 'Privacy & Resolution';
 
   String get privacyPolicyFooter => isZh
-      ? 'STUN 策略防止 WebRTC 泄漏真实公网 IP，GeoIP 降低海外域名泄漏风险，业务 IPv6 不影响客户端与节点间的 IPv6 传输。'
-      : 'STUN policy prevents WebRTC IP leaks, GeoIP lowers DNS leak risk, and business IPv6 never blocks node IPv6 transport.';
+      ? 'STUN 和 GeoIP 设置可降低 IP 和域名泄漏风险。业务 IPv6 不影响与节点的连接。'
+      : 'STUN and GeoIP settings can reduce IP and DNS leaks. Traffic IPv6 does not affect node connections.';
 
   String get stunPolicyTitle =>
       isZh ? 'STUN / WebRTC 隔离' : 'STUN / WebRTC Policy';
 
   String get stunPolicyHelper => isZh
-      ? '防止 WebRTC 泄漏真实公网 IP'
-      : 'Controls UDP STUN probing to prevent IP leaks.';
+      ? '降低 WebRTC 泄漏公网 IP 的风险'
+      : 'Reduce the risk of exposing your IP via WebRTC.';
 
   String stunPolicyLabel(String policy) => switch (policy) {
-    'cn_direct_else_proxy' => isZh ? '仅国内直连' : 'CN Direct',
-    'cn_direct_else_reject' => isZh ? '国内直连余拦截' : 'CN / Reject',
+    'cn_direct_else_proxy' => isZh ? '国内直连海外代理' : 'CN / Proxy',
+    'cn_direct_else_reject' => isZh ? '国内直连海外拦截' : 'CN / Block',
     'direct_all' => isZh ? '全部直连' : 'Direct All',
     _ => policy,
   };
 
-  String get cnGeoipModeTitle =>
-      isZh ? '国内 GeoIP 匹配' : 'CN GeoIP Match';
+  String get cnGeoipModeTitle => isZh ? '国内 GeoIP 匹配' : 'CN GeoIP Match';
 
-  String get cnGeoipModeHelper => isZh
-      ? '降低海外域名泄漏风险'
-      : 'Controls GEOIP,CN DNS resolution behavior.';
+  String get cnGeoipModeHelper =>
+      isZh ? '降低海外域名泄漏风险' : 'Controls GEOIP,CN DNS resolution behavior.';
 
   String cnGeoipModeLabel(String mode) => switch (mode) {
     'standard' => isZh ? '标准模式' : 'Standard',
@@ -433,19 +427,15 @@ class MyPlanRoutingStrings {
     _ => mode,
   };
 
-  String get clientIpv6EnabledTitle =>
-      isZh ? '业务流量 IPv6' : 'Business IPv6';
+  String get clientIpv6EnabledTitle => isZh ? '业务流量 IPv6' : 'IPv6 traffic';
 
-  String get clientIpv6EnabledHelper => isZh
-      ? '不影响客户端与节点间的 IPv6 传输'
-      : 'Does not affect IPv6 node transport.';
+  String get clientIpv6EnabledHelper =>
+      isZh ? '不影响客户端与节点间的 IPv6 传输' : 'Does not affect IPv6 node transport.';
 
-  String get privacyCheckIntervalTitle =>
-      isZh ? '定期巡检周期' : 'Check Interval';
+  String get privacyCheckIntervalTitle => isZh ? '定期巡检周期' : 'Check Interval';
 
-  String get privacyCheckIntervalHelper => isZh
-      ? '按设定周期自动运行本地 DNS 与 STUN 巡检'
-      : 'Automatically runs local DNS & STUN checks.';
+  String get privacyCheckIntervalHelper =>
+      isZh ? '自动检测本机 DNS 和 STUN' : 'Check DNS and STUN on this device.';
 
   String privacyCheckIntervalLabel(int hours) => switch (hours) {
     0 => isZh ? '关闭' : 'Off',
@@ -471,9 +461,7 @@ class MyPlanRoutingStrings {
 
   String get privacyProbeRunningLabel => isZh ? '正在检测...' : 'Probing...';
 
-  String get privacyProbeNeverRun => isZh
-      ? '尚未执行本地检测，点击立即检测排查 DNS 与 STUN 泄漏'
-      : 'No probe run yet. Run Check Now to inspect DNS and STUN isolation.';
+  String get privacyProbeNeverRun => isZh ? '尚未检测' : 'No checks yet';
 
   String get privacyProbeDomesticStunTitle =>
       isZh ? '国内 STUN（IPv4 对照）' : 'Domestic STUN (IPv4)';
@@ -487,11 +475,9 @@ class MyPlanRoutingStrings {
   String get privacyProbeDnsTitle =>
       isZh ? '海外域名 DNS（IPv4 / IPv6）' : 'Overseas DNS (IPv4 / IPv6)';
 
-  String get privacyProbeServerAuditTitle =>
-      isZh ? '云端订阅审计' : 'Cloud Audit';
+  String get privacyProbeServerAuditTitle => isZh ? '云端订阅审计' : 'Cloud Audit';
 
-  String get privacyProbeLastCheckedTitle =>
-      isZh ? '最近检测时间' : 'Last Checked';
+  String get privacyProbeLastCheckedTitle => isZh ? '最近检测时间' : 'Last Checked';
 
   String get privacyProbeEditAdvancedEntries =>
       isZh ? '全局直连 / 代理与 AI 路由' : 'Global Direct / Proxy & AI Routes';
@@ -525,8 +511,8 @@ class MyPlanRoutingStrings {
   String globalAiRouteLabel(String route, String Function(String) nodeNameOf) {
     return switch (route) {
       'follow_proxy' => isZh ? '默认代理' : 'Default Proxy',
-      'direct' => isZh ? '系统直连' : 'Direct',
-      'reject' => isZh ? '拦截' : 'Reject',
+      'direct' => isZh ? '本地直连' : 'Local direct',
+      'reject' => isZh ? '拦截' : 'Block',
       _ when route.startsWith('node:') => nodeNameOf(route.substring(5)),
       _ => route,
     };
@@ -534,13 +520,11 @@ class MyPlanRoutingStrings {
 
   String get localSectionTitle => isZh ? '名单与本机分流' : 'Lists & Local Rules';
 
-  String get localScopeFooter => isZh
-      ? '本机规则与覆盖仅在当前客户端生效，不影响其他设备'
-      : 'Local overrides and rules apply to this device only.';
+  String get localScopeFooter =>
+      isZh ? '仅在本机生效。' : 'Applies to this device only.';
 
-  String get exclusivePortsScopeFooter => isZh
-      ? '仅本机生效，监听 127.0.0.1 本地回环端口'
-      : 'Local loopback 127.0.0.1 listeners';
+  String get exclusivePortsScopeFooter =>
+      isZh ? '仅本机生效，监听 127.0.0.1 本地回环端口' : 'Local loopback 127.0.0.1 listeners';
 
   String get sshProcessDirectTitle =>
       isZh ? '终端 SSH 进程免代理' : 'Terminal SSH Process Direct';
@@ -565,8 +549,7 @@ class MyPlanRoutingStrings {
     return '$aiOverrideCount AI overrides / $directCount direct / $proxyCount proxy';
   }
 
-  String get localAiSectionTitle =>
-      isZh ? 'AI 本机覆盖' : 'Local AI Overrides';
+  String get localAiSectionTitle => isZh ? 'AI 本机覆盖' : 'Local AI Overrides';
 
   String localAiModeLabel(String mode) => switch (mode) {
     'inherit' => isZh ? '跟随云端' : 'Inherit',
@@ -576,11 +559,9 @@ class MyPlanRoutingStrings {
     _ => mode,
   };
 
-  String get localDirectEntriesTitle =>
-      isZh ? '本机附加免代理条目（直连）' : 'Local Direct Entries';
+  String get localDirectEntriesTitle => isZh ? '本机直连规则' : 'Local direct rules';
 
-  String get localProxyEntriesTitle =>
-      isZh ? '本机附加强制代理条目' : 'Local Proxy Entries';
+  String get localProxyEntriesTitle => isZh ? '本机强制代理规则' : 'Local proxy rules';
 
   String get resetLocalOverrides =>
       isZh ? '重置本机 AI 覆盖与附加规则' : 'Reset Local Overrides & Rules';
@@ -619,11 +600,11 @@ class MyPlanRoutingStrings {
       isZh ? '应用包名格式无效：$pkg' : 'Invalid Android package name: $pkg';
 
   String get vpnAccessConflictMessage => isZh
-      ? '当前应用分流设置与系统默认 VPN 访问控制发生冲突，请先关闭默认 VPN 访问控制后再使用三档应用分流'
-      : 'Current per-app routing conflicts with default VPN access control. Please disable default VPN access control before using 3-state app routing.';
+      ? '应用分流与默认 VPN 访问控制冲突，请先关闭默认 VPN 访问控制。'
+      : 'Turn off default VPN access control before using app routing.';
 
   String get disableDefaultVpnAccessControl =>
-      isZh ? '一键关闭默认 VPN 访问控制' : 'Disable Default VPN Access Control';
+      isZh ? '关闭默认 VPN 访问控制' : 'Disable default VPN access control';
 
   String get portExceptionsEntryTitle =>
       isZh ? '端口例外规则' : 'Port Exception Rules';
@@ -703,7 +684,48 @@ class MyPlanRoutingStrings {
   String invalidExceptionError(String entry) =>
       isZh ? '例外规则格式无效：$entry' : 'Invalid exception rule: $entry';
 
-  String get routingTreeTitle => isZh ? '分流概览' : 'Routing Overview';
+  bool inheritsDefaultRoute(String key) =>
+      !const {'AdBlock', 'CN-Direct', 'CDN'}.contains(key);
+
+  String inheritedDestination(String key) => switch (key) {
+    'CDN' => isZh ? '自动' : 'Automatic',
+    'AdBlock' => isZh ? '按默认设置拦截' : 'Block by default',
+    'CN-Direct' => isZh ? '默认直连' : 'Direct by default',
+    _ => formatMyPlanSceneActionLabel('inherit', isZh: isZh),
+  };
+
+  String get unavailableRouteHint => isZh
+      ? '原线路已不可用，请确认新去向。'
+      : 'The previous route is unavailable. Check the new destination.';
+
+  String routeName(MyPlanRoutingTree tree, String id) {
+    if (id.isEmpty) return isZh ? '暂无线路' : 'No routes';
+    final route = tree.outboundById(id);
+    if (route == null || !tree.canSelectOutbound(route)) {
+      return "${route?.name ?? id} (${isZh ? '不可用' : 'Unavailable'})";
+    }
+    return route.name;
+  }
+
+  String destinationLabel(
+    MyPlanRoutingTree tree,
+    String action,
+    String outboundId, {
+    String sceneKey = '',
+  }) {
+    if (action == 'custom') return routeName(tree, outboundId);
+    if (action != 'inherit') {
+      return formatMyPlanSceneActionLabel(action, isZh: isZh);
+    }
+    final label = inheritedDestination(sceneKey);
+    if (!inheritsDefaultRoute(sceneKey)) return label;
+    final id = tree.effectiveDefaultOutboundId;
+    return id.isEmpty ? label : '$label (${routeName(tree, id)})';
+  }
+
+  String get manageRoutes => isZh ? '管理线路' : 'Manage routes';
+
+  String get routingTreeTitle => isZh ? '线路与分流' : 'Routes & rules';
 
   String get basicOverviewLabel => isZh ? '基础概览' : 'Basic Overview';
 
@@ -711,24 +733,24 @@ class MyPlanRoutingStrings {
 
   String get primaryLineTitle => isZh ? '主用线路' : 'Primary Line';
 
-  String get defaultOutboundTitle => isZh ? '默认出站配置' : 'Default Outbound';
+  String get defaultOutboundTitle => isZh ? '默认线路' : 'Default route';
 
   String get unassignedNodeLabel => isZh ? '未指定节点' : 'Unassigned';
 
-  String get defaultChainTitle => isZh ? '默认出站' : 'Default Outbound';
+  String get defaultChainTitle => defaultOutboundTitle;
 
   String get normalDefaultOverseasTitle =>
       isZh ? '默认海外流量' : 'Default Overseas Traffic';
 
   String get normalPrimaryNodeTitle => isZh ? '主用节点' : 'Primary Node';
 
-  String get actionSectionTitle => isZh ? '分流动作' : 'Routing Action';
+  String get actionSectionTitle => isZh ? '去向' : 'Destination';
 
   String get specifyNodeTitle => isZh ? '指定节点' : 'Assign Node';
 
   String get entryNodeSectionTitle => isZh ? '入口节点' : 'Entry Node';
 
-  String get exitModeSectionTitle => isZh ? '出口节点' : 'Exit Node';
+  String get exitModeSectionTitle => isZh ? '出口方式' : 'Exit mode';
 
   String get primaryExitNodeTitle => isZh ? '主出口节点' : 'Primary Exit';
 
@@ -749,7 +771,7 @@ class MyPlanRoutingStrings {
   String get noNodesHint => isZh ? '暂无可用节点' : 'No nodes available';
 
   String get saveRoutingTreeError =>
-      isZh ? '保存分流策略失败，请稍后重试' : 'Failed to save routing tree';
+      isZh ? '云端保存失败，请重试' : 'Cloud save failed. Try again.';
 
   String get importSubscription => isZh ? '导入订阅' : 'Import';
   String get recheck => isZh ? '重新核对' : 'Check again';
@@ -772,85 +794,63 @@ class MyPlanRoutingStrings {
     MyPlanRoutingResult.rejected => saveRoutingTreeError,
   };
 
-  String get edgeAsEgressTag => isZh ? 'Edge 兼任' : 'Edge Egress';
+  String get edgeAsEgressTag => isZh ? '兼作出口' : 'Also an exit';
 
-  String formatExitNodeLabel(
-    String name, {
-    required bool isEdgeAsEgress,
-  }) {
+  String formatExitNodeLabel(String name, {required bool isEdgeAsEgress}) {
     if (!isEdgeAsEgress) {
       return name;
     }
-    return isZh ? '$name (Edge 兼任)' : '$name (Edge Egress)';
+    return isZh ? '$name (兼作出口)' : '$name (also an exit)';
   }
 
-  String get egressFallbackToggleTitle =>
-      isZh ? '启用备用出口' : 'Allow Egress Fallback';
+  String get egressFallbackToggleTitle => isZh ? '启用备用出口' : 'Use backup exits';
 
-  String get egressFallbackToggleSubtitle => isZh
-      ? '主出口不可用时按顺序切换至备用出口'
-      : 'Automatically switch to backup exits when primary egress is unavailable';
+  String get egressFallbackToggleSubtitle =>
+      isZh ? '主出口不可用时按顺序切换' : 'Try backups in order if the main exit fails.';
 
-  String get egressFallbackLockedSubtitle => isZh
-      ? '主出口不可用时停止连接'
-      : 'Locked to primary exit without failing over to backup exits';
+  String get egressFallbackLockedSubtitle =>
+      isZh ? '主出口不可用时停止连接' : 'Stop if the main exit fails.';
 
-  String get failClosedBadge => 'Fail-Closed';
+  String get failClosedBadge => isZh ? '故障时断开' : 'Fail closed';
 
   String get anthropicFailClosedHint => isZh
-      ? 'Claude (Anthropic) 默认关闭故障转移，避免多出口 IP 漂移风控'
-      : 'Claude (Anthropic) disables fallback by default to prevent multi-IP switching';
+      ? 'Claude 默认禁用备用出口，避免切换 IP 触发风控。'
+      : 'Claude keeps one exit by default to avoid IP changes.';
 
-  String get backupExitNodesTitle =>
-      isZh ? '备用出口顺序' : 'Ordered Backup Exits';
+  String get backupExitNodesTitle => isZh ? '备用出口顺序' : 'Ordered Backup Exits';
 
   String get backupExitNodesEmptyHint => isZh
-      ? '未指定时，按账号可用出口节点顺序切换'
-      : 'If empty, automatically falls back across available egress nodes in order';
+      ? '留空时按账号可用出口顺序切换'
+      : 'Leave empty to use available exits in account order.';
 
   String get addBackupExitTitle => isZh ? '添加备用出口' : 'Add Backup Exit';
 
   String get noMoreBackupExitsHint =>
-      isZh ? '暂无更多可添加的备用出口节点' : 'No additional backup exit nodes available';
+      isZh ? '没有更多备用出口' : 'No more backup exits';
 
-  String get chainEditorSheetTitleFallback =>
-      isZh ? '分流配置' : 'Routing Configuration';
+  String get openChainEditorButton => isZh ? '选择线路' : 'Choose route';
 
-  String chainEditorSheetTitle(String scopeTitle) {
-    if (!isZh) {
-      return '$scopeTitle Routing';
-    }
-    return '$scopeTitle 分流策略';
-  }
+  String get nodeConfigsSectionTitle => isZh ? '线路' : 'Routes';
 
-  String get openChainEditorButton =>
-      isZh ? '选择指定节点配置' : 'Choose Outbound Config';
+  String get addOutboundProfileButton => isZh ? '新建线路' : 'New route';
 
-  String get nodeConfigsSectionTitle => isZh ? '节点配置' : 'Outbound Configs';
+  String get createOutboundProfileTitle => addOutboundProfileButton;
 
-  String get addOutboundProfileButton =>
-      isZh ? '添加节点配置' : 'Add Outbound Config';
+  String get editOutboundProfileTitle => isZh ? '编辑线路' : 'Edit route';
 
-  String get createOutboundProfileTitle =>
-      isZh ? '添加节点配置' : 'Add Outbound Config';
+  String get deleteOutboundProfileButton => isZh ? '删除线路' : 'Delete route';
 
-  String get editOutboundProfileTitle =>
-      isZh ? '编辑节点配置' : 'Edit Outbound Config';
-
-  String get deleteOutboundProfileButton =>
-      isZh ? '删除此节点配置' : 'Delete Outbound Config';
-
-  String get outboundProfileNameTitle => isZh ? '配置名称' : 'Config Name';
+  String get outboundProfileNameTitle => isZh ? '线路名称' : 'Route name';
 
   String get outboundProfileNameHint =>
       isZh ? '例如 东京 → 新加坡' : 'e.g. Tokyo → Singapore';
 
   String get setAsDefaultOutboundTitle =>
-      isZh ? '设为默认主出站' : 'Set as Default Outbound';
+      isZh ? '设为默认线路' : 'Set as default route';
 
   String get setAsDefaultOutboundSubtitle => isZh
-      ? '所有「跟随默认」的分流场景都将使用此配置'
-      : 'All scenes using Follow Default will route through this config';
+      ? '跟随默认的场景将使用这条线路。'
+      : 'All scenes set to follow the default will use this route.';
 
   String get entryKindSectionTitle => isZh ? '入口类型' : 'Entry Type';
 
@@ -858,55 +858,41 @@ class MyPlanRoutingStrings {
 
   String get externalExitSectionTitle => isZh ? '外部出口节点' : 'External Exit';
 
-  String get manageExternalNodesButton =>
-      isZh ? '管理外部节点' : 'External Nodes';
+  String get manageExternalNodesButton => isZh ? '管理外部节点' : 'External Nodes';
 
-  String get externalNodesTitle => isZh ? '外部自定义节点' : 'External Custom Nodes';
+  String get externalNodesTitle => isZh ? '外部节点' : 'External nodes';
 
-  String get addExternalNodeButton =>
-      isZh ? '添加外部节点' : 'Add External Node';
+  String get addExternalNodeButton => isZh ? '添加外部节点' : 'Add External Node';
 
-  String get editExternalNodeTitle =>
-      isZh ? '编辑外部节点' : 'Edit External Node';
+  String get editExternalNodeTitle => isZh ? '编辑外部节点' : 'Edit External Node';
 
   String get deleteExternalNodeButton =>
       isZh ? '删除外部节点' : 'Delete External Node';
 
-  String get noExternalNodesHint => isZh
-      ? '暂无外部自定义节点，可先添加后再选作入口或出口'
-      : 'No external custom nodes yet';
+  String get noExternalNodesHint =>
+      isZh ? '请先添加外部节点' : 'Add an external node first.';
 
-  String get externalEntryExitHint => isZh
-      ? '可使用入口节点出口或选择其他出口节点'
-      : 'External entry nodes support direct exit or egress relay';
+  String get externalEntryUnsupportedExitHint =>
+      isZh ? '外部入口不支持此出口方式' : 'This exit mode requires a managed entry.';
 
-  String get externalEntryUnsupportedExitHint => isZh
-      ? '外部节点入口不支持该出口方式'
-      : 'Selected exit mode is not supported for external entries';
-
-  String get nodeDoesNotSupportWarpHint => isZh
-      ? '当前所选节点不支持 WARP 出口'
-      : 'Selected node does not support WARP exit';
+  String get nodeDoesNotSupportWarpHint =>
+      isZh ? '该节点不支持 WARP' : 'This node does not support WARP.';
 
   String get externalHttpExitBlockedHint => isZh
-      ? 'HTTP 外部入口无法承载 UDP/QUIC 协议，不可选择 Hysteria2 / TUIC / WireGuard / SS / SOCKS5 或托管出口节点'
-      : 'HTTP external entry cannot chain into UDP/QUIC or managed egress exits';
+      ? 'HTTP 入口不支持托管出口或 UDP/QUIC 出口（Hysteria2、TUIC、WireGuard、SS、SOCKS5）。'
+      : 'HTTP entries cannot use managed or UDP/QUIC exits (Hysteria2, TUIC, WireGuard, SS, SOCKS5).';
 
-  String get selectOutboundProfileTitle =>
-      isZh ? '选择节点配置' : 'Select Outbound Config';
+  String get selectOutboundProfileTitle => isZh ? '选择线路' : 'Choose route';
 
   String get noOutboundProfilesHint =>
-      isZh ? '暂无可选节点配置，请先在节点侧添加' : 'No outbound configs available yet';
+      isZh ? '暂无可选线路，请先新建线路' : 'No routes available. Create one first.';
 
-  String get anthropicAutoBlockedBadge =>
-      isZh ? '已自动拦截' : 'Auto-Blocked';
+  String get anthropicAutoBlockedBadge => isZh ? '已自动拦截' : 'Auto-Blocked';
 
-  String get anthropicAutoBlockedBannerTitle => isZh
-      ? 'Claude (Anthropic) 已触发防风控自动拦截'
-      : 'Claude (Anthropic) Auto-Blocked for Safety';
+  String get anthropicAutoBlockedBannerTitle =>
+      isZh ? '已自动拦截 Claude' : 'Claude blocked automatically';
 
-  String get anthropicSafeStatusLabel =>
-      isZh ? '安全保护生效中' : 'Safety Guard Active';
+  String get anthropicSafeStatusLabel => isZh ? '保护中' : 'Protection active';
 
   String get externalNodeNameLabel => isZh ? '节点名称' : 'Node Name';
 
@@ -922,90 +908,77 @@ class MyPlanRoutingStrings {
 
   String get externalNodePortLabel => isZh ? '端口' : 'Port';
 
-  String get canActAsEgressTitle => isZh ? '可作为出口节点' : 'Allow as Egress Exit';
+  String get canActAsEgressTitle => isZh ? '允许用作出口' : 'Allow as exit';
 
-  String get canActAsEgressSubtitle => isZh
-      ? '开启后可作为线路出站配置中的主出口或备用出口'
-      : 'Allow selecting this external node as an egress or backup exit';
+  String get canActAsEgressSubtitle =>
+      isZh ? '可用作主出口或备用出口' : 'Available as a main or backup exit.';
 
   String get externalCredentialsSectionTitle =>
       isZh ? '认证凭据（加密保存，不回显）' : 'Credentials (Encrypted, Never Echoed)';
 
   String get replaceCredentialsToggleTitle =>
-      isZh ? '更新保存的认证凭据' : 'Replace Saved Credentials';
+      isZh ? '更新凭据' : 'Replace credentials';
 
   String get replaceCredentialsToggleSubtitle => isZh
-      ? '关闭时将保留服务器已加密存储的原有凭据'
-      : 'Leave off to keep existing encrypted credentials on server';
+      ? '关闭时保留云端加密凭据'
+      : 'Leave off to keep the encrypted credentials on the server.';
 
   String externalCredentialSavedHint(String hint) => hint.isNotEmpty
       ? (isZh ? '已存凭据：$hint' : 'Saved: $hint')
       : (isZh ? '服务器已保存加密凭据' : 'Encrypted credentials saved');
 
-  String get externalParamsSectionTitle => isZh ? '传输与协议参数' : 'Transport & Params';
+  String get externalParamsSectionTitle =>
+      isZh ? '传输与协议参数' : 'Transport & Params';
 
   String get tlsEnabledTitle => isZh ? '启用 TLS' : 'Enable TLS';
 
   String get skipCertVerifyTitle =>
-      isZh ? '跳过证书校验 (不建议)' : 'Skip Certificate Verify';
+      isZh ? '跳过证书校验（不建议）' : 'Skip certificate checks (unsafe)';
 
-  String get externalEmptyTitle =>
-      isZh ? '还没有外部自定义节点' : 'No External Nodes Yet';
-
-  String get externalEmptySubtitle => isZh
-      ? '支持添加 VLESS、VMess、Trojan、SS、Hysteria2、TUIC、WireGuard、SOCKS5、HTTP 并自由组合入口或出口'
-      : 'Add custom nodes across 9 protocols to use as entry or egress';
+  String get externalEmptyTitle => isZh ? '暂无外部节点' : 'No external nodes';
 
   String get cloudRuleSetsSectionTitle =>
       isZh ? '云端自定义规则集' : 'Cloud Custom Rule Sets';
 
-  String get cloudRuleSetsEmptyTitle =>
-      isZh ? '暂未添加云端自定义规则集' : 'No Cloud Custom Rule Sets';
+  String get cloudRuleSetsEmptyTitle => isZh ? '暂无云端规则集' : 'No cloud rule sets';
 
-  String get cloudRuleSetsEmptySubtitle => isZh
-      ? '添加远程 .srs / .mrs / .list 规则集后，可直接在概览页指定绑定到任意节点配置'
-      : 'Add remote .srs / .mrs / .list rule sets and bind them to any outbound config';
+  String get addCloudRuleSetButton => isZh ? '添加云端规则集' : 'Add Cloud Rule Set';
 
-  String get addCloudRuleSetButton =>
-      isZh ? '添加云端规则集' : 'Add Cloud Rule Set';
+  String get editCloudRuleSetTitle => isZh ? '编辑云端规则集' : 'Edit Cloud Rule Set';
 
-  String get editCloudRuleSetTitle =>
-      isZh ? '编辑云端规则集' : 'Edit Cloud Rule Set';
-
-  String get deleteCloudRuleSetButton =>
-      isZh ? '删除规则集' : 'Delete Rule Set';
+  String get deleteCloudRuleSetButton => isZh ? '删除规则集' : 'Delete Rule Set';
 
   String get cloudRuleSetNameTitle => isZh ? '规则集名称' : 'Rule Set Name';
 
   String get cloudRuleSetNameHint =>
       isZh ? '例如 OpenAI 补充 / 公司内网' : 'e.g. Custom Dev / Work Domains';
 
-  String get cloudRuleSetIdTitle => isZh ? '规则标识 ID' : 'Rule Group ID';
+  String get cloudRuleSetIdTitle => isZh ? '规则集 ID' : 'Rule set ID';
 
   String get cloudRuleSetIdHint =>
       isZh ? '字母数字或 - _，留空将自动生成' : 'Alphanumeric, - or _ (auto if empty)';
 
-  String get cloudRuleSetUrlTitle => isZh ? '规则集地址 (HTTPS)' : 'Rule Set URL (HTTPS)';
+  String get cloudRuleSetUrlTitle =>
+      isZh ? '规则集地址 (HTTPS)' : 'Rule Set URL (HTTPS)';
 
-  String get cloudRuleSetUrlHint =>
-      'https://example.com/rules/custom.mrs';
+  String get cloudRuleSetUrlHint => 'https://example.com/rules/custom.mrs';
 
   String get cloudRuleSetFormatTitle => isZh ? '文件格式' : 'Format';
 
   String get cloudRuleSetBehaviorTitle => isZh ? '匹配行为' : 'Behavior';
 
-  String get cloudRuleSetParentGroupTitle => isZh ? '所属概览分组' : 'Overview Group';
+  String get cloudRuleSetParentGroupTitle => isZh ? '所属分组' : 'Group';
 
   String get localRuleWorkbenchSectionTitle =>
       isZh ? '本机规则方案' : 'Local Rule Plans';
 
   String get outboundInUseDeleteHint => isZh
-      ? '当前配置正被默认主出站或分流场景引用，请先切换引用后再删除'
-      : 'This outbound config is still referenced and cannot be deleted yet';
+      ? '这条线路仍是默认线路或正被分流规则使用，请先换条线路。'
+      : 'Change the default route or any rules using this route before deleting it.';
 
   String get externalNodeInUseDeleteHint => isZh
-      ? '该外部节点正被节点配置引用，请先在节点配置中解除引用后再删除'
-      : 'External node is still referenced by an outbound profile';
+      ? '请先从线路中移除此节点。'
+      : 'Remove this node from its routes before deleting it.';
 
   String get advancedGroupBasic => isZh ? '基础与国内直连' : 'Basic & CN';
 
@@ -1015,11 +988,9 @@ class MyPlanRoutingStrings {
 
   String get advancedGroupWork => isZh ? '工作与学术' : 'Work & Academic';
 
-  String get advancedGroupSocial =>
-      isZh ? '流媒体与日常' : 'Streaming & Daily';
+  String get advancedGroupSocial => isZh ? '流媒体与日常' : 'Streaming & Daily';
 
-  String get advancedGroupCustomRules =>
-      isZh ? '自定义规则集' : 'Custom Rule Groups';
+  String get advancedGroupCustomRules => isZh ? '自定义规则集' : 'Custom Rule Groups';
 
   String get advancedGroupOther => isZh ? '其他策略' : 'Other Policies';
 
@@ -1027,8 +998,7 @@ class MyPlanRoutingStrings {
 
   String get mindmapColSceneGroups => isZh ? '场景分组' : 'Scene Groups';
 
-  String get mindmapColOutboundsPolicies =>
-      isZh ? '节点与策略' : 'Outbounds & Policies';
+  String get mindmapColOutboundsPolicies => isZh ? '线路与去向' : 'Routes & targets';
 
   String get mindmapColEgressTargets => isZh ? '出口去向' : 'Exit Targets';
 }

@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:fl_clash/my_plan/managed_dashboard.dart';
+import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/features/form/form.dart';
@@ -70,6 +72,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
   String? _errorMessage;
   String? _syncError;
   var _routingSync = MyPlanRoutingSync();
+  var _routingDraft = MyPlanRoutingDraft();
   var _serverInvalid = false;
   var _codeInvalid = false;
   var _isSigningIn = false;
@@ -90,6 +93,16 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    ref.listenManual(routeShortcutProvider, (_, shortcut) {
+      if (shortcut.$1 == 0) return;
+      setState(() {
+        _activeTab = MyPlanTab.routing;
+        if (shortcut.$2 case final scene?) {
+          _routingDraft.routes.scene = scene;
+          _routingDraft.routes.expanded = scene == 'Default' ? 'entry' : 'exit';
+        }
+      });
+    }, fireImmediately: true);
     unawaited(_restoreRememberedCredentials());
   }
 
@@ -755,6 +768,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     try {
       await ref.read(myPlanRepositoryProvider).saveWorkspaceMode(session, mode);
       ref.invalidate(myPlanPreferencesProvider(session));
+      ref.invalidate(myPlanRoutingTreeProvider(session));
       await _syncMatchedProfile(session, matchedProfile);
     } on DioException catch (error) {
       // 网络或面板暂不可达时保留本地工作台切换，仅对明确服务端错误提示同步失败
@@ -775,57 +789,45 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     required bool isAdvancedMode,
     required Profile? matchedProfile,
   }) async {
-    if (!isAdvancedMode) {
-      final confirmed = await dialogs.showCommonDialog<bool>(
-        context: context,
-        child: Builder(
-          builder: (dialogContext) => AlertDialog(
-            title: '开启进阶模式',
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(false),
-                child: const Text('取消'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(true),
-                child: const Text('确认开启'),
-              ),
-            ],
-            child: Text(
-              _isAndroid
-                  ? '开启后将显示多 Profile 工作台、应用直连/全局分流与链式多跳详情。'
-                  : '开启后将显示多 Profile 工作台、桌面进程规则与链式多跳详情。',
-            ),
-          ),
-        ),
-      );
-      if (confirmed == true && mounted) {
-        await _changeWorkspaceMode(session, 'advanced', matchedProfile);
-      }
-      return;
-    }
-
+    final zh = myPlanRoutingStrings(context).isZh;
+    final message = isAdvancedMode
+        ? (zh
+              ? '已保存的线路会保留。部分分流将由管理员设置。'
+              : 'Saved routes stay. Some rules will be managed by your administrator.')
+        : (zh
+              ? '可设置${_isAndroid ? '应用分流' : '桌面进程规则'}、隐私和多跳线路。普通模式下的托管规则可能改变。'
+              : 'Edit ${_isAndroid ? 'app routing' : 'process rules'}, privacy and multi-hop routes. Managed rules may change.');
     final confirmed = await dialogs.showCommonDialog<bool>(
       context: context,
       child: Builder(
         builder: (dialogContext) => AlertDialog(
-          title: '关闭进阶模式',
+          title: isAdvancedMode
+              ? (zh ? '关闭进阶模式' : 'Turn off advanced mode')
+              : (zh ? '开启进阶模式' : 'Turn on advanced mode'),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('取消'),
+              child: Text(zh ? '取消' : 'Cancel'),
             ),
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('确认'),
+              child: Text(
+                isAdvancedMode
+                    ? (zh ? '确认' : 'Turn off')
+                    : (zh ? '确认开启' : 'Turn on'),
+              ),
             ),
           ],
-          child: const Text('关闭后将隐藏高级工作台，已保存的分流配置仍会保留。'),
+          child: Text(message),
         ),
       ),
     );
-    if (confirmed == true && mounted) {
-      await _changeWorkspaceMode(session, 'basic', matchedProfile);
+    if (confirmed == true && _activeSession(session)) {
+      await _changeWorkspaceMode(
+        session,
+        isAdvancedMode ? 'basic' : 'advanced',
+        matchedProfile,
+      );
     }
   }
 
@@ -970,6 +972,16 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     MyPlanRoutingTree? nextTree,
   ) async {
     if (_isSyncing || _isAddingProfile) return false;
+    if (nextTree != null &&
+        nextTree.preferences != null &&
+        nextTree.preferencePatch == null) {
+      nextTree = nextTree.copyWith(
+        preferencePatch: nextTree.preferences!.patch(
+          {},
+          rules: nextTree.customRuleGroups,
+        ),
+      );
+    }
     final sync = _routingSync;
     final repo = ref.read(myPlanRepositoryProvider);
     final provider = myPlanRoutingTreeProvider(session);
@@ -1003,7 +1015,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
       } else {
         await sync.save(
           nextTree,
-          write: () => repo.saveRoutingTree(session, nextTree),
+          write: () => repo.saveRoutingTree(session, nextTree!),
           read: read,
           accept: accept,
           updateLocal: updateLocal,
@@ -1067,6 +1079,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     ref.listen(myPlanSessionProvider, (previous, next) {
       if (previous != next) {
         _routingSync = MyPlanRoutingSync();
+        _routingDraft = MyPlanRoutingDraft();
         _isSyncing = false;
         _isAddingProfile = false;
         _syncError = null;
@@ -1496,6 +1509,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
             ErrorBanner(message: _syncError),
             MyPlanVpnAccessConflictBanner(visible: accessControlEnabled),
             MyPlanSummaryHeader(
+              key: ValueKey(session),
               session: session,
               dashboard: dashboard,
               isAdvancedMode: isAdvancedMode,
@@ -1504,8 +1518,9 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
               hasMatchedProfile: matchedProfile != null,
               subscriptionStatus:
                   subscriptionUrl == null ||
-                      needsImport ||
-                      integrityReport?.isModified == true
+                      hasRecovery ||
+                      matchedProfile == null ||
+                      integrityReport?.hasIssue == true
                   ? null
                   : MyPlanSubscriptionStatus(
                       session: session,
@@ -1688,12 +1703,19 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
           ? fetchedExt
           : tree.externalNodes;
       return MyPlanRoutingTreeSection(
-        key: ValueKey(_routingSync.result == MyPlanRoutingResult.different),
+        key: ObjectKey(_routingDraft),
+        draft: _routingDraft,
         tree: tree,
         nodes: dashboard.nodes,
         externalNodes: resolvedExternalNodes,
         isAdvancedMode: isAdvancedMode,
-        onSaveTree: (nextTree) => _saveRoutingTree(session, nextTree),
+        onSaveTree: (nextTree) async {
+          final sync = _routingSync;
+          final ok = await _saveRoutingTree(session, nextTree);
+          return ok &&
+              sync.result != MyPlanRoutingResult.unknown &&
+              sync.result != MyPlanRoutingResult.different;
+        },
         onCreateExternalNode: (input) => ref
             .read(myPlanRepositoryProvider)
             .createExternalNode(session, input),
@@ -1714,9 +1736,13 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
       generateSection(
         items: [
           if (routingTreeAsync.isLoading)
-            const DecorationListItem(
-              title: Text('正在同步分流策略...'),
-              subtitle: Padding(
+            DecorationListItem(
+              title: Text(
+                myPlanRoutingStrings(context).isZh
+                    ? '正在加载线路'
+                    : 'Loading routes',
+              ),
+              subtitle: const Padding(
                 padding: EdgeInsets.only(top: 8),
                 child: LinearProgressIndicator(),
               ),
@@ -1724,7 +1750,11 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
           else
             DecorationListItem(
               leading: const GlyphIcon(AppGlyphs.info),
-              title: const Text('分流策略暂不可用'),
+              title: Text(
+                myPlanRoutingStrings(context).isZh
+                    ? '暂时无法加载线路'
+                    : 'Could not load routes',
+              ),
               trailing: TonalButton(
                 size: TonalButtonSize.compact,
                 glyph: AppGlyphs.sync,
@@ -1756,7 +1786,11 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
           if (tree != null &&
               _routingSync.result != MyPlanRoutingResult.unknown) ...[
             MyPlanCloudRuleSetsSection(
-              tree: tree,
+              tree: tree.preferences == null
+                  ? tree
+                  : tree.copyWith(
+                      outboundProfiles: tree.preferences!.favorites,
+                    ),
               nodes: dashboard.nodes,
               onSaveTree: (nextTree) => _saveRoutingTree(session, nextTree),
             ),
@@ -1803,19 +1837,23 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     required bool isZh,
   }) {
     final cs = context.colorScheme;
-    final reasonText = report.reasons.join(isZh ? '；' : '; ');
     if (report.isModified) {
       return generateSection(
         items: [
           DecorationListItem(
             key: const ValueKey('my_plan_profile_modified_banner'),
             leading: GlyphIcon(AppGlyphs.warning, color: cs.warning),
-            title: const Text('本地 Horizon 配置已被修改'),
-            subtitle: reasonText.isEmpty ? null : Text(reasonText),
+            title: Text(isZh ? '本机配置已修改' : 'Local changes detected'),
+            subtitle: Text(
+              [
+                ...report.reasons,
+                isZh ? '恢复会覆盖本机修改' : 'Restoring overwrites local changes.',
+              ].join('\n'),
+            ),
             trailing: TonalButton(
               size: TonalButtonSize.compact,
               glyph: AppGlyphs.sync,
-              label: '重新同步恢复',
+              label: isZh ? '从云端恢复' : 'Restore from cloud',
               onPressed: (_isSyncing || _isAddingProfile)
                   ? null
                   : () => unawaited(
@@ -1835,12 +1873,11 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         DecorationListItem(
           key: const ValueKey('my_plan_profile_outdated_banner'),
           leading: GlyphIcon(AppGlyphs.cloudSync, color: cs.primary),
-          title: const Text('云端配置已有更新'),
-          subtitle: reasonText.isEmpty ? null : Text(reasonText),
+          title: Text(isZh ? '云端配置有更新' : 'Cloud update available'),
           trailing: TonalButton(
             size: TonalButtonSize.compact,
             glyph: AppGlyphs.sync,
-            label: '同步最新',
+            label: isZh ? '同步' : 'Sync',
             onPressed: (_isSyncing || _isAddingProfile)
                 ? null
                 : () => unawaited(_syncAll(session, subscriptionUrl)),
@@ -1874,6 +1911,15 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     final connectionSection = generateSection(
       title: routingStrings.isZh ? '连接策略' : myPlanL10n.clientChain,
       items: [
+        if (isAdvancedMode && ref.watch(horizonAdvancedProvider))
+          ListItem<Mode>.options(
+            title: Text(context.appLocalizations.outboundMode),
+            options: Mode.values,
+            value: ref.watch(effectiveOutboundModeProvider),
+            textBuilder: (mode) => mode.label,
+            onChanged: (mode) =>
+                ref.read(setupActionProvider.notifier).changeMode(mode),
+          ),
         ListItem(
           leading: const GlyphIcon(AppGlyphs.swap),
           title: Text(myPlanL10n.clientChain),
@@ -1905,11 +1951,17 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
               _openServerRouterSheet(session, edgeNodes, matchedProfile),
             ),
           ),
-        if (isAdvancedMode && effectiveCfMode != 'off' && matchedProfile != null)
+        if (isAdvancedMode &&
+            effectiveCfMode != 'off' &&
+            matchedProfile != null)
           ListItem(
             key: const Key('my_plan_cf_optimizer_entry'),
             leading: const GlyphIcon(AppGlyphs.bolt),
-            title: const Text('Cloudflare IP 优选'),
+            title: Text(
+              routingStrings.isZh
+                  ? 'Cloudflare IP 优选'
+                  : 'Cloudflare IP selection',
+            ),
             trailing: const GlyphIcon(AppGlyphs.chevronForward),
             onTap: () => unawaited(
               openCfOptimizer(
@@ -1925,18 +1977,19 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
 
     final listsAndLocalSection = generateSection(
       title: routingStrings.localSectionTitle,
-      footer: routingStrings.localScopeFooter,
       items: [
         ListItem(
           leading: const GlyphIcon(AppGlyphs.cloudSync),
           title: Text(routingStrings.globalEntryTitle),
           subtitle: Text(
-            routingStrings.globalSummary(
-              sshPort22Direct: smartRouting?.sshPort22Direct ?? true,
-              directCount: smartRouting?.directEntries.length ?? 0,
-              proxyCount: smartRouting?.proxyEntries.length ?? 0,
-              customAiCount: customGlobalAiCount,
-            ),
+            smartRouting == null
+                ? routingStrings.globalScopeFooter
+                : routingStrings.globalSummary(
+                    sshPort22Direct: smartRouting.sshPort22Direct,
+                    directCount: smartRouting.directEntries.length,
+                    proxyCount: smartRouting.proxyEntries.length,
+                    customAiCount: customGlobalAiCount,
+                  ),
             style: AppTextStyle.footnote.of(context).toTabular,
           ),
           trailing: const GlyphIcon(AppGlyphs.chevronForward),
@@ -1953,6 +2006,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
           ListItem.toggle(
             leading: const GlyphIcon(AppGlyphs.logs),
             title: Text(routingStrings.sshProcessDirectTitle),
+            subtitle: Text(routingStrings.sshProcessDirectSubtitle),
             value: localRouting.sshProcessDirect,
             onChanged: _toggleSshProcessDirect,
           ),
@@ -1971,8 +2025,8 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         ? generateSection(
             title: routingStrings.isZh ? '专属分流应用' : 'Exclusive App Routing',
             footer: routingStrings.isZh
-                ? '强制全局应用与强制直连应用无视一切配置，其中强制全局始终走默认代理配置。'
-                : 'Forced Global Apps and Forced Direct Apps ignore all routing rules; Forced Global always uses the default proxy profile.',
+                ? '所选应用跳过分流规则。全局走默认线路，直连走本地网络。'
+                : 'Selected apps bypass rules. Global uses the default route. Direct uses the local network.',
             last: true,
             items: [
               ListItem(
@@ -2021,8 +2075,10 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     final matchedProfileSubtitle = switch (integrityReport?.status) {
       MyPlanProfileIntegrityStatus.synced =>
         routingStrings.isZh ? '与下载内容一致' : 'Matches download',
-      MyPlanProfileIntegrityStatus.locallyModified => '本地已被修改',
-      MyPlanProfileIntegrityStatus.remoteOutdated => '云端有新版本',
+      MyPlanProfileIntegrityStatus.locallyModified =>
+        routingStrings.isZh ? '本机已修改' : 'Edited locally',
+      MyPlanProfileIntegrityStatus.remoteOutdated =>
+        routingStrings.isZh ? '云端有更新' : 'Update available',
       MyPlanProfileIntegrityStatus.noBaseline ||
       null => appLocalizations.runtimeConfig,
     };
@@ -2058,7 +2114,10 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           connectionSection,
-          if (isAdvancedMode && nodePlans.any((node) => node.canActAsEntry && node.plans.isNotEmpty))
+          if (isAdvancedMode &&
+              nodePlans.any(
+                (node) => node.canActAsEntry && node.plans.isNotEmpty,
+              ))
             generateSection(
               title: routingStrings.isZh ? '节点方案' : 'Connection plans',
               items: [
@@ -2083,26 +2142,19 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
                 );
                 final overrides = ports.nodeIpVersionOverrides;
                 return generateSection(
-                  title: routingStrings.isZh
-                      ? '按节点 IP 协议分流（IPv4 / IPv6）'
-                      : 'Per-node IP stack (IPv4 / IPv6)',
-                  footer: ipv6Master
-                      ? (routingStrings.isZh
-                          ? '总开关已开启；可按主机节点单独指定 IPv4/IPv6 策略，CF 优选会自动匹配对应协议槽位。'
-                          : 'Master IPv6 switch is ON. Override IP stack per host.')
-                      : (routingStrings.isZh
-                          ? 'IPv6 总开关已关闭，所有节点已强制锁定仅 IPv4（优先听从总开关）。'
-                          : 'Master IPv6 switch is OFF; all nodes are locked to IPv4-only.'),
+                  title: routingStrings.isZh ? '节点 IP 版本' : 'Node IP versions',
                   items: [
                     ListItem.toggle(
                       key: const Key('my_plan_ipv6_master_toggle'),
                       title: Text(
-                        routingStrings.isZh ? 'IPv6 总开关' : 'IPv6 Master Switch',
+                        routingStrings.isZh ? '本机 IPv6' : 'IPv6 on this device',
                       ),
                       subtitle: Text(
-                        ipv6Master
-                            ? (routingStrings.isZh ? '已开启（允许下方按节点分流）' : 'Enabled')
-                            : (routingStrings.isZh ? '已关闭（全局强制 IPv4）' : 'Disabled (IPv4 only)'),
+                        routingStrings.isZh
+                            ? (ipv6Master ? '可为各节点选择 IP 版本' : '所有节点仅使用 IPv4')
+                            : (ipv6Master
+                                  ? 'Choose an IP version for each node'
+                                  : 'All nodes use IPv4 only'),
                       ),
                       value: ipv6Master,
                       onChanged: (enabled) {

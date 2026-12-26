@@ -101,13 +101,34 @@ final myPlanLocalWorkspaceModeProvider =
       MyPlanLocalWorkspaceModeNotifier.new,
     );
 
+class _SubscriptionSource extends Notifier<Uri?> {
+  @override
+  Uri? build() {
+    ref.watch(myPlanSessionProvider);
+    return null;
+  }
+
+  void accept(Uri? url) => state = url;
+}
+
+final myPlanSubscriptionSourceProvider =
+    NotifierProvider<_SubscriptionSource, Uri?>(_SubscriptionSource.new);
+
 final myPlanDashboardProvider = FutureProvider.autoDispose
     .family<MyPlanDashboard, MyPlanSession>((ref, session) {
       final cancelToken = CancelToken();
       ref.onDispose(cancelToken.cancel);
       return ref
           .watch(myPlanRepositoryProvider)
-          .dashboard(session, cancelToken: cancelToken);
+          .dashboard(session, cancelToken: cancelToken)
+          .then((dashboard) {
+            if (ref.mounted && ref.read(myPlanSessionProvider) == session) {
+              ref
+                  .read(myPlanSubscriptionSourceProvider.notifier)
+                  .accept(dashboard.mihomoSubscriptionUrl);
+            }
+            return dashboard;
+          });
     }, retry: (_, _) => null);
 
 final myPlanPreferencesProvider = FutureProvider.autoDispose

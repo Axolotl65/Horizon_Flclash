@@ -7,11 +7,11 @@ import 'package:flutter/widgets.dart';
 import 'outbound_transport.dart';
 import 'routing_strings.dart';
 
-String _normalizePlanLabel(String raw) => switch (raw.trim()) {
-  'XHTTP 直连' => '直连 REALITY',
-  'XHTTP HTTPS' || 'XHTTP Cloudflare' || 'XHTTP CDN' || 'CF H2' => 'Cloudflare 加速 (H2)',
-  'CF HTTP/3' => 'Cloudflare 加速 (H3)',
-  'CF 优选' => 'Cloudflare 加速',
+String _normalizePlanLabel(String raw, bool zh) => switch (raw.trim()) {
+  'XHTTP 直连' => zh ? '直连 REALITY' : 'Direct REALITY',
+  'XHTTP HTTPS' || 'XHTTP Cloudflare' || 'XHTTP CDN' || 'CF H2' => zh ? 'Cloudflare 加速 (H2)' : 'Cloudflare (H2)',
+  'CF HTTP/3' => zh ? 'Cloudflare 加速 (H3)' : 'Cloudflare (H3)',
+  'CF 优选' => zh ? 'Cloudflare 加速' : 'Cloudflare',
   _ => raw,
 };
 
@@ -52,7 +52,7 @@ class OutboundTransportSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final zh = myPlanRoutingStrings(context).isZh;
     final labels = {
-      for (final plan in plans) plan.id: _normalizePlanLabel(plan.label),
+      for (final plan in plans) plan.id: _normalizePlanLabel(plan.label, zh),
     };
     final title = zh ? '入站连接方式' : 'Inbound method';
     final unavailable = zh ? '暂无可用方案' : 'No available plans';
@@ -63,7 +63,7 @@ class OutboundTransportSection extends StatelessWidget {
             title: Text(title),
             subtitle: Text(
               labels.containsKey(fixedId)
-                  ? '${zh ? '管理员指定' : 'Fixed'} · ${labels[fixedId]}'
+                  ? '${zh ? '管理员指定' : 'Fixed'} / ${labels[fixedId]}'
                   : unavailable,
             ),
           ),
@@ -187,7 +187,7 @@ class OutboundTransportSection extends StatelessWidget {
     final recommended = labels[defaultId];
     final autoLabel = recommended == null
         ? (zh ? '自动推荐' : 'Recommended')
-        : '${zh ? '自动推荐' : 'Recommended'} · $recommended';
+        : '${zh ? '自动推荐' : 'Recommended'} / $recommended';
 
     final primaryOptions = <String>[
       '',
@@ -243,7 +243,7 @@ class OutboundTransportSection extends StatelessWidget {
           if (splitAvailable)
             ListItem.toggle(
               key: const Key('outbound_xhttp_split_toggle'),
-              title: Text(zh ? '开启上下行分离 (Split)' : 'Split upload / download'),
+              title: Text(zh ? '上下行分离' : 'Split upload / download'),
               value: splitEnabled,
               onChanged: (enabled) {
                 if (!enabled) {
@@ -319,7 +319,7 @@ class OutboundTransportSection extends StatelessWidget {
                     ? value.planId
                     : entryPlanIntentRelay,
                 textBuilder: (id) => id == entryPlanIntentRelay
-                    ? (zh ? '自动（优先 H3 + 自动优选）' : 'Auto (H3 + optimizer)')
+                    ? (zh ? '优选（H3优先）' : 'Auto (H3 first)')
                     : (labels[id] ?? id),
                 onChanged: (id) => onChanged((planId: id, directions: null)),
               ),
@@ -335,7 +335,7 @@ class OutboundTransportSection extends StatelessWidget {
                 ],
                 value: value.directions == null ? value.planId : null,
                 textBuilder: (id) => id == null
-                    ? (zh ? '自定义上下行' : 'Custom directions')
+                    ? (zh ? '自定义上下行' : 'Custom')
                     : (labels[id] ?? unavailable),
                 onChanged: (id) {
                   if (id == null) {
@@ -391,8 +391,8 @@ class OutboundTransportSection extends StatelessWidget {
         _ => '',
       };
       return path.isEmpty
-          ? _normalizePlanLabel(plan.label)
-          : '${_normalizePlanLabel(plan.label)} / $path';
+          ? _normalizePlanLabel(plan.label, zh)
+          : '${_normalizePlanLabel(plan.label, zh)} / $path';
     }
 
     final labels = {
@@ -685,7 +685,7 @@ class OrthogonalXhttpTransportSection extends StatelessWidget {
         if (current.isCustom) ...[
           ListItem.toggle(
             key: const Key('xhttp_transport_split_toggle'),
-            title: Text(zh ? '开启上下行分离 (Split)' : 'Split upload / download'),
+            title: Text(zh ? '上下行分离' : 'Split upload / download'),
             value: splitEnabled,
             onChanged: (enabled) {
               if (!enabled) {

@@ -216,27 +216,37 @@ void main() {
     },
   );
 
-  test('trial refresh keeps explicit picks and leaves default groups unset', () async {
-    final session = MyPlanSession(
-      server: Uri.parse(profile.url), username: alice.username,
-      userAccessToken: alice.userAccessToken, plan: null,
-    );
-    container.read(myPlanSessionProvider.notifier).signIn(session);
-    final trial = DeploymentTrial(
-      planId: 'trial', revision: 1, nodeId: 'edge', name: 'Edge',
-      expiresAt: DateTime.now().add(const Duration(minutes: 5)),
-      managedAvailable: true,
-    );
-    final action = container.read(activeTrialProvider.notifier);
-    await action.enter(session, trial);
-    final id = container.read(currentProfileProvider)!.id;
-    expect(container.read(selectedMapProvider), isEmpty);
-    container.read(profilesActionProvider.notifier).setSelection(id, 'test', 'direct');
-    version = v2;
-    await action.enter(session, trial);
-    expect(container.read(currentProfileProvider)!.id, id);
-    expect(container.read(selectedMapProvider), {'test': 'direct'});
-  });
+  test(
+    'trial refresh keeps explicit picks and leaves default groups unset',
+    () async {
+      final session = MyPlanSession(
+        server: Uri.parse(profile.url),
+        username: alice.username,
+        userAccessToken: alice.userAccessToken,
+        plan: null,
+      );
+      container.read(myPlanSessionProvider.notifier).signIn(session);
+      final trial = DeploymentTrial(
+        planId: 'trial',
+        revision: 1,
+        nodeId: 'edge',
+        name: 'Edge',
+        expiresAt: DateTime.now().add(const Duration(minutes: 5)),
+        managedAvailable: true,
+      );
+      final action = container.read(activeTrialProvider.notifier);
+      await action.enter(session, trial);
+      final id = container.read(currentProfileProvider)!.id;
+      expect(container.read(selectedMapProvider), isEmpty);
+      container
+          .read(profilesActionProvider.notifier)
+          .setSelection(id, 'test', 'direct');
+      version = v2;
+      await action.enter(session, trial);
+      expect(container.read(currentProfileProvider)!.id, id);
+      expect(container.read(selectedMapProvider), {'test': 'direct'});
+    },
+  );
 
   test('a missing trial file clears the saved trial after restart', () async {
     final session = MyPlanSession(
@@ -278,38 +288,56 @@ void main() {
     return result.alreadyApplied;
   }
 
-  test('refresh migrates unique plan picks and preserves concurrent edits', () async {
-    String config(List<(String, String)> entries) => [
-      'proxies:',
-      for (final (name, plan) in entries)
-        '  - {name: $name, network: xhttp, x-horizon-cf: {version: 1, plan: $plan}}',
-    ].join('\n');
-    proxies = config([
-      ('Old', 'one'), ('Ambiguous', 'two'), ('Removed', 'three'),
-      ('Duplicate', 'four'), ('Duplicate', 'five'),
-    ]);
-    await refresh();
-    profile = profile.copyWith(selectedMap: {
-      'PROXY': 'Old', 'GLOBAL': 'Old', 'Auto': 'Old', 'Other': 'Ambiguous',
-      'Missing': 'Removed', 'Repeated': 'Duplicate',
-    });
-    container.read(currentProfileIdProvider.notifier).value = profile.id;
-    version = v2;
-    proxies = config([
-      ('New', 'one'), ('A', 'two'), ('B', 'two'), ('C', 'four'),
-    ]);
-    final action = container.read(profilesActionProvider.notifier);
-    when(() => core.validateConfig(any())).thenAnswer((_) async {
-      action.setSelection(profile.id, 'GLOBAL', 'A');
-      action.setSelection(profile.id, 'Auto', '');
-      return null;
-    });
-    await action.updateProfile(profile);
-    expect(container.read(currentProfileProvider)!.selectedMap, {
-      'PROXY': 'New', 'GLOBAL': 'A', 'Other': 'Ambiguous',
-      'Missing': 'Removed', 'Repeated': 'Duplicate',
-    });
-  });
+  test(
+    'refresh migrates unique plan picks and preserves concurrent edits',
+    () async {
+      String config(List<(String, String)> entries) => [
+        'proxies:',
+        for (final (name, plan) in entries)
+          '  - {name: $name, network: xhttp, x-horizon-cf: {version: 1, plan: $plan}}',
+      ].join('\n');
+      proxies = config([
+        ('Old', 'one'),
+        ('Ambiguous', 'two'),
+        ('Removed', 'three'),
+        ('Duplicate', 'four'),
+        ('Duplicate', 'five'),
+      ]);
+      await refresh();
+      profile = profile.copyWith(
+        selectedMap: {
+          'PROXY': 'Old',
+          'GLOBAL': 'Old',
+          'Auto': 'Old',
+          'Other': 'Ambiguous',
+          'Missing': 'Removed',
+          'Repeated': 'Duplicate',
+        },
+      );
+      container.read(currentProfileIdProvider.notifier).value = profile.id;
+      version = v2;
+      proxies = config([
+        ('New', 'one'),
+        ('A', 'two'),
+        ('B', 'two'),
+        ('C', 'four'),
+      ]);
+      final action = container.read(profilesActionProvider.notifier);
+      when(() => core.validateConfig(any())).thenAnswer((_) async {
+        action.setSelection(profile.id, 'GLOBAL', 'A');
+        action.setSelection(profile.id, 'Auto', '');
+        return null;
+      });
+      await action.updateProfile(profile);
+      expect(container.read(currentProfileProvider)!.selectedMap, {
+        'PROXY': 'New',
+        'GLOBAL': 'A',
+        'Other': 'Ambiguous',
+        'Missing': 'Removed',
+        'Repeated': 'Duplicate',
+      });
+    },
+  );
 
   Future<void> coldStart(MyPlanSession saved) async {
     await MyPlanDeviceTrustStore.instance.saveTrustedSession(saved);
@@ -393,6 +421,11 @@ void main() {
       expect(input?.downloadedVersion, v1);
       expect(container.read(myPlanAppliedSubscriptionProvider), isNull);
       container.read(currentProfileIdProvider.notifier).value = profile.id;
+      final obsoleteSelection = sync.selection;
+      container.read(currentProfileIdProvider.notifier).value = null;
+      container.read(currentProfileIdProvider.notifier).value = profile.id;
+      await sync.complete(input, success: true, selection: obsoleteSelection);
+      expect(container.read(myPlanAppliedSubscriptionProvider), isNull);
       await sync.complete(input, success: false);
       expect(container.read(myPlanAppliedSubscriptionProvider), isNull);
       expect(await refresh(), isFalse);

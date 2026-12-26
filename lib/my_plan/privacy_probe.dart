@@ -774,7 +774,7 @@ DnsLeakApiCheckResult parseBashWsDnsLeakJson(
   };
   final orgText = orgs.take(2).join(' / ');
   final countryText = countries.isNotEmpty
-      ? ' · ${countries.take(3).join('/')}'
+      ? ' / ${countries.take(3).join('/')}'
       : '';
   return DnsLeakApiCheckResult(
     provider: provider,

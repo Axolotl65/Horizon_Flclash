@@ -2,7 +2,9 @@ import 'package:fl_clash/features/form/form.dart';
 import 'package:fl_clash/common/app_localizations.dart';
 import 'package:fl_clash/my_plan/outbound_transport.dart';
 import 'package:fl_clash/my_plan/outbound_transport_section.dart';
+import 'package:fl_clash/my_plan/routing_cloud_rules_section.dart';
 import 'package:fl_clash/my_plan/routing_outbound_sheets.dart';
+import 'package:fl_clash/my_plan/routing_sheets.dart';
 import 'package:fl_clash/my_plan/routing_tree_models.dart';
 import 'package:fl_clash/ui/ui.dart';
 import 'package:flutter/widgets.dart';
@@ -53,6 +55,72 @@ void main() {
     await tester.pumpAndSettle();
     await tap(tester, find.text('open'));
   }
+
+  testWidgets('revoked routes require an explicit replacement in both editors', (tester) async {
+    final tree = MyPlanRoutingTree.fromJson({
+      'node_options': [
+        {'node_id': 'active', 'can_act_as_entry': true},
+      ],
+      'outbound_profiles': [
+        {'id': 'other', 'entry_id': 'active', 'name': 'Other'},
+        {'id': 'old', 'entry_id': 'revoked', 'name': 'Old'},
+      ],
+    });
+    await tester.binding.setSurfaceSize(const Size(390, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    for (final sheet in [
+      MyPlanSceneRouteSheet(
+        scopeKey: 'Media',
+        scopeTitle: 'Streaming',
+        initialAction: 'custom',
+        initialOutboundId: 'old',
+        defaultOutboundId: 'other',
+        outboundProfiles: tree.selectableOutbounds.toList(),
+        nodes: const [],
+      ),
+      MyPlanCloudRuleGroupSheet(
+        tree: tree,
+        nodes: const [],
+        existing: const MyPlanCustomRuleGroup(
+          id: 'work',
+          name: 'Work sites',
+          url: 'https://example.com/work.srs',
+          action: 'custom',
+          outboundId: 'old',
+        ),
+      ),
+    ]) {
+      Object? saved;
+      await tester.pumpWidget(TestApp(
+        wrapInProviderScope: true,
+        locale: const Locale('zh'),
+        child: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async {
+              saved = await Navigator.of(context).push(
+                HostPageRoute<Object>(builder: (_) => sheet),
+              );
+            },
+            child: const Text('open'),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('open'));
+      final warning = find.text('原线路已不可用，请确认新去向。');
+      expect(warning, findsOneWidget);
+      await tap(tester, find.byTooltip(currentAppLocalizations.save));
+      expect(saved, isNull);
+      expect(warning, findsOneWidget);
+      await tap(tester, find.text('Other').last);
+      expect(warning, findsNothing);
+      await tap(tester, find.byTooltip(currentAppLocalizations.save));
+      final selected = saved is MyPlanSceneRoute
+          ? (saved as MyPlanSceneRoute).outboundId
+          : (saved as MyPlanCloudRuleGroupEditResult).group.outboundId;
+      expect(selected, 'other');
+    }
+  });
 
   testWidgets('changing entry recomputes primary and backup choices', (tester) async {
     final tree = MyPlanRoutingTree.fromJson({
@@ -284,7 +352,7 @@ void main() {
         MyPlanOutboundProfile? saved;
         await openSheet(tester, tree, (profile) => saved = profile);
         if (fixed) {
-          expect(find.text('管理员指定 · Local'), findsOneWidget);
+          expect(find.text('管理员指定 / Local'), findsOneWidget);
           expect(find.byKey(const Key('outbound_plan')), findsNothing);
         } else {
           await tap(tester, find.byKey(const Key('outbound_xhttp_split_toggle')));

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
@@ -63,9 +64,7 @@ final cfCandidateHistoryProvider = Provider((ref) {
 typedef CfSelectionRoute = ({Mode mode, String? name, int epoch});
 
 final cfSelectionRouteProvider = Provider<CfSelectionRoute>((ref) {
-  final mode = ref.watch(
-    patchClashConfigProvider.select((config) => config.mode),
-  );
+  final mode = ref.watch(effectiveOutboundModeProvider);
   // Managed subscriptions route MATCH through PROXY. The group currently
   // displayed on the proxies page does not determine the traffic path.
   final group = switch (mode) {
@@ -281,9 +280,9 @@ Future<void> _showCfOptimizer(
         myPlanPortSettingsProvider.notifier,
       ).update((state) => state.copyWith(cfOptimizerSettings: nextSettings)),
       onApplyOptimizerSettings: (nextSettings, {bannerText}) async {
-        read(myPlanPortSettingsProvider.notifier).update(
-          (state) => state.copyWith(cfOptimizerSettings: nextSettings),
-        );
+        read(
+          myPlanPortSettingsProvider.notifier,
+        ).update((state) => state.copyWith(cfOptimizerSettings: nextSettings));
         final setup = read(setupActionProvider.notifier);
         if (bannerText != null && bannerText.isNotEmpty) {
           dialogs.showBanner(bannerText);
@@ -432,7 +431,8 @@ Future<CfApplyResult> applyCfSelection(
             sibling,
             choice.mode,
             choice.upload ?? choice.download,
-            downloadIp: choice.upload != null &&
+            downloadIp:
+                choice.upload != null &&
                     choice.download != null &&
                     choice.upload != choice.download
                 ? choice.download

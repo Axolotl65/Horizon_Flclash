@@ -447,7 +447,26 @@ class SetupAction extends _$SetupAction {
     );
   }
 
-  void changeMode(Mode mode) {
+  Future<void> changeMode(Mode mode) async {
+    if (ref.read(myPlanManagedActiveProvider)) {
+      if (mode != Mode.rule && !ref.read(horizonAdvancedProvider)) return;
+      if (mode == Mode.global) {
+        final selection = ref.read(currentProfileProvider);
+        await window?.show();
+        final confirmed = await dialogs.showMessage(
+          title: '全局模式',
+          message: const TextSpan(text: '国内流量也将使用代理'),
+        );
+        if (!ref.mounted ||
+            confirmed != true ||
+            !ref.read(horizonAdvancedProvider) ||
+            ref.read(currentProfileProvider) != selection) {
+          return;
+        }
+      }
+      ref.read(horizonModeProvider.notifier).select(mode);
+      return;
+    }
     ref
         .read(patchClashConfigProvider.notifier)
         .update((state) => state.copyWith(mode: mode));
@@ -767,6 +786,7 @@ class SetupAction extends _$SetupAction {
         ref.read(authorizedTunEnableProvider) ==
         TunAuthorizationState.authorized;
     return patchConfig.copyWith(
+      mode: ref.read(effectiveOutboundModeProvider),
       tun: patchConfig.tun.copyWith(
         enable: patchConfig.tun.enable && authorized,
       ),
@@ -843,6 +863,7 @@ class SetupAction extends _$SetupAction {
   }) async {
     var profile = ref.read(currentProfileProvider) ?? recoverMissingProfile();
     final subscription = ref.read(myPlanSubscriptionSyncProvider.notifier);
+    final selection = subscription.selection;
     // A refresh failure is surfaced by safeRun; setup keeps the old profile.
     final nextProfile = await globalState.safeRun(
       () => profile?.checkAndUpdateAndCopy(
@@ -897,7 +918,11 @@ class SetupAction extends _$SetupAction {
       _appliedInputs = inputs;
       globalState.lastConfigCounts = realProfile.counts;
       await preloadInvoke?.call();
-      await subscription.complete(candidate, success: true);
+      await subscription.complete(
+        candidate,
+        success: true,
+        selection: selection,
+      );
       return _SetupTaskResult.completed;
     }
     // Go answers a config it rejects by running its built-in default, which
@@ -970,6 +995,7 @@ class SetupAction extends _$SetupAction {
     await subscription.complete(
       candidate,
       success: !setupFailed && !profileFailed,
+      selection: selection,
     );
     if (handoffFailure != null) {
       Error.throwWithStackTrace(handoffFailure!.$1, handoffFailure!.$2);

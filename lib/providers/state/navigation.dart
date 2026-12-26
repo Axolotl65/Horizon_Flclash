@@ -19,7 +19,9 @@ NavigationItemsState navigationItemsState(Ref ref) {
     value:
         navigationPort?.getItems(
           openLogs: openLogs,
-          hasProxies: !isInit ? hasProfiles : hasProxies,
+          hasProxies:
+              !ref.watch(myPlanManagedActiveProvider) &&
+              (!isInit ? hasProfiles : hasProxies),
           capturing: capturing,
         ) ??
         const [],

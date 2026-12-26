@@ -15,16 +15,16 @@ typedef MyPlanCfSelectionResult = ({
   String? downloadIp,
 });
 
-String cfDirectionLabel(CfPlan plan) => plan.upload == null
-    ? '下行 CF'
+String cfDirectionLabel(CfPlan plan, [bool zh = true]) => plan.upload == null
+    ? (zh ? '下行 CF' : 'CF download')
     : plan.download == null
-    ? '上行 CF'
-    : '双向 CF';
+    ? (zh ? '上行 CF' : 'CF upload')
+    : (zh ? '双向 CF' : 'CF upload and download');
 
-String cfModeLabel(CfMode mode) => switch (mode) {
-  CfMode.auto => '自动优选',
-  CfMode.fixed => '固定地址',
-  CfMode.domain => '跟随域名',
+String cfModeLabel(CfMode mode, [bool zh = true]) => switch (mode) {
+  CfMode.auto => (zh ? '自动优选' : 'Auto'),
+  CfMode.fixed => (zh ? '固定地址' : 'Fixed IP'),
+  CfMode.domain => (zh ? '跟随域名' : 'Domain'),
 };
 
 typedef MyPlanCfProbeRunner =
@@ -75,6 +75,8 @@ class MyPlanCfOptimizerSheet extends StatefulWidget {
 }
 
 class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
+  bool get _zh => Localizations.localeOf(context).languageCode == 'zh';
+
   late final TextEditingController _customIpController;
   late final TextEditingController _downloadController;
   late CfMode _mode;
@@ -125,10 +127,14 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
       final total = _progressTotal > 0
           ? _progressTotal
           : defaultCloudflareDownloadTopCount;
-      return '吞吐校验 $_progressCompleted/$total';
+      return (_zh
+          ? '吞吐校验 $_progressCompleted/$total'
+          : 'Throughput $_progressCompleted/$total');
     }
     final total = _progressTotal > 0 ? _progressTotal : _sampleCount;
-    return '延迟筛查 $_progressCompleted/$total';
+    return (_zh
+        ? '延迟筛查 $_progressCompleted/$total'
+        : 'Latency $_progressCompleted/$total');
   }
 
   void _handleStageProgress(
@@ -234,7 +240,11 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
         return;
       }
       setState(() {
-        if (_mode == CfMode.auto) _probeError = '没有通过全部探测的地址，保留原配置';
+        if (_mode == CfMode.auto) {
+          _probeError = (_zh
+              ? '没有地址通过全部测试，已保留原配置'
+              : 'No address passed all checks. Settings unchanged.');
+        }
         _results = results;
         _probing = false;
         _probeStage = null;
@@ -243,7 +253,11 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
       if (!mounted) return;
       setState(() {
         _interrupted = true;
-        _probeError = widget.issue() ?? '测速中断，请检查网络后重试';
+        _probeError =
+            widget.issue() ??
+            (_zh
+                ? '测速中断，请检查网络后重试'
+                : 'Test interrupted. Check your connection and retry.');
         _results = _completed.values.toList();
         _probing = false;
         _probeStage = null;
@@ -255,8 +269,8 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
     final raw = _customIpController.text.trim();
     final download = _independent ? _downloadController.text.trim() : null;
     final error =
-        validateCustomCfIp(raw) ??
-        (download == null ? null : validateCustomCfIp(download));
+        validateCustomCfIp(raw, isZh: _zh) ??
+        (download == null ? null : validateCustomCfIp(download, isZh: _zh));
     if (error != null) {
       setState(() {
         _customIpError = error;
@@ -303,7 +317,9 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
     }
     final parts = <String>[
       item.cidr,
-      '探测成功 ${item.successCount}/${item.probeCount}',
+      (_zh
+          ? '探测成功 ${item.successCount}/${item.probeCount}'
+          : 'Passed ${item.successCount}/${item.probeCount}'),
     ];
     final mbps = item.downloadMBps;
     if (mbps != null) {
@@ -323,7 +339,7 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
         : currentIp;
     return Scaffold(
       isLoading: _probing,
-      title: 'Cloudflare IP 优选',
+      title: (_zh ? 'Cloudflare IP 优选' : 'Cloudflare IP selection'),
       body: Builder(
         builder: (bodyContext) {
           return ListView(
@@ -336,12 +352,14 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
             children: [
               generateSection(
                 title: plan.name,
-                footer: '切换地址时，现有连接可能中断。',
+                footer: (_zh
+                    ? '切换地址可能中断现有连接。'
+                    : 'Changing addresses may interrupt active connections.'),
                 items: [
                   ListItem(
-                    title: Text('配置方向  ${cfDirectionLabel(plan)}'),
+                    title: Text(cfDirectionLabel(plan, _zh)),
                     subtitle: Text(
-                      current ?? '使用订阅域名',
+                      current ?? (_zh ? '使用订阅域名' : 'Using subscription domain'),
                       style: AppTextStyle.footnote.of(context).toTabular,
                     ),
                   ),
@@ -355,10 +373,11 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
                       ),
                 ],
               ),
-              const ListHeader(title: '优选方式'),
+              ListHeader(title: (_zh ? '优选方式' : 'Selection mode')),
               SegmentedControl<CfMode>(
                 segments: [
-                  for (final mode in CfMode.values) (mode, cfModeLabel(mode)),
+                  for (final mode in CfMode.values)
+                    (mode, cfModeLabel(mode, _zh)),
                 ],
                 value: _mode,
                 onChanged: (value) {
@@ -375,11 +394,11 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
                 TonalButton(
                   key: const Key('cf_reset_btn'),
                   size: TonalButtonSize.bar,
-                  label: '使用订阅域名',
+                  label: (_zh ? '使用订阅域名' : 'Use subscription domain'),
                   onPressed: _probing ? null : _resetSelection,
                 ),
               if (_mode != CfMode.domain) ...[
-                const ListHeader(title: 'IP 协议栈'),
+                ListHeader(title: (_zh ? 'IP 版本' : 'IP version')),
                 SegmentedControl<bool>(
                   key: const Key('cf_ip_stack_segment'),
                   segments: const [(false, 'IPv4'), (true, 'IPv6')],
@@ -393,19 +412,28 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
                 ),
                 const SizedBox(height: 12),
                 generateSection(
-                  title: '测速配置',
                   last: true,
                   footer: _enableDownloadTest
-                      ? '仅测前三名，下载响应体合计最多 3 MiB。'
+                      ? (_zh
+                            ? '仅测试前三名，最多下载 3 MiB。'
+                            : 'Tests the top three only. Downloads up to 3 MiB total.')
                       : _mode == CfMode.auto
-                      ? '持续连接不佳时按全局间隔自动复测（默认 1 小时）。手动测速不限。'
-                      : '选中结果后固定地址。',
+                      ? (_zh
+                            ? '连接持续不佳时按设定间隔复测（默认 1 小时），手动测速不限。'
+                            : 'Poor connections trigger retests at the set interval (default 1 hour). Manual tests are unrestricted.')
+                      : (_zh
+                            ? '选择结果即可固定地址。'
+                            : 'Select a result to set a fixed address.'),
                   items: [
                     if (_mode == CfMode.auto &&
                         _canSplit &&
                         (widget.advanced || _independentAuto))
                       ListItem.toggle(
-                        title: const Text('上下行分别测速'),
+                        title: Text(
+                          (_zh
+                              ? '上下行分别测速'
+                              : 'Test upload and download separately'),
+                        ),
                         value: _independentAuto,
                         onChanged: _probing
                             ? null
@@ -414,16 +442,16 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
                       ),
                     ListItem<int>.options(
                       key: const Key('cf_sample_count_selector'),
-                      title: const Text('测速范围'),
+                      title: Text((_zh ? '测速范围' : 'Sample size')),
                       value: _sampleCount,
                       options: _probing
                           ? [_sampleCount]
                           : cloudflareSampleCountOptions,
                       textBuilder: (val) => switch (val) {
-                        24 => '快速（24 个）',
-                        48 => '标准（48 个）',
-                        96 => '深度（96 个）',
-                        _ => '$val 个',
+                        24 => (_zh ? '快速（24 个）' : 'Quick (24)'),
+                        48 => (_zh ? '标准（48 个）' : 'Standard (48)'),
+                        96 => (_zh ? '深度（96 个）' : 'Deep (96)'),
+                        _ => (_zh ? '$val 个' : '$val'),
                       },
                       onChanged: (val) {
                         if (_probing) {
@@ -434,7 +462,7 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
                     ),
                     ListItem.toggle(
                       key: const Key('cf_download_test_switch'),
-                      title: const Text('下载测速'),
+                      title: Text((_zh ? '下载测速' : 'Download test')),
                       value: _enableDownloadTest,
                       onChanged: _probing
                           ? null
@@ -448,7 +476,9 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
                 key: const Key('cf_probe_start_btn'),
                 size: TonalButtonSize.bar,
                 glyph: AppGlyphs.bolt,
-                label: _probing ? '正在测速...' : '立即测速',
+                label: _probing
+                    ? (_zh ? '正在测速…' : 'Testing…')
+                    : (_zh ? '立即测速' : 'Test now'),
                 onPressed: _probing ? null : _runProbe,
               ),
               if (_probing) ...[
@@ -488,10 +518,12 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
                 const SizedBox(height: 14),
                 generateSection(
                   title: _interrupted
-                      ? '已完成 ${_results.length} 个，仅供参考'
+                      ? (_zh
+                            ? '已测 ${_results.length} 个，仅供参考'
+                            : '${_results.length} tested. Results are estimates.')
                       : _mode == CfMode.fixed && !_independent
-                      ? '点击固定地址'
-                      : '测速结果',
+                      ? (_zh ? '选择固定地址' : 'Choose a fixed address')
+                      : (_zh ? '测速结果' : 'Test results'),
                   items: [
                     for (final item in _results)
                       ListItem(
@@ -522,7 +554,7 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
                         trailing: Text(
                           item.reachable
                               ? '${item.effectiveRttMs} ms'
-                              : (item.error ?? '不可达'),
+                              : (item.error ?? (_zh ? '不可达' : 'Unreachable')),
                           style: AppTextStyle.subheadline
                               .of(context)
                               .toTabular
@@ -540,18 +572,24 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
               ],
               if (_mode == CfMode.fixed) ...[
                 generateSection(
-                  title: '手动指定',
+                  title: (_zh ? '手动设置' : 'Manual setup'),
                   items: [
                     if (_canSplit && (widget.advanced || _independent))
                       ListItem.toggle(
-                        title: const Text('独立设置上下行'),
+                        title: Text(
+                          (_zh
+                              ? '独立设置上下行'
+                              : 'Separate upload and download IPs'),
+                        ),
                         value: _independent,
                         onChanged: _probing
                             ? null
                             : (value) => setState(() => _independent = value),
                       ),
                     FormRow(
-                      title: _independent ? '上行 IP' : '固定 IP',
+                      title: _independent
+                          ? (_zh ? '上行 IP' : 'Upload IP')
+                          : (_zh ? '固定 IP' : 'Fixed IP'),
                       invalid: _customIpError != null,
                       trailing: FormRowTextField(
                         key: const Key('cf_custom_ip_field'),
@@ -563,7 +601,7 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
                     ),
                     if (_independent)
                       FormRow(
-                        title: '下行 IP',
+                        title: (_zh ? '下行 IP' : 'Download IP'),
                         trailing: FormRowTextField(
                           controller: _downloadController,
                           hintText: 'IPv4 / IPv6',
@@ -579,7 +617,7 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
                 TonalButton(
                   key: const Key('cf_custom_ip_apply_btn'),
                   size: TonalButtonSize.bar,
-                  label: '固定地址',
+                  label: (_zh ? '固定地址' : 'Set fixed IP'),
                   onPressed: _probing ? null : _applyCustomIp,
                 ),
               ],

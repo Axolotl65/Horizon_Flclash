@@ -683,6 +683,11 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    Future<void> openAccount(WidgetTester tester) async {
+      await tester.tap(find.byKey(const ValueKey('my_plan_account_menu')));
+      await tester.pumpAndSettle();
+    }
+
     Future<void> fillAndSignIn(
       WidgetTester tester, {
       required String password,
@@ -727,7 +732,7 @@ void main() {
       );
       expect(find.text('信任本设备，今后自动登录'), findsOneWidget);
       expect(
-        find.text('未开启时，关闭软件或下次启动将自动销毁本机配置文件'),
+        find.text('未开启时，退出应用或下次启动会删除本机配置文件。'),
         findsOneWidget,
       );
 
@@ -789,6 +794,7 @@ void main() {
         container2.read(myPlanSessionProvider)?.userAccessToken,
         'tok-login-1',
       );
+      await openAccount(tester);
       expect(find.textContaining('pro-200g'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -878,7 +884,7 @@ void main() {
       await pumpView(tester, container);
       await fillAndSignIn(tester, password: 'secret', toggleTrustOn: false);
 
-      final addButton = find.text(currentAppLocalizations.addProfile);
+      final addButton = find.text('导入订阅');
       await Scrollable.ensureVisible(
         tester.element(addButton),
         alignment: 0.5,
@@ -928,6 +934,7 @@ void main() {
 
       expect((await MyPlanDeviceTrustStore.instance.load()).savedSession, isNotNull);
 
+      await openAccount(tester);
       final signOutButton = find.text(MyPlanL10n.current.signOut);
       await Scrollable.ensureVisible(tester.element(signOutButton));
       await tester.pumpAndSettle();
@@ -1097,6 +1104,7 @@ void main() {
       await pumpView(tester, container);
       await fillAndSignIn(tester, password: 'secret', toggleTrustOn: false);
 
+      await openAccount(tester);
       final signOutButton = find.text(MyPlanL10n.current.signOut);
       await Scrollable.ensureVisible(
         tester.element(signOutButton),

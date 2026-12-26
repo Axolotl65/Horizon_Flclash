@@ -173,18 +173,21 @@ class AppTray implements TrayPort {
       ],
       const TrayMenuSeparator(),
       for (final mode in Mode.values)
-        TrayMenuCheckbox(
-          label: mode.label,
-          checked: mode == trayState.mode,
-          detail: shortcut(switch (mode) {
-            Mode.rule => HotAction.ruleMode,
-            Mode.global => HotAction.globalMode,
-            Mode.direct => HotAction.directMode,
-          }),
-          onSelected: () {
-            setupAction.changeMode(mode);
-          },
-        ),
+        if (mode == Mode.rule ||
+            !read(myPlanManagedActiveProvider) ||
+            read(horizonAdvancedProvider))
+          TrayMenuCheckbox(
+            label: mode.label,
+            checked: mode == trayState.mode,
+            detail: shortcut(switch (mode) {
+              Mode.rule => HotAction.ruleMode,
+              Mode.global => HotAction.globalMode,
+              Mode.direct => HotAction.directMode,
+            }),
+            onSelected: () {
+              setupAction.changeMode(mode);
+            },
+          ),
       const TrayMenuSeparator(),
       if (isMacOS) ..._buildGroupMenu(trayState: trayState, read: read),
       if (trayState.isStart) ...[
@@ -257,6 +260,7 @@ class AppTray implements TrayPort {
           selectedName: read(selectedProxyNameProvider(group.name)),
           delays: delays[group.name] ?? const {},
           onSelected: (proxyName) {
+            if (read(myPlanManagedActiveProvider)) return;
             proxiesAction.changeProxy(
               groupName: group.name,
               proxyName: proxyName,

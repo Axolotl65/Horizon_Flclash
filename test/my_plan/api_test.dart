@@ -788,6 +788,40 @@ void main() {
     );
   });
 
+  test('versioned edits send one PATCH and read the returned intent', () async {
+    const exit = {'kind': 'managed', 'id': 'home', 'fallbacks': []};
+    final adapter = _Adapter((options) => ResponseBody.fromString(
+      jsonEncode({
+        'preferences': {
+          'revision': 13,
+          'template_revision': 5,
+          'overrides': {'Media': {'exit': exit}},
+          'resolved': {'Media': {'exit': exit}},
+        },
+      }),
+      200,
+      headers: {Headers.contentTypeHeader: ['application/json']},
+    ));
+    final api = MyPlanApi(Dio()..httpClientAdapter = adapter);
+    final session = MyPlanSession(
+      server: Uri.parse('https://panel.example.test'),
+      username: 'alice',
+      userAccessToken: '',
+      plan: null,
+    );
+    final current = MyPlanRoutingTree.fromJson({
+      'preferences': {'revision': 12, 'template_revision': 5},
+    });
+    final patch = current.preferences!.patch({'Media': {'exit': exit}});
+    final saved = await api.saveRoutingTree(
+      session,
+      current.copyWith(preferencePatch: patch),
+    );
+    expect(adapter.requests.single.method, 'PATCH');
+    expect(adapter.requests.single.data, patch);
+    expect(saved.preferences!.confirms(patch), isTrue);
+  });
+
   test('routingTree and saveRoutingTree call /api/v1/user/routing-tree with bearer token', () async {
     final adapter = _Adapter((options) {
       if (options.method == 'GET') {

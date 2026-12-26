@@ -2,6 +2,8 @@ import 'package:collection/collection.dart';
 
 import 'outbound_transport.dart';
 
+part 'route_preferences.dart';
+
 const myPlanRoutingTreeSceneKeys = <String>[
   'AdBlock',
   'CN-Direct',
@@ -61,11 +63,7 @@ const myPlanRoutingTreeSceneActions = <String>[
   'reject',
 ];
 
-const myPlanRoutingTreeSimpleActions = <String>[
-  'inherit',
-  'direct',
-  'reject',
-];
+const myPlanRoutingTreeSimpleActions = <String>['inherit', 'direct', 'reject'];
 
 const myPlanRoutingTreeProtocols = <String>[
   'auto',
@@ -83,21 +81,11 @@ const kMyPlanOutboundXhttpModes = <String>[
   'remote_host',
 ];
 
-const myPlanOutboundXhttpModes = <String>[
-  '',
-  ...kMyPlanOutboundXhttpModes,
-];
+const myPlanOutboundXhttpModes = <String>['', ...kMyPlanOutboundXhttpModes];
 
-const myPlanRoutingTreeExitModes = <String>[
-  'direct',
-  'warp',
-  'egress',
-];
+const myPlanRoutingTreeExitModes = <String>['direct', 'warp', 'egress'];
 
-const myPlanOutboundEntryKinds = <String>[
-  'managed',
-  'external',
-];
+const myPlanOutboundEntryKinds = <String>['managed', 'external'];
 
 const myPlanExternalProtocols = <String>[
   'vless',
@@ -138,12 +126,7 @@ const myPlanExternalVmessNetworks = <String>[
   'h2',
 ];
 
-const myPlanExternalTrojanNetworks = <String>[
-  '',
-  'tcp',
-  'ws',
-  'grpc',
-];
+const myPlanExternalTrojanNetworks = <String>['', 'tcp', 'ws', 'grpc'];
 
 const myPlanExternalVmessCiphers = <String>[
   'auto',
@@ -195,11 +178,7 @@ const myPlanCustomRuleParentGroups = <String>[
   'Games',
 ];
 
-const myPlanCfPolicyModes = <String>[
-  'off',
-  'opt_in',
-  'force_global',
-];
+const myPlanCfPolicyModes = <String>['off', 'opt_in', 'force_global'];
 
 final _idRegex = RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$');
 final _forbiddenRuleCharsRegex = RegExp(r'[,\s\u0000-\u001F\u007F-\u009F]');
@@ -357,7 +336,9 @@ class MyPlanCfPolicy {
       effectiveMode: normalizeMode(json['effective_mode']),
       globalMode: normalizeMode(json['global_mode']),
       nodeModes: Map.unmodifiable(cleanedNodeModes),
-      customCfCidrs: _cleanCidrs(json['custom_cidrs'] ?? json['custom_cf_cidrs']),
+      customCfCidrs: _cleanCidrs(
+        json['custom_cidrs'] ?? json['custom_cf_cidrs'],
+      ),
     );
   }
 
@@ -558,10 +539,9 @@ class MyPlanExternalNodeParams {
       hy2UpMbps: hy2UpMbps ?? this.hy2UpMbps,
       hy2DownMbps: hy2DownMbps ?? this.hy2DownMbps,
       hy2Obfs: (hy2Obfs ?? this.hy2Obfs).trim().toLowerCase(),
-      congestionController:
-          (congestionController ?? this.congestionController)
-              .trim()
-              .toLowerCase(),
+      congestionController: (congestionController ?? this.congestionController)
+          .trim()
+          .toLowerCase(),
       udpRelayMode: (udpRelayMode ?? this.udpRelayMode).trim().toLowerCase(),
       realityPublicKey: (realityPublicKey ?? this.realityPublicKey).trim(),
       realityShortId: (realityShortId ?? this.realityShortId).trim(),
@@ -1058,9 +1038,7 @@ class MyPlanOutboundProfile {
         ? (clearXhttpTransport
               ? null
               : (xhttpTransport ??
-                    (nextEntryId == this.entryId
-                        ? this.xhttpTransport
-                        : null)))
+                    (nextEntryId == this.entryId ? this.xhttpTransport : null)))
         : null;
     final nextProtocol = nextEntryKind != 'managed'
         ? ''
@@ -1171,10 +1149,7 @@ class MyPlanSceneRoute {
   final String action;
   final String outboundId;
 
-  const MyPlanSceneRoute({
-    this.action = 'inherit',
-    this.outboundId = '',
-  });
+  const MyPlanSceneRoute({this.action = 'inherit', this.outboundId = ''});
 
   static String normalizeAction(Object? raw) {
     if (raw is String && myPlanRoutingTreeSceneActions.contains(raw.trim())) {
@@ -1191,10 +1166,7 @@ class MyPlanSceneRoute {
     final outboundId = action == 'custom' && json['outbound_id'] is String
         ? (json['outbound_id'] as String).trim()
         : '';
-    return MyPlanSceneRoute(
-      action: action,
-      outboundId: outboundId,
-    );
+    return MyPlanSceneRoute(action: action, outboundId: outboundId);
   }
 
   Map<String, Object?> toJson() => {
@@ -1202,18 +1174,12 @@ class MyPlanSceneRoute {
     if (action == 'custom' && outboundId.isNotEmpty) 'outbound_id': outboundId,
   };
 
-  MyPlanSceneRoute copyWith({
-    String? action,
-    String? outboundId,
-  }) {
+  MyPlanSceneRoute copyWith({String? action, String? outboundId}) {
     final nextAction = action != null ? normalizeAction(action) : this.action;
     final nextOutboundId = nextAction == 'custom'
         ? (outboundId ?? this.outboundId).trim()
         : '';
-    return MyPlanSceneRoute(
-      action: nextAction,
-      outboundId: nextOutboundId,
-    );
+    return MyPlanSceneRoute(action: nextAction, outboundId: nextOutboundId);
   }
 
   @override
@@ -1838,7 +1804,9 @@ class MyPlanAdminRoutingBaseline {
     final rawUpdated = json['updated_at'];
     return MyPlanAdminRoutingBaseline(
       defaultProtocol: normalizeMyPlanRoutingProtocol(json['default_protocol']),
-      defaultExitMode: normalizeMyPlanRoutingExitMode(json['default_exit_mode']),
+      defaultExitMode: normalizeMyPlanRoutingExitMode(
+        json['default_exit_mode'],
+      ),
       scenes: Map.unmodifiable(parsedScenes),
       updatedAt: rawUpdated is String && rawUpdated.trim().isNotEmpty
           ? rawUpdated.trim()
@@ -1874,6 +1842,8 @@ class MyPlanAdminRoutingBaseline {
 }
 
 class MyPlanRoutingTree {
+  final RoutePreferences? preferences;
+  final RouteFields? preferencePatch;
   final String defaultOutboundId;
   final String? routingSource;
   final String? effectiveDefaultProtocol;
@@ -1890,6 +1860,8 @@ class MyPlanRoutingTree {
   final String? updatedAt;
 
   const MyPlanRoutingTree({
+    this.preferences,
+    this.preferencePatch,
     this.defaultOutboundId = '',
     this.routingSource,
     this.effectiveDefaultProtocol,
@@ -1916,6 +1888,28 @@ class MyPlanRoutingTree {
     }
     return null;
   }
+
+  bool canSelectOutbound(MyPlanOutboundProfile profile) {
+    if (!hasNodeOptions) return true;
+    if (profile.isManagedEntry &&
+        !nodeOptions.any(
+          (node) =>
+              node.nodeId == profile.entryId &&
+              node.canActAsEntry &&
+              node.role.trim().toLowerCase() != 'egress',
+        )) {
+      return false;
+    }
+    if (profile.exitMode == 'egress' && profile.exitKind == 'managed') {
+      return nodeOptions.any(
+        (node) => node.nodeId == profile.exitId && node.isEgressCapable,
+      );
+    }
+    return true;
+  }
+
+  Iterable<MyPlanOutboundProfile> get selectableOutbounds =>
+      outboundProfiles.where(canSelectOutbound);
 
   MyPlanOutboundProfile? get defaultOutbound {
     final direct = outboundById(defaultOutboundId);
@@ -2034,6 +2028,9 @@ class MyPlanRoutingTree {
     }
 
     return MyPlanRoutingTree(
+      preferences: json['preferences'] == null
+          ? null
+          : RoutePreferences(routeFields(json['preferences'])),
       defaultOutboundId: defaultOutboundId,
       routingSource: json['routing_source'] as String?,
       effectiveDefaultProtocol: json['effective_default_protocol'] as String?,
@@ -2053,9 +2050,7 @@ class MyPlanRoutingTree {
             )
           : null,
       anthropicGuard: guardRaw is Map
-          ? MyPlanAnthropicGuard.fromJson(
-              Map<String, Object?>.from(guardRaw),
-            )
+          ? MyPlanAnthropicGuard.fromJson(Map<String, Object?>.from(guardRaw))
           : const MyPlanAnthropicGuard(),
       updatedAt: rawUpdated is String && rawUpdated.trim().isNotEmpty
           ? rawUpdated.trim()
@@ -2067,9 +2062,7 @@ class MyPlanRoutingTree {
     'default_outbound_id': defaultOutboundId,
     'cf_policy': cfPolicy.toJson(),
     'outbound_profiles': [for (final ob in outboundProfiles) ob.toJson()],
-    'scenes': {
-      for (final key in orderedSceneKeys) key: sceneOf(key).toJson(),
-    },
+    'scenes': {for (final key in orderedSceneKeys) key: sceneOf(key).toJson()},
     if (customRuleGroups.isNotEmpty)
       'custom_rule_groups': [
         for (final group in customRuleGroups) group.toJson(),
@@ -2078,6 +2071,7 @@ class MyPlanRoutingTree {
 
   Map<String, Object?> toJson() => {
     ...toPutJson(),
+    if (preferences != null) 'preferences': preferences!.json,
     if (routingSource != null) 'routing_source': routingSource,
     if (effectiveDefaultProtocol != null)
       'effective_default_protocol': effectiveDefaultProtocol,
@@ -2091,6 +2085,7 @@ class MyPlanRoutingTree {
   };
 
   MyPlanRoutingTree copyWith({
+    RouteFields? preferencePatch,
     String? defaultOutboundId,
     MyPlanCfPolicy? cfPolicy,
     List<MyPlanOutboundProfile>? outboundProfiles,
@@ -2103,6 +2098,8 @@ class MyPlanRoutingTree {
     String? updatedAt,
   }) {
     return MyPlanRoutingTree(
+      preferences: preferences,
+      preferencePatch: preferencePatch ?? this.preferencePatch,
       defaultOutboundId: defaultOutboundId?.trim() ?? this.defaultOutboundId,
       routingSource: routingSource,
       effectiveDefaultProtocol: effectiveDefaultProtocol,
@@ -2144,10 +2141,7 @@ class MyPlanRoutingTree {
     final nextDefault = setAsDefault || defaultOutboundId.trim().isEmpty
         ? profile.id
         : defaultOutboundId;
-    return copyWith(
-      defaultOutboundId: nextDefault,
-      outboundProfiles: next,
-    );
+    return copyWith(defaultOutboundId: nextDefault, outboundProfiles: next);
   }
 
   MyPlanRoutingTree withoutOutboundProfile(String outboundId) {
@@ -2236,6 +2230,10 @@ class MyPlanRoutingTree {
   @override
   bool operator ==(Object other) {
     return other is MyPlanRoutingTree &&
+        const DeepCollectionEquality().equals(
+          other.preferences?.json,
+          preferences?.json,
+        ) &&
         other.defaultOutboundId == defaultOutboundId &&
         other.routingSource == routingSource &&
         other.effectiveDefaultProtocol == effectiveDefaultProtocol &&
@@ -2259,6 +2257,7 @@ class MyPlanRoutingTree {
 
   @override
   int get hashCode => Object.hash(
+    const DeepCollectionEquality().hash(preferences?.json),
     defaultOutboundId,
     routingSource,
     effectiveDefaultProtocol,
@@ -2280,9 +2279,9 @@ bool isSafeMyPlanExternalNodeName(String name) {
   if (trimmed.isEmpty || trimmed.runes.length > 64) {
     return false;
   }
-  return !RegExp(r'''[,\r\n\t"'\u0000-\u001F\u007F-\u009F]''').hasMatch(
-    trimmed,
-  );
+  return !RegExp(
+    r'''[,\r\n\t"'\u0000-\u001F\u007F-\u009F]''',
+  ).hasMatch(trimmed);
 }
 
 bool isSafeMyPlanCustomRuleGroupName(String name) {

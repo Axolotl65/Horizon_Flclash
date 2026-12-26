@@ -30,6 +30,11 @@ class MyPlanRoutingSync {
       saved = await write();
     } catch (error) {
       final status = error is DioException ? error.response?.statusCode : null;
+      if (status == 409 && next.preferencePatch != null) {
+        _pending = next;
+        await retry(read: read, accept: accept, updateLocal: updateLocal);
+        return;
+      }
       if (status != null && status >= 400 && status < 500 && status != 408) {
         result = MyPlanRoutingResult.rejected;
         return;
@@ -59,10 +64,17 @@ class MyPlanRoutingSync {
       }
       _pending = null;
       accept(current);
-      if (!const DeepCollectionEquality().equals(
-        current.toPutJson(),
-        pending.toPutJson(),
-      )) {
+      final patch = pending.preferencePatch;
+      const eq = DeepCollectionEquality();
+      final confirmed = patch == null
+          ? eq.equals(current.toPutJson(), pending.toPutJson())
+          : current.preferences?.confirms(patch) == true &&
+                (!patch.containsKey('custom_rule_groups') ||
+                    eq.equals(
+                      current.customRuleGroups,
+                      pending.customRuleGroups,
+                    ));
+      if (!confirmed) {
         result = MyPlanRoutingResult.different;
         return;
       }

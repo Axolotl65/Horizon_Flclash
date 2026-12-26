@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
@@ -48,7 +49,11 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
     final profilesAction = ref.read(profilesActionProvider.notifier);
     final List<UpdatingMessage> messages = [];
     final updateProfiles = profiles.map<Future>((profile) async {
-      if (profile.type != ProfileType.url) return;
+      if (profile.type != ProfileType.url ||
+          ref.read(horizonOwnershipProvider(profile)) ==
+              HorizonOwnership.bound) {
+        return;
+      }
       try {
         await profilesAction.updateProfile(profile, showLoading: true);
       } catch (e) {
@@ -132,6 +137,16 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
             ),
             child: _ProfilesGrid(
               profiles: state.profiles,
+              managed: {
+                if (!ref.watch(safeModeProvider))
+                  for (final profile in state.profiles)
+                    if (switch (ref.watch(horizonOwnershipProvider(profile))) {
+                      HorizonOwnership.current ||
+                      HorizonOwnership.bound => true,
+                      _ => false,
+                    })
+                      profile.id,
+              },
               currentProfileId: state.currentProfileId,
               spacing: spacing,
               revealsSelected: !picker,
@@ -149,12 +164,14 @@ class _ProfilesGrid extends ConsumerStatefulWidget {
     required this.currentProfileId,
     required this.spacing,
     required this.revealsSelected,
+    required this.managed,
   });
 
   final List<Profile> profiles;
   final int? currentProfileId;
   final double spacing;
   final bool revealsSelected;
+  final Set<int> managed;
 
   @override
   ConsumerState<_ProfilesGrid> createState() => _ProfilesGridState();
@@ -197,39 +214,52 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
     minItemWidth: profileItemMinWidth.ap(context),
   );
 
+  static const _headerHeight = 48.0;
+
+  Iterable<(String, List<Profile>)> get _groups sync* {
+    for (final managed in [true, false]) {
+      final group = widget.profiles
+          .where((p) => widget.managed.contains(p.id) == managed)
+          .toList();
+      if (group.isNotEmpty) yield (managed ? 'Horizon' : '其他配置', group);
+    }
+  }
+
+  ({double height, double? selected}) _measure(double width) {
+    final columns = _columnsFor(width);
+    double height = 0;
+    double? selected;
+    for (final (_, profiles) in _groups) {
+      height += _headerHeight;
+      final index = profiles.indexWhere((p) => p.id == widget.currentProfileId);
+      if (index >= 0) {
+        selected =
+            height + (index ~/ columns) * (_profileItemHeight + widget.spacing);
+      }
+      height +=
+          (profiles.length / columns).ceil() *
+              (_profileItemHeight + widget.spacing) -
+          widget.spacing;
+    }
+    return (height: height + _padding.vertical, selected: selected);
+  }
+
   double? _revealOffset({
     required double width,
     required double viewport,
     required double pixels,
     required double maxScrollExtent,
   }) {
-    final index = widget.profiles.indexWhere(
-      (profile) => profile.id == widget.currentProfileId,
-    );
-    if (index == -1) {
-      return null;
-    }
-    final height = _profileItemHeight;
-    final row = index ~/ _columnsFor(width);
-    final atTop = row * (height + widget.spacing);
-    final atBottom = atTop + _padding.vertical + height - viewport;
-    if (pixels >= atBottom && pixels <= atTop) {
-      return null;
-    }
+    final atTop = _measure(width).selected;
+    if (atTop == null) return null;
+    final atBottom = atTop + _padding.vertical + _profileItemHeight - viewport;
+    if (pixels >= atBottom && pixels <= atTop) return null;
     return ((atTop + atBottom) / 2).clamp(0.0, maxScrollExtent);
   }
 
-  /// A tab switch draws the page it brings in from a snapshot of its first
-  /// frame, so a reveal after that frame would only show once the switch ends.
   double _initialOffset(Size size) {
-    if (!_revealed) {
-      return 0;
-    }
-    final rows = (widget.profiles.length / _columnsFor(size.width)).ceil();
-    final extent =
-        _padding.vertical +
-        rows * _profileItemHeight +
-        math.max(0, rows - 1) * widget.spacing;
+    if (!_revealed) return 0;
+    final extent = _measure(size.width).height;
     return _revealOffset(
           width: size.width,
           viewport: size.height,
@@ -258,41 +288,61 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
 
   @override
   Widget build(BuildContext context) {
-    final profiles = widget.profiles;
-    final grid = WidthBuilder(
-      builder: (_, width) {
-        return GridView.builder(
-          key: profilesStoreKey,
-          controller: _controller,
-          padding: _padding,
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: _columnsFor(width),
-            mainAxisSpacing: widget.spacing,
-            crossAxisSpacing: widget.spacing,
-            mainAxisExtent: _profileItemHeight,
-          ),
-          itemCount: profiles.length,
-          itemBuilder: (context, index) {
-            final profile = profiles[index];
-            return ProfileItem(
-              key: ValueKey(profile.id),
-              profile: profile,
-              groupValue: widget.currentProfileId,
-              onChanged: (profileId) {
-                ref.read(currentProfileIdProvider.notifier).value = profileId;
-              },
-            );
-          },
-        );
-      },
-    );
     return LayoutBuilder(
       builder: (context, constraints) {
         _controller ??= sheetScrollController(
           context,
           initialScrollOffset: _initialOffset(constraints.biggest),
         );
-        return grid;
+        return CustomScrollView(
+          key: profilesStoreKey,
+          controller: _controller,
+          slivers: [
+            SliverPadding(padding: EdgeInsets.only(top: _padding.top)),
+            for (final (title, profiles) in _groups) ...[
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: _headerHeight,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: _horizontalPadding,
+                    ),
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Text(
+                        title,
+                        style: AppTextStyle.subheadline.of(
+                          context,
+                          emphasized: true,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              SliverPadding(
+                padding: EdgeInsets.symmetric(horizontal: _horizontalPadding),
+                sliver: SliverGrid.builder(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: _columnsFor(constraints.maxWidth),
+                    mainAxisSpacing: widget.spacing,
+                    crossAxisSpacing: widget.spacing,
+                    mainAxisExtent: _profileItemHeight,
+                  ),
+                  itemCount: profiles.length,
+                  itemBuilder: (context, index) => ProfileItem(
+                    key: ValueKey(profiles[index].id),
+                    profile: profiles[index],
+                    groupValue: widget.currentProfileId,
+                    onChanged: (id) =>
+                        ref.read(currentProfileIdProvider.notifier).value = id,
+                  ),
+                ),
+              ),
+            ],
+            SliverPadding(padding: EdgeInsets.only(bottom: _padding.bottom)),
+          ],
+        );
       },
     );
   }
@@ -437,7 +487,9 @@ class ProfileItem extends ConsumerWidget {
 
   List<PopupMenuItem> _menuItems(BuildContext context, WidgetRef ref) {
     final appLocalizations = context.appLocalizations;
-    final isUrl = profile.type == ProfileType.url;
+    final ownership = ref.read(horizonOwnershipProvider(profile));
+    final isUrl =
+        profile.type == ProfileType.url && ownership != HorizonOwnership.bound;
     final isCustom = profile.type == ProfileType.custom;
     return [
       PopupMenuItem(
@@ -531,7 +583,10 @@ class ProfileItem extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final isUpdating = ref.watch(isUpdatingProvider(profile.updatingKey));
-    final subscriptionInfo = _subscriptionInfo;
+    final ownership = ref.watch(horizonOwnershipProvider(profile));
+    final subscriptionInfo = ownership == HorizonOwnership.bound
+        ? null
+        : _subscriptionInfo;
     final isSelected = profile.id == groupValue;
     return ContextMenuRegion(
       menuItems: isUpdating ? null : _menuItems(context, ref),
@@ -553,7 +608,8 @@ class ProfileItem extends ConsumerWidget {
                 _GroupsCountChip(profileId: profile.id)
               else
                 _buildTrailing(context, isUpdating: isUpdating),
-              if (isSelected) const SelectionBadge(size: 24),
+              if (isSelected)
+                Semantics(label: '使用中', child: const SelectionBadge(size: 24)),
             ],
           ),
           title: ChipTitle(
@@ -562,7 +618,11 @@ class ProfileItem extends ConsumerWidget {
             style: AppTextStyle.headline.of(context),
           ),
           subtitle: Text(
-            _subtitle(context),
+            switch (ownership) {
+              HorizonOwnership.unverified => '来源待核实',
+              HorizonOwnership.bound => '需登录所属账号',
+              _ => _subtitle(context),
+            },
             style: AppTextStyle.footnote.of(context).toLighter,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,

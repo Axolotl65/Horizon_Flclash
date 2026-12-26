@@ -46,6 +46,15 @@ class CommonAction extends _$CommonAction {
   }
 
   void updateMode() {
+    if (ref.read(myPlanManagedActiveProvider)) {
+      final mode = ref.read(effectiveOutboundModeProvider);
+      unawaited(
+        ref
+            .read(setupActionProvider.notifier)
+            .changeMode(Mode.values[(mode.index + 1) % Mode.values.length]),
+      );
+      return;
+    }
     ref.read(patchClashConfigProvider.notifier).update((state) {
       final index = Mode.values.indexWhere((item) => item == state.mode);
       if (index == -1) return state;

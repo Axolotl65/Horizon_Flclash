@@ -13,6 +13,7 @@ import 'cf_auto_selection.dart';
 import 'cf_optimizer.dart';
 import 'cf_selection.dart';
 import 'device_trust.dart';
+import 'managed_surface.dart';
 import 'models.dart';
 import 'port_state.dart';
 import 'ports.dart';
@@ -29,6 +30,16 @@ Future<void> myPlanBootstrap(ProviderContainer container) async {
     container,
     skipCoreEffect: true,
   );
+
+  await container.read(myPlanProfileIntegrityStoreProvider).allProfileIds();
+  container.listen(myPlanManagedActiveProvider, (_, active) {
+    if (active &&
+        container.read(currentPageLabelProvider) == PageLabel.proxies) {
+      container
+          .read(currentPageLabelProvider.notifier)
+          .toPage(PageLabel.dashboard);
+    }
+  }, fireImmediately: true);
 
   onProfileResponseHeaders = _handleProfileResponseHeaders;
 
@@ -66,23 +77,26 @@ void registerMyPlanListeners(
     }
   });
 
-  container.listen<Mode>(
+  void modeChanged(Mode? prev, Mode next) {
+    if (prev == next || container.read(safeModeProvider)) {
+      return;
+    }
+    final ports = container.read(myPlanPortSettingsProvider);
+    final forceRuleMode =
+        ports.hasAnyEnabled ||
+        ports.localRouting.hasActiveAndroidGlobalOverride;
+    if (forceRuleMode) {
+      container
+          .read(setupActionProvider.notifier)
+          .applyProfileDebounce(silence: true);
+    }
+  }
+
+  container.listen(
     patchClashConfigProvider.select((state) => state.mode),
-    (prev, next) {
-      if (prev == next || container.read(safeModeProvider)) {
-        return;
-      }
-      final ports = container.read(myPlanPortSettingsProvider);
-      final forceRuleMode =
-          ports.hasAnyEnabled ||
-          ports.localRouting.hasActiveAndroidGlobalOverride;
-      if (forceRuleMode) {
-        container
-            .read(setupActionProvider.notifier)
-            .applyProfileDebounce(silence: true);
-      }
-    },
+    modeChanged,
   );
+  container.listen(horizonModeProvider, modeChanged);
 
   container.listen(cfNetworkEpochProvider, (_, _) {
     final ports = container.read(myPlanPortSettingsProvider);

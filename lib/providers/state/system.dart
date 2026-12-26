@@ -6,12 +6,15 @@ UpdateParams updateParams(Ref ref) {
     networkSettingProvider.select((state) => state.authentication),
   );
   final options = ref.watch(coreOptionsProvider);
+  final mode = ref.watch(effectiveOutboundModeProvider);
   return ref.watch(
     patchClashConfigProvider.select(
-      (state) => state.toUpdateParams(
-        authentication: authentication.credentials,
-        options: options,
-      ),
+      (state) => state
+          .copyWith(mode: mode)
+          .toUpdateParams(
+            authentication: authentication.credentials,
+            options: options,
+          ),
     ),
   );
 }
@@ -66,11 +69,7 @@ TrayState trayState(Ref ref) {
   );
   final clashConfig = ref.watch(
     patchClashConfigProvider.select(
-      (state) => (
-        mode: state.mode,
-        mixedPort: state.mixedPort,
-        tunEnable: state.tun.enable,
-      ),
+      (state) => (mixedPort: state.mixedPort, tunEnable: state.tun.enable),
     ),
   );
   final appSetting = ref.watch(
@@ -89,7 +88,7 @@ TrayState trayState(Ref ref) {
   final hotKeys = _trayHotKeys(ref);
 
   return TrayState(
-    mode: clashConfig.mode,
+    mode: ref.watch(effectiveOutboundModeProvider),
     port: clashConfig.mixedPort,
     autoLaunch: appSetting.autoLaunch,
     systemProxy: systemProxy,

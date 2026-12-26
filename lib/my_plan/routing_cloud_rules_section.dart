@@ -52,32 +52,6 @@ class _MyPlanCloudRuleSetsSectionState
   bool _saving = false;
   String? _error;
 
-  String _boundLabel(
-    MyPlanCustomRuleGroup group,
-    MyPlanRoutingStrings strings,
-  ) {
-    if (group.action == 'direct') {
-      return formatMyPlanSceneActionLabel('direct');
-    }
-    if (group.action == 'reject') {
-      return formatMyPlanSceneActionLabel('reject');
-    }
-    if (group.action == 'custom') {
-      final ob = widget.tree.outboundById(group.outboundId);
-      if (ob != null) {
-        return ob.name;
-      }
-      return group.outboundId.isNotEmpty
-          ? group.outboundId
-          : formatMyPlanSceneActionLabel('custom');
-    }
-    final def = widget.tree.defaultOutbound;
-    if (def != null) {
-      return '${formatMyPlanSceneActionLabel('inherit')} (${def.name})';
-    }
-    return formatMyPlanSceneActionLabel('inherit');
-  }
-
   Future<void> _saveNextTree(MyPlanRoutingTree nextTree) async {
     if (_saving) {
       return;
@@ -140,7 +114,6 @@ class _MyPlanCloudRuleSetsSectionState
               DecorationListItem(
                 key: const Key('cloud_rule_empty'),
                 title: Text(strings.cloudRuleSetsEmptyTitle),
-                subtitle: Text(strings.cloudRuleSetsEmptySubtitle),
               )
             else
               for (final group in groups)
@@ -155,7 +128,7 @@ class _MyPlanCloudRuleSetsSectionState
                     overflow: TextOverflow.ellipsis,
                   ),
                   subtitle: Text(
-                    '${formatMyPlanCustomRuleFormatLabel(group.format)} / ${formatMyPlanCustomRuleBehaviorLabel(group.behavior, isZh: strings.isZh)} / ${_boundLabel(group, strings)}\n${group.url}',
+                    '${formatMyPlanCustomRuleFormatLabel(group.format)} / ${formatMyPlanCustomRuleBehaviorLabel(group.behavior, isZh: strings.isZh)} / ${strings.destinationLabel(widget.tree, group.action, group.outboundId)}\n${group.url}',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: AppTextStyle.caption1.of(context).toTabular,
@@ -228,6 +201,10 @@ class _MyPlanCloudRuleGroupSheetState extends State<MyPlanCloudRuleGroupSheet> {
 
   bool get _isEditing => widget.existing != null;
 
+  bool get _routeUnavailable =>
+      _action == 'custom' &&
+      !widget.tree.selectableOutbounds.any((route) => route.id == _outboundId);
+
   @override
   void initState() {
     super.initState();
@@ -246,12 +223,6 @@ class _MyPlanCloudRuleGroupSheetState extends State<MyPlanCloudRuleGroupSheet> {
         : '';
     _action = MyPlanSceneRoute.normalizeAction(existing?.action ?? 'inherit');
     _outboundId = existing?.outboundId ?? '';
-    if (_action == 'custom' &&
-        !widget.tree.outboundProfiles.any((ob) => ob.id == _outboundId)) {
-      _outboundId = widget.tree.outboundProfiles.isNotEmpty
-          ? widget.tree.outboundProfiles.first.id
-          : '';
-    }
     _formatManuallyPicked = existing != null;
   }
 
@@ -290,8 +261,8 @@ class _MyPlanCloudRuleGroupSheetState extends State<MyPlanCloudRuleGroupSheet> {
     if (!isValidMyPlanResourceId(id)) {
       setState(() {
         _error = strings.isZh
-            ? '规则 ID 须以字母或数字开头，仅可包含字母、数字、- 和 _'
-            : 'Invalid Rule Group ID format';
+            ? '规则集 ID 须以字母或数字开头，仅可包含字母、数字、- 和 _'
+            : 'Invalid Rule set ID format';
       });
       return;
     }
@@ -299,7 +270,7 @@ class _MyPlanCloudRuleGroupSheetState extends State<MyPlanCloudRuleGroupSheet> {
     for (final item in widget.tree.customRuleGroups) {
       if (item.id == id && widget.existing?.id != item.id) {
         setState(() {
-          _error = strings.isZh ? '规则 ID 已存在' : 'Rule Group ID already exists';
+          _error = strings.isZh ? '规则集 ID 已存在' : 'Rule set ID already exists';
         });
         return;
       }
@@ -316,25 +287,19 @@ class _MyPlanCloudRuleGroupSheetState extends State<MyPlanCloudRuleGroupSheet> {
     if (!isValidMyPlanCustomRuleGroupUrl(url)) {
       setState(() {
         _error = strings.isZh
-            ? '请输入合法的 HTTPS 规则集链接'
+            ? '请输入有效的 HTTPS 链接'
             : 'Enter a valid HTTPS rule set URL';
       });
       return;
     }
 
-    var outboundId = _outboundId;
-    if (_action == 'custom') {
-      if (outboundId.isEmpty && widget.tree.outboundProfiles.isNotEmpty) {
-        outboundId = widget.tree.outboundProfiles.first.id;
-      }
-      if (outboundId.isEmpty) {
-        setState(() => _error = strings.noOutboundProfilesHint);
-        return;
-      }
-    } else {
-      outboundId = '';
+    if (_routeUnavailable) {
+      setState(() => _error = _outboundId.isEmpty
+          ? strings.noOutboundProfilesHint
+          : strings.unavailableRouteHint);
+      return;
     }
-
+    final outboundId = _action == 'custom' ? _outboundId : '';
     final saved = MyPlanCustomRuleGroup(
       id: id,
       name: name,
@@ -444,11 +409,14 @@ class _MyPlanCloudRuleGroupSheetState extends State<MyPlanCloudRuleGroupSheet> {
         const SizedBox(height: 16),
         generateSection(
           title: strings.actionSectionTitle,
+          footer: _outboundId.isNotEmpty && _routeUnavailable && _error == null
+              ? strings.unavailableRouteHint
+              : null,
           items: [
             for (final action in myPlanRoutingTreeSceneActions)
               ListItem(
                 key: Key('cloud_rule_sheet_action_$action'),
-                title: Text(formatMyPlanSceneActionLabel(action)),
+                title: Text(formatMyPlanSceneActionLabel(action, isZh: strings.isZh)),
                 trailing: _action == action
                     ? GlyphIcon(
                         AppGlyphs.checkCircle,
@@ -461,8 +429,8 @@ class _MyPlanCloudRuleGroupSheetState extends State<MyPlanCloudRuleGroupSheet> {
                     _error = null;
                     if (action == 'custom' &&
                         _outboundId.isEmpty &&
-                        widget.tree.outboundProfiles.isNotEmpty) {
-                      _outboundId = widget.tree.outboundProfiles.first.id;
+                        widget.tree.selectableOutbounds.isNotEmpty) {
+                      _outboundId = widget.tree.selectableOutbounds.first.id;
                     }
                   });
                 },
@@ -474,7 +442,7 @@ class _MyPlanCloudRuleGroupSheetState extends State<MyPlanCloudRuleGroupSheet> {
           generateSection(
             title: strings.selectOutboundProfileTitle,
             items: [
-              if (widget.tree.outboundProfiles.isEmpty)
+              if (widget.tree.selectableOutbounds.isEmpty)
                 DecorationListItem(
                   title: Text(
                     strings.noOutboundProfilesHint,
@@ -484,7 +452,7 @@ class _MyPlanCloudRuleGroupSheetState extends State<MyPlanCloudRuleGroupSheet> {
                   ),
                 )
               else
-                for (final ob in widget.tree.outboundProfiles)
+                for (final ob in widget.tree.selectableOutbounds)
                   ListItem(
                     key: Key('cloud_rule_sheet_outbound_${ob.id}'),
                     title: Text(ob.name),

@@ -14,7 +14,7 @@
 
 ### 最小侵入上游接点清单
 
-`lib/views/about.dart`、`lib/common/constant.dart`、`arb/`、`lib/l10n/`、`lib/common/preferences.dart`、`lib/providers/state.dart`、`lib/providers/state/`、`lib/providers/generated/state.g.dart`、`lib/providers/actions/profiles.dart` 与 `core/profile_base_test.go` 等上游文件均已保持与上游 `v0.9.5` **0 差异**。
+`lib/views/about.dart`、`lib/common/constant.dart`、`arb/`、`lib/l10n/`、`lib/common/preferences.dart`、`lib/providers/generated/state.g.dart` 与 `core/profile_base_test.go` 等上游文件均已保持与上游 `v0.9.5` **0 差异**。
 
 相对 `v0.9.5` 仍保留修改的上游接点如下（按类别划分）：
 
@@ -28,6 +28,19 @@
 | `lib/bootstrap.dart` | 在应用初始化完成后调用 `myPlanBootstrap(container)` 完成端口水合、未信任清理与钩子挂载 |
 | `lib/providers/action.dart` | 引入 `device_trust.dart` 与 `profile_overlay.dart` 供 Provider Action 调度 |
 | `lib/providers/actions/system.dart` | 在应用退出链路调用 `wipeUntrustedMyPlanProfilesWithRef(ref)` 清理未信任设备配置 |
+
+#### 首页、配置和模式接点
+
+普通配置继续使用原生卡片和模式偏好。已绑定的配置按 ID 和订阅地址识别，当前账号还要匹配归属才能编辑。首次选中受管配置使用规则模式，进阶模式的临时选择在切换配置后结束。安全模式保留上游恢复入口。
+
+| 接点 | 用途 | 恢复上游行为与回归 |
+| --- | --- | --- |
+| `lib/providers/state.dart`、`lib/providers/state/navigation.dart`、`lib/views/proxies/proxies.dart`、`lib/providers/actions/proxies.dart` | 过滤受管代理入口，关闭旧选择器，丢弃切换前的延迟选项 | 恢复原有代理组可见条件、选择器和调度逻辑。核对 `state_derived_test.dart` 和 `proxies_action_test.dart` |
+| `lib/views/dashboard/widgets/{outbound_mode,profiles,proxy_groups}.dart`、`lib/views/dashboard/{widget_registry,edit}.dart` | 在固定桌面与可编辑布局共用的卡片入口切换默认线路、配置状态及场景，编辑器同步标题 | 去掉受管分支并还原标题。执行 `test/views/dashboard/` 和 `test/my_plan/route_preferences_test.dart` |
+| `lib/views/profiles/profiles.dart`、`lib/providers/actions/profiles.dart` | 主列表与快速选择按来源分组，原 ID、排序和下载委托保持一致 | 恢复单个原生网格。核对 `profiles_card_test.dart`、`profiles_action_test.dart` 和 `subscription_sync_test.dart` |
+| `lib/providers/state/{system,proxies}.dart`、`lib/providers/actions/{setup,common}.dart`、`lib/common/tray.dart`、`lib/manager/tray_manager.dart` | 内核配置、托盘和快捷键共用有效模式。进阶全局需确认，普通模式保留恢复规则的操作 | 同时恢复原生补丁模式、快捷键轮换和托盘菜单。核对 `ports_task_test.dart`、`hotkey_manager_test.dart`、`tray_menu_test.dart` 和 `setup_action_test.dart` |
+
+`lib/my_plan/` 中的 `managed_surface.dart`、`managed_dashboard.dart` 负责归属、模式与首页展示。`route_preferences.dart` 与 `route_composer.dart` 使用服务端返回的账号和模板版本，仅提交修改字段。导图和列表共用草稿。保存结果不明时先回读，已保存后的本机重试只更新订阅。
 
 #### 2. 应用内更新委托接点
 
@@ -85,9 +98,9 @@
 
 默认分支 `horizon` 从独立源码快照开始，维护定制功能和发布。`main` 保留原有历史供参考。后续按需移植源码，不同步上游 Git 历史。开发前用 `git submodule update --init --recursive` 准备固定依赖。涉及内核布局变更的上游版本需单独评估。
 
-当前定制版本为 `0.9.5-horizon.7`。在 Actions 的 build 工作流选择 `horizon`，手动输入与 pubspec.yaml 对应的未使用标签，例如 `v0.9.5-horizon.7`。不要提前创建标签。常规推送不会发版。
+当前定制版本为 `0.9.5-horizon.11`。在 Actions 的 build 工作流选择 `horizon`，使用与 pubspec.yaml 对应的未占用标签 `v0.9.5-horizon.11`。标签由工作流创建。常规推送不会发版。
 
-`0.9.5-horizon.7` 修复登录后读取套餐时的 401 错误，并修正受管订阅刷新与应用状态。CF 优选结合实际拨号质量与 HTTPS 复核，进阶模式支持按节点选择连接方案和配置拆分方向。
+使用 Horizon 配置时，首页集中展示线路、分流和订阅状态，配置页按来源分组。普通模式可指定出口，进阶模式可组合入口、接入方式和出口。支持逐段偏好的服务端可使用 `route_composer.dart` 与 `route_map.dart` 提供的导图和列表，两种视图共用 `route_preferences.dart` 草稿。旧版服务端保留原有编辑流程。
 
 | 平台 | 默认安装包 |
 |---|---|

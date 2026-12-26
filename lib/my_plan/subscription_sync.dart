@@ -106,11 +106,16 @@ final myPlanSubscriptionSyncProvider =
 
 class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
   final _requests = <int, Object>{};
+  int _selection = 0;
+  int get selection => _selection;
 
   @override
   MyPlanApplyOutcome? build() {
     ref.listen(currentProfileIdProvider, (before, after) {
-      if (before != after) state = null;
+      if (before != after) {
+        _selection++;
+        state = null;
+      }
     });
     return null;
   }
@@ -308,18 +313,21 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
   Future<void> complete(
     MyPlanProfileBaseline? input, {
     required bool success,
+    int? selection,
   }) async {
-    if (!ref.mounted) return;
+    if (!ref.mounted || (selection != null && _selection != selection)) return;
     if (input == null) {
       state = null;
       return;
     }
     final store = ref.read(myPlanProfileIntegrityStoreProvider);
     final current = await store.load(input.profileId);
-    if (!ref.mounted) return;
+    if (!ref.mounted || (selection != null && _selection != selection)) return;
     final profile = ref.read(currentProfileProvider);
     if (current == null ||
         current.profileId != profile?.id ||
+        current.url != profile?.url ||
+        current.url != input.url ||
         current.downloadedVersion != input.downloadedVersion ||
         current.accountKey != input.accountKey ||
         current.yamlSha256 != input.yamlSha256 ||

@@ -274,7 +274,7 @@ void main() {
           capabilities: fullCaps,
           isZh: true,
         ),
-        'HK 上行 · 直连 TLS (H3)',
+        'HK 上行 / 直连 TLS (H3)',
       );
       expect(
         formatMyPlanXhttpTransportSummary(
@@ -315,7 +315,7 @@ void main() {
           capabilities: fullCaps,
           isZh: false,
         ),
-        'HK up · Direct TLS (H3)',
+        'HK up / Direct TLS (H3)',
       );
     });
   });
@@ -579,7 +579,7 @@ void main() {
         strings: zhStrings,
         nodeOptions: tree.nodeOptions,
       );
-      expect(summary, contains('HK 上行 · 直连 TLS (H3)'));
+      expect(summary, contains('HK 上行 / 直连 TLS (H3)'));
     });
   });
 }

@@ -481,8 +481,9 @@ void main() {
     expect(find.text('分流工作台（普通模式）'), findsNothing);
     expect(find.byKey(const ValueKey('my_plan_enter_advanced_btn')), findsNothing);
     expect(find.text('本机规则方案'), findsNothing);
-    expect(find.text('普通模式'), findsOneWidget);
 
+    await tapVisible(tester, find.byKey(const ValueKey('my_plan_account_menu')));
+    expect(find.text('普通模式'), findsOneWidget);
     await tapVisible(
       tester,
       find.byKey(const ValueKey('my_plan_workspace_mode_setting')),
@@ -492,7 +493,7 @@ void main() {
     expect(find.text('开启进阶模式'), findsOneWidget);
     expect(
       find.text(
-        '开启后将显示多 Profile 工作台、桌面进程规则与链式多跳详情。',
+        '可设置桌面进程规则、隐私和多跳线路。普通模式下的托管规则可能改变。',
       ),
       findsOneWidget,
     );
@@ -502,6 +503,8 @@ void main() {
     expect(repo.savedWorkspaceModes, isEmpty);
     expect(find.text('本机规则方案'), findsNothing);
 
+    await tapVisible(tester, find.byKey(const ValueKey('my_plan_account_menu')));
+    expect(find.text('普通模式'), findsOneWidget);
     await tapVisible(
       tester,
       find.byKey(const ValueKey('my_plan_workspace_mode_setting')),
@@ -775,12 +778,12 @@ void main() {
     );
     expect(
       find.text(
-        '当前应用分流设置与系统默认 VPN 访问控制发生冲突，请先关闭默认 VPN 访问控制后再使用三档应用分流',
+        '应用分流与默认 VPN 访问控制冲突，请先关闭默认 VPN 访问控制。',
       ),
       findsOneWidget,
     );
 
-    await tapVisible(tester, find.text('一键关闭默认 VPN 访问控制'));
+    await tapVisible(tester, find.text('关闭默认 VPN 访问控制'));
     expect(
       container.read(vpnSettingProvider).accessControlProps.enable,
       isFalse,
@@ -1064,9 +1067,9 @@ void main() {
 
       expect(find.byKey(const ValueKey('my_plan_rule_action_segment')), findsOneWidget);
       expect(find.byKey(const ValueKey('my_plan_rule_proxy_equiv')), findsOneWidget);
-      expect(find.text('直连'), findsOneWidget);
-      expect(find.text('默认代理'), findsOneWidget);
-      expect(find.text('拒绝'), findsOneWidget);
+      expect(find.text('本地直连'), findsOneWidget);
+      expect(find.text('默认线路'), findsOneWidget);
+      expect(find.text('拦截'), findsOneWidget);
       expect(find.text('不指定'), findsOneWidget);
 
       await tester.enterText(
@@ -1081,7 +1084,7 @@ void main() {
       await tester.tap(
         find.descendant(
           of: find.byKey(const ValueKey('my_plan_rule_action_segment')),
-          matching: find.text('拒绝'),
+          matching: find.text('拦截'),
         ),
       );
       await tester.pumpAndSettle();
@@ -1102,7 +1105,7 @@ void main() {
       await tester.tap(
         find.descendant(
           of: find.byKey(const ValueKey('my_plan_rule_action_segment')),
-          matching: find.text('直连'),
+          matching: find.text('本地直连'),
         ),
       );
       await tester.pumpAndSettle();
@@ -1142,7 +1145,7 @@ void main() {
       await tester.tap(
         find.descendant(
           of: find.byKey(const ValueKey('my_plan_rule_action_segment')),
-          matching: find.text('拒绝'),
+          matching: find.text('拦截'),
         ),
       );
       await tester.pumpAndSettle();

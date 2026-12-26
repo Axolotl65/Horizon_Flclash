@@ -279,33 +279,6 @@ class _MyPlanRoutingMindmapCanvasState
     _FolderSpec(id: 'social_media', scenes: myPlanNormalSocialMediaGroupScenes),
   ];
 
-  String _boundLabelForRoute({
-    required String action,
-    required String outboundId,
-    required MyPlanRoutingStrings strings,
-  }) {
-    if (action == 'direct') {
-      return formatMyPlanSceneActionLabel('direct');
-    }
-    if (action == 'reject') {
-      return formatMyPlanSceneActionLabel('reject');
-    }
-    if (action == 'custom') {
-      final ob = widget.tree.outboundById(outboundId);
-      if (ob != null) {
-        return ob.name;
-      }
-      return outboundId.isNotEmpty
-          ? outboundId
-          : formatMyPlanSceneActionLabel('custom');
-    }
-    final def = widget.tree.defaultOutbound;
-    if (def != null) {
-      return '${formatMyPlanSceneActionLabel('inherit')} (${def.name})';
-    }
-    return formatMyPlanSceneActionLabel('inherit');
-  }
-
   String _ruleTargetAnchor(
     String action,
     String outboundId, {
@@ -1136,11 +1109,11 @@ class _MyPlanRoutingMindmapCanvasState
                 context,
                 anchorId: 'scene:admin_managed',
                 widgetKey: const Key('canvas_admin_managed_summary'),
-                title: strings.isZh ? '其他 11 项分流策略' : '11 Admin Policies',
+                title: strings.isZh ? '管理员设置' : 'Admin settings',
                 subtitle: strings.isZh
-                    ? '由管理员默认策略托管（开启进阶模式可逐项定制）'
-                    : 'Managed by baseline policy (unlock Advanced Mode to customize)',
-                badge: strings.isZh ? '只读' : 'Readonly',
+                    ? '进阶模式可逐项设置'
+                    : 'Edit in advanced mode',
+                badge: strings.isZh ? '只读' : 'Read only',
                 activeFocusNodes: activeFocusNodes,
                 hasFocus: hasFocus,
                 onTap: () => _togglePinnedFocus('scene:admin_managed'),
@@ -1237,7 +1210,7 @@ class _MyPlanRoutingMindmapCanvasState
                         widgetKey: Key('canvas_custom_rule_${ruleGroup.id}'),
                         title: ruleGroup.name,
                         subtitle:
-                            '${formatMyPlanCustomRuleFormatLabel(ruleGroup.format)} / ${_boundLabelForRoute(action: ruleGroup.action, outboundId: ruleGroup.outboundId, strings: strings)}',
+                            '${formatMyPlanCustomRuleFormatLabel(ruleGroup.format)} / ${strings.destinationLabel(widget.tree, ruleGroup.action, ruleGroup.outboundId)}',
                         activeFocusNodes: activeFocusNodes,
                         hasFocus: hasFocus,
                         onTap: () => widget.onTapCustomRuleGroup(ruleGroup),
@@ -1269,10 +1242,8 @@ class _MyPlanRoutingMindmapCanvasState
         !(widget.tree.outboundById(route.outboundId)?.egressFallbackEnabled ??
             false);
 
-    String subtitle = _boundLabelForRoute(
-      action: route.action,
-      outboundId: route.outboundId,
-      strings: strings,
+    String subtitle = strings.destinationLabel(
+      widget.tree, route.action, route.outboundId, sceneKey: sceneKey,
     );
     if (isAnthropicBlocked && guard.reason.isNotEmpty) {
       subtitle = guard.reason;
@@ -1282,7 +1253,7 @@ class _MyPlanRoutingMindmapCanvasState
       context,
       anchorId: 'scene:$sceneKey',
       widgetKey: Key('canvas_scene_$sceneKey'),
-      title: formatMyPlanSceneLabel(sceneKey),
+      title: formatMyPlanSceneLabel(sceneKey, isZh: strings.isZh),
       subtitle: subtitle,
       badge: isAnthropicBlocked
           ? strings.anthropicAutoBlockedBadge
@@ -1353,7 +1324,7 @@ class _MyPlanRoutingMindmapCanvasState
         context,
         anchorId: 'terminal:direct',
         widgetKey: const Key('canvas_terminal_direct'),
-        title: formatMyPlanSceneActionLabel('direct'),
+        title: formatMyPlanSceneActionLabel('direct', isZh: strings.isZh),
         subtitle: 'DIRECT',
         activeFocusNodes: activeFocusNodes,
         hasFocus: hasFocus,
@@ -1363,7 +1334,7 @@ class _MyPlanRoutingMindmapCanvasState
         context,
         anchorId: 'terminal:reject',
         widgetKey: const Key('canvas_terminal_reject'),
-        title: formatMyPlanSceneActionLabel('reject'),
+        title: formatMyPlanSceneActionLabel('reject', isZh: strings.isZh),
         subtitle: 'REJECT',
         activeFocusNodes: activeFocusNodes,
         hasFocus: hasFocus,
@@ -1477,7 +1448,7 @@ class _MyPlanRoutingMindmapCanvasState
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (!isDefault)
+          if (!isDefault && widget.tree.canSelectOutbound(profile))
             IconButton(
               key: Key('canvas_set_default_${profile.id}'),
               tooltip: strings.setAsDefaultOutboundTitle,
@@ -1528,7 +1499,7 @@ class _MyPlanRoutingMindmapCanvasState
         context,
         anchorId: 'target:direct',
         widgetKey: const Key('canvas_target_direct'),
-        title: strings.isZh ? formatMyPlanExitModeLabel('direct') : 'Use entry as exit',
+        title: formatMyPlanExitModeLabel('direct', isZh: strings.isZh),
         activeFocusNodes: activeFocusNodes,
         hasFocus: hasFocus,
         onTap: () => _togglePinnedFocus('target:direct'),
@@ -1539,7 +1510,6 @@ class _MyPlanRoutingMindmapCanvasState
           anchorId: 'target:warp',
           widgetKey: const Key('canvas_target_warp'),
           title: 'Cloudflare WARP',
-          subtitle: formatMyPlanExitModeLabel('warp'),
           activeFocusNodes: activeFocusNodes,
           hasFocus: hasFocus,
           onTap: () => _togglePinnedFocus('target:warp'),

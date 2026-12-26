@@ -3,7 +3,6 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
-import 'package:fl_clash/common/app_localizations.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/my_plan/api.dart';
@@ -635,7 +634,7 @@ void main() {
           find.byKey(const ValueKey('my_plan_profile_modified_banner')),
           findsOneWidget,
         );
-        expect(find.text('本地 Horizon 配置已被修改'), findsOneWidget);
+        expect(find.text('本机配置已修改'), findsOneWidget);
 
         await tester.tap(
           find.descendant(
@@ -644,7 +643,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text('本地已被修改'), findsOneWidget);
+        expect(find.text('本机已修改'), findsOneWidget);
 
         await tester.tap(
           find.descendant(
@@ -654,7 +653,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.text('重新同步恢复'));
+        expect(find.textContaining('恢复会覆盖本机修改'), findsOneWidget);
+        await tester.tap(find.text('从云端恢复'));
         await tester.pumpAndSettle();
 
         expect(profilesAction.updateCalls, 1);
@@ -760,7 +760,7 @@ void main() {
           find.byKey(const ValueKey('my_plan_profile_outdated_banner')),
           findsOneWidget,
         );
-        expect(find.text('云端配置已有更新'), findsOneWidget);
+        expect(find.text('云端配置有更新'), findsOneWidget);
 
         await tester.tap(
           find.descendant(
@@ -769,7 +769,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text('云端有新版本'), findsOneWidget);
+        expect(find.text('云端有更新'), findsOneWidget);
 
         await tester.tap(
           find.descendant(
@@ -779,7 +779,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.text('同步最新'));
+        await tester.tap(find.text('同步'));
         await tester.pumpAndSettle();
 
         expect(profilesAction.updateCalls, 1);
@@ -866,7 +866,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.text(currentAppLocalizations.addProfile));
+        await tester.tap(find.text('导入订阅'));
         await tester.pumpAndSettle();
 
         expect(profilesAction.addCalls, 1);

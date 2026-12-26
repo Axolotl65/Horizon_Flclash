@@ -137,7 +137,11 @@ class _MyPlanRuleEditorSheetState extends ConsumerState<MyPlanRuleEditorSheet> {
     }
     final rawComment = _commentController.text;
     if (rawComment.contains('\n') || rawComment.contains('\r')) {
-      setState(() => _inlineError = '备注不能包含换行符');
+      setState(
+        () => _inlineError = myPlanProfileStrings(context).isZh
+            ? '备注不能换行'
+            : 'Notes cannot contain line breaks.',
+      );
       return;
     }
 
@@ -216,7 +220,7 @@ class _MyPlanRuleEditorSheetState extends ConsumerState<MyPlanRuleEditorSheet> {
           items: [
             ListItem<String>.options(
               key: const ValueKey('my_plan_rule_type_select'),
-              title: Text(strings.isZh ? '匹配类型' : 'Rule Type'),
+              title: Text(strings.isZh ? '类型' : 'Type'),
               options: availableTypes,
               value: _type,
               textBuilder: strings.ruleTypeChipLabel,
@@ -309,9 +313,8 @@ class _MyPlanRuleEditorSheetState extends ConsumerState<MyPlanRuleEditorSheet> {
           ],
         ),
         Builder(
-          builder: (bodyContext) => SizedBox(
-            height: math.max(0.0, bodyContext.bottomInset - 12),
-          ),
+          builder: (bodyContext) =>
+              SizedBox(height: math.max(0.0, bodyContext.bottomInset - 12)),
         ),
       ],
     );
@@ -415,8 +418,8 @@ class _MyPlanInstalledAppPickerSheetState
                         children: [
                           NullStatus(
                             label: strings.isZh
-                                ? '暂无可用的已安装应用列表，可在弹窗直接输入包名'
-                                : 'No installed apps available; enter package manually.',
+                                ? '未找到应用，可返回输入包名'
+                                : 'No apps found. Go back to enter a package name.',
                             illustration: NullStatusIllustration.apps,
                           ),
                         ],

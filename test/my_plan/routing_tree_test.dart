@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:fl_clash/common/app_localizations.dart';
@@ -17,7 +18,7 @@ import 'package:fl_clash/my_plan/routing_tree_models.dart';
 import 'package:fl_clash/my_plan/routing_tree_view.dart';
 import 'package:fl_clash/providers/config.dart';
 import 'package:fl_clash/ui/ui.dart';
-import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -530,36 +531,110 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('分流概览'), findsOneWidget);
-      expect(find.byKey(const Key('narrow_outbound_ob-hk')), findsOneWidget);
-      expect(find.byKey(const Key('narrow_outbound_ob-jp')), findsOneWidget);
-      expect(find.text('广告拦截'), findsOneWidget);
+      expect(find.text('线路与分流'), findsOneWidget);
+      expect(find.byKey(const Key('narrow_outbound_ob-hk')), findsNothing);
+      expect(find.byKey(const Key('narrow_outbound_ob-jp')), findsNothing);
+      await tapVisible(tester, find.byKey(const Key('route_branch_YouTube')));
+      expect(find.byKey(const Key('route_choice_YouTube_direct_')), findsNothing);
+      await tapVisible(tester, find.byKey(const Key('route_more')));
+      expect(find.byKey(const Key('route_choice_YouTube_direct_')), findsOneWidget);
+      await tapVisible(tester, find.byKey(const Key('route_branch_default')));
+      expect(find.byKey(const Key('route_choice_YouTube_direct_')), findsNothing);
+      await tapVisible(tester, find.byKey(const Key('route_choice_default_custom_ob-jp')));
+      expect(find.descendant(of: find.byKey(const Key('route_branch_default')), matching: find.text('JP 备线')), findsOneWidget);
+      await tapVisible(tester, find.byKey(const Key('route_branch_YouTube')));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('route_more')), findsNothing);
+      expect(saved, isEmpty);
+      await tapVisible(tester, find.text('列表'));
+      expect(find.byKey(const Key('routing_save')), findsOneWidget);
+      await tapVisible(tester, find.byKey(const Key('narrow_basic_scene_Media')));
+      await tapVisible(tester, find.byKey(const Key('scene_sheet_Media_action_direct')));
+      await tapVisible(tester, find.byTooltip(currentAppLocalizations.save));
+      expect(saved, isEmpty);
+      await tapVisible(tester, find.byKey(const Key('routing_undo')));
+      expect(find.byKey(const Key('routing_save')), findsNothing);
+      expect(find.text('广告'), findsOneWidget);
       expect(find.text('YouTube'), findsOneWidget);
       expect(find.text('流媒体'), findsOneWidget);
-      expect(find.text('CDN / 下载'), findsOneWidget);
+      expect(find.text('网页资源'), findsOneWidget);
       expect(find.byKey(const Key('narrow_admin_managed_summary')), findsOneWidget);
       expect(find.byKey(const Key('narrow_scene_GitHub')), findsNothing);
 
-      // Switch default outbound chip to JP 备线.
-      await tapVisible(tester, find.byKey(const Key('routing_default_chip_ob-jp')));
+      // Switch the list default to JP 备线.
+      await tapVisible(tester, find.byKey(const Key('narrow_basic_scene_default')));
+      await tapVisible(tester, find.byKey(const Key('route_choice_default_custom_ob-jp')));
+      await tapVisible(tester, find.byKey(const Key('routing_save')));
       expect(saved.last.defaultOutboundId, 'ob-jp');
       expect(saved.last.sceneOf('AI-OpenAI').outboundId, 'ob-hk');
       expect(saved.last.sceneOf('GitHub').outboundId, 'ob-jp');
 
       // Bind YouTube to ob-hk via MyPlanSceneRouteSheet.
-      await tapVisible(tester, find.byKey(const Key('narrow_basic_YouTube_custom')));
+      await tapVisible(tester, find.byKey(const Key('narrow_basic_scene_YouTube')));
       expect(find.byType(MyPlanSceneRouteSheet), findsOneWidget);
+      await tapVisible(tester, find.byKey(const Key('scene_sheet_YouTube_action_custom')));
       await tapVisible(tester, find.byKey(const Key('scene_sheet_YouTube_outbound_ob-hk')));
       await tapVisible(tester, find.byTooltip(currentAppLocalizations.save));
+      await tapVisible(tester, find.byKey(const Key('routing_save')));
       expect(saved.last.sceneOf('YouTube').action, 'custom');
       expect(saved.last.sceneOf('YouTube').outboundId, 'ob-hk');
       expect(saved.last.sceneOf('GitHub').outboundId, 'ob-jp');
 
-      // Switch Media to direct inline without opening sheet.
-      await tapVisible(tester, find.byKey(const Key('narrow_basic_Media_direct')));
+      // Switch Media to direct in the list.
+      await tapVisible(tester, find.byKey(const Key('narrow_basic_scene_Media')));
+      await tapVisible(tester, find.byKey(const Key('scene_sheet_Media_action_direct')));
+      await tapVisible(tester, find.byTooltip(currentAppLocalizations.save));
+      await tapVisible(tester, find.byKey(const Key('routing_save')));
       expect(saved.last.sceneOf('Media').action, 'direct');
     },
   );
+
+  testWidgets('a late save only clears matching edits after remount', (tester) async {
+    final draft = MyPlanRoutingDraft();
+    final response = Completer<bool>();
+    const base = MyPlanRoutingTree();
+    MyPlanRoutingTree? submitted;
+    Future<void> render(String page, MyPlanRoutingTree tree) async {
+      await tester.pumpWidget(TestApp(
+        wrapInProviderScope: true,
+        locale: const Locale('en'),
+        child: Scaffold(
+          title: 'Routing',
+          body: ListView(children: [
+            MyPlanRoutingTreeSection(
+              key: ValueKey(page),
+              draft: draft,
+              tree: tree,
+              nodes: const [],
+              isAdvancedMode: false,
+              onSaveTree: (next) {
+                submitted = next;
+                return response.future;
+              },
+            ),
+          ]),
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    await render('first',base);
+    await tapVisible(tester, find.byKey(const Key('route_branch_AdBlock')));
+    await tapVisible(tester, find.byKey(const Key('route_choice_AdBlock_inherit_')));
+    await tapVisible(tester, find.byKey(const Key('routing_save')));
+    expect(submitted!.sceneOf('AdBlock').action,'inherit');
+    await render('second',base);
+    await tapVisible(tester, find.byKey(const Key('route_branch_CDN')));
+    await tapVisible(tester, find.byKey(const Key('route_more')));
+    await tapVisible(tester, find.byKey(const Key('route_choice_CDN_direct_')));
+    response.complete(true);
+    await render('second',submitted!);
+    expect(find.text('Save & apply (1)'), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const Key('route_branch_CDN')), matching: find.text('Local direct')), findsOneWidget);
+    await render('second', submitted!.withScene('CDN', const MyPlanSceneRoute(action: 'direct')));
+    expect(find.byKey(const Key('routing_save')),findsNothing);
+  });
 
   testWidgets(
     'Advanced mode allows multiple OutboundProfiles per node, adding new OutboundProfile, and clean rule outbound binding',
@@ -651,9 +726,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('分流概览'), findsOneWidget);
-      expect(find.byKey(const Key('narrow_outbound_ob-jp-direct')), findsOneWidget);
-      expect(find.byKey(const Key('narrow_outbound_ob-jp-warp')), findsOneWidget);
+      expect(find.text('线路与分流'), findsOneWidget);
+      expect(find.byKey(const Key('routing_add_outbound_button')), findsNothing);
+      await tapVisible(tester, find.text('列表'));
       // Folders start collapsed by default; expand them to inspect all 15 scenes.
       for (final sceneKey in myPlanRoutingTreeSceneKeys) {
         expect(find.byKey(Key('narrow_scene_$sceneKey')), findsNothing);
@@ -671,7 +746,14 @@ void main() {
         expect(find.byKey(Key('narrow_scene_$sceneKey')), findsOneWidget);
       }
 
+      // Saving a new route must leave pending default edits in the draft.
+      await tapVisible(tester, find.byKey(const Key('narrow_basic_scene_default')));
+      await tapVisible(tester, find.byKey(const Key('route_choice_default_custom_ob-jp-warp')));
+      expect(saved, isEmpty);
       // Add a 3rd OutboundProfile on the same managed entry (JP -> PH Egress).
+      await tapVisible(tester, find.byKey(const Key('routing_manage_routes_button')));
+      expect(find.byKey(const Key('narrow_outbound_ob-jp-direct')), findsOneWidget);
+      expect(find.byKey(const Key('narrow_outbound_ob-jp-warp')), findsOneWidget);
       await tapVisible(tester, find.byKey(const Key('routing_add_outbound_button')));
       expect(find.byType(MyPlanOutboundProfileSheet), findsOneWidget);
       await tester.enterText(
@@ -683,6 +765,8 @@ void main() {
       await tapVisible(tester, find.byKey(const Key('outbound_sheet_exit_managed_egress_ph')));
       await tapVisible(tester, find.byTooltip(currentAppLocalizations.save));
 
+      expect(saved.last.defaultOutboundId, 'ob-jp-direct');
+      expect(find.byKey(const Key('routing_save')), findsOneWidget);
       expect(saved.last.outboundProfiles, hasLength(3));
       final addedOb = saved.last.outboundProfiles.last;
       expect(addedOb.name, 'JP -> PH 落地');
@@ -698,6 +782,8 @@ void main() {
       await tapVisible(tester, find.byKey(Key('scene_sheet_AI-OpenAI_outbound_${addedOb.id}')));
       await tapVisible(tester, find.byTooltip(currentAppLocalizations.save));
 
+      await tapVisible(tester, find.byKey(const Key('routing_save')));
+      expect(saved.last.defaultOutboundId, 'ob-jp-warp');
       expect(saved.last.sceneOf('AI-OpenAI').action, 'custom');
       expect(saved.last.sceneOf('AI-OpenAI').outboundId, addedOb.id);
     },
@@ -826,14 +912,14 @@ void main() {
       await tapVisible(tester, find.text('外部节点').last);
       expect(find.byKey(const Key('outbound_sheet_protocol')), findsNothing);
 
-      // Non-HTTP external entry shows clean direct/egress hint without mentioning WARP.
+      // Non-HTTP external entries need no extra hint.
       await tapVisible(tester, find.byKey(const Key('outbound_sheet_external_entry_ext_trojan')));
-      expect(find.text('可使用入口节点出口或选择其他出口节点'), findsOneWidget);
+      expect(find.text('可使用入口节点出口或选择其他出口节点'), findsNothing);
       expect(find.textContaining('WARP'), findsNothing);
 
       // HTTP external entry shows exit restriction hint and blocks managed & UDP/QUIC exits.
       await tapVisible(tester, find.byKey(const Key('outbound_sheet_external_entry_ext_http')));
-      expect(find.textContaining('HTTP 外部入口无法承载 UDP/QUIC'), findsOneWidget);
+      expect(find.textContaining('HTTP 入口不支持托管出口或 UDP/QUIC'), findsOneWidget);
       await tapVisible(tester, find.byKey(const Key('outbound_sheet_exit_mode')));
       expect(find.text('CF WARP'), findsNothing);
       await tapVisible(tester, find.text('其他出口节点').last);
@@ -1009,7 +1095,7 @@ void main() {
     expect(find.text('规则端口'), findsOneWidget);
     expect(find.text('127.0.0.1:7890'), findsOneWidget);
     expect(
-      find.text('强制全局与强制直连无视一切配置，其中强制全局始终走默认代理配置。'),
+      find.text('强制端口跳过分流规则。全局走默认线路，直连走本地网络。'),
       findsOneWidget,
     );
 
@@ -1218,7 +1304,7 @@ void main() {
         find.byKey(const Key('scene_sheet_AI-Anthropic_blocked_callout')),
         findsOneWidget,
       );
-      expect(find.text('Claude (Anthropic) 已触发防风控自动拦截'), findsOneWidget);
+      expect(find.text('已自动拦截 Claude'), findsOneWidget);
       await tapVisible(tester, find.byTooltip(currentAppLocalizations.save));
 
       // Edit OutboundProfile backup exits & reorder US Edge before SG Edge.
@@ -1437,7 +1523,7 @@ void main() {
   );
 
   testWidgets(
-    'switches between narrow progressive tree-flow (<720px) and wide Mind-Map canvas (>=720px) without overflow',
+    'switches between narrow progressive tree-flow (<840px) and wide Mind-Map canvas (>=840px) without overflow',
     (tester) async {
       const nodes = [
         MyPlanNodeSummary(
@@ -1465,7 +1551,7 @@ void main() {
       );
 
       for (final isAdvanced in [false, true]) {
-        // Narrow viewport (< 720px)
+        // Narrow viewport (< 840px)
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1;
         await tester.pumpWidget(
@@ -1490,16 +1576,19 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.byKey(const Key('routing_mindmap_narrow')), findsOneWidget);
+        expect(find.byKey(const Key('route_map_vertical')), findsOneWidget);
         expect(find.byKey(const Key('routing_mindmap_canvas')), findsNothing);
         expect(tester.takeException(), isNull);
 
-        // Wide viewport (>= 720px)
-        tester.view.physicalSize = const Size(1080, 820);
+        // The 16px padding on each side leaves 839px, then exactly 840px.
+        tester.view.physicalSize = const Size(871, 820);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('route_map_vertical')), findsOneWidget);
+        tester.view.physicalSize = const Size(872, 820);
         await tester.pumpAndSettle();
 
-        expect(find.byKey(const Key('routing_mindmap_canvas')), findsOneWidget);
-        expect(find.byKey(const Key('routing_mindmap_narrow')), findsNothing);
+        expect(find.byKey(Key(isAdvanced ? 'routing_mindmap_canvas' : 'route_map_horizontal')), findsOneWidget);
+        expect(find.byKey(const Key('route_map_vertical')), findsNothing);
         expect(tester.takeException(), isNull);
       }
 
@@ -1682,9 +1771,12 @@ void main() {
       // Narrow mobile tree view
       tester.view.physicalSize = const Size(390, 844);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('routing_mindmap_narrow')), findsOneWidget);
+      await tapVisible(tester, find.byKey(const Key('routing_manage_routes_button')));
       expect(find.text('延迟 42 ms / 流量 24%'), findsOneWidget);
       expect(tester.takeException(), isNull);
+
+      Navigator.of(tester.element(find.byKey(const Key('routing_add_outbound_button')))).pop();
+      await tester.pumpAndSettle();
 
       // MyPlanNodesSheet telemetry subtitle
       await tester.pumpWidget(
@@ -1846,10 +1938,13 @@ void main() {
       // Narrow mobile tree view (360px)
       tester.view.physicalSize = const Size(360, 800);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('routing_mindmap_narrow')), findsOneWidget);
+      await tapVisible(tester, find.byKey(const Key('routing_manage_routes_button')));
       expect(spanColorOf('流量 45%'), cs.onSurfaceVariant);
       expect(spanColorOf('流量 75%'), cs.warning);
       expect(tester.takeException(), isNull);
+
+      Navigator.of(tester.element(find.byKey(const Key('routing_add_outbound_button')))).pop();
+      await tester.pumpAndSettle();
 
       // MyPlanNodesSheet
       await tester.pumpWidget(
@@ -2105,14 +2200,14 @@ void main() {
   );
 
   testWidgets(
-    'canvas renders restrained column headers, honest empty-outbound routing, multi-hop focus dimming, and hover focus',
+    'map handles empty routes and advanced canvas traces multi-hop focus',
     (tester) async {
       tester.view.physicalSize = const Size(1160, 880);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      // 1. Empty outbounds -> inherit scenes connect to outbound:empty (not DIRECT), with column headers.
+      // Empty routes leave inherited destinations visibly unconfigured.
       await tester.pumpWidget(
         TestApp(
           wrapInProviderScope: true,
@@ -2134,19 +2229,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('核心场景'), findsOneWidget);
-      expect(find.text('节点与策略'), findsOneWidget);
-      expect(find.byKey(const Key('canvas_outbound_empty')), findsOneWidget);
-      expect(find.byKey(const Key('canvas_terminal_direct')), findsOneWidget);
-      expect(find.byKey(const Key('canvas_terminal_reject')), findsOneWidget);
-
-      // Focus outbound:empty via hover -> YouTube/Media/admin_managed stay opaque (1.0), AdBlock/DIRECT dim (0.35).
-      final emptyBox = find.byKey(const Key('canvas_outbound_empty'));
-      final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
-      await gesture.addPointer(location: Offset.zero);
-      addTearDown(gesture.removePointer);
-      await gesture.moveTo(tester.getCenter(emptyBox));
-      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('route_map_horizontal')),findsOneWidget);
+      expect(find.byKey(const Key('route_branch_default')),findsOneWidget);
+      expect(find.text('暂无线路'),findsWidgets);
+      expect(find.text('拦截'),findsOneWidget);
+      expect(find.byKey(const Key('narrow_admin_managed_summary')),findsOneWidget);
+      expect(tester.takeException(),isNull);
 
       double opacityOfCard(Key key) {
         final animated = tester.widget<AnimatedOpacity>(
@@ -2159,20 +2247,6 @@ void main() {
         );
         return animated.opacity;
       }
-
-      expect(opacityOfCard(const Key('canvas_outbound_empty')), 1.0);
-      expect(opacityOfCard(const Key('canvas_scene_YouTube')), 1.0);
-      expect(opacityOfCard(const Key('canvas_scene_Media')), 1.0);
-      expect(opacityOfCard(const Key('canvas_admin_managed_summary')), 1.0);
-      // AdBlock points to terminal:reject, NOT outbound:empty!
-      expect(opacityOfCard(const Key('canvas_scene_AdBlock')), closeTo(0.35, 0.01));
-      // DIRECT has zero incoming edges when outboundProfiles is empty!
-      expect(opacityOfCard(const Key('canvas_terminal_direct')), closeTo(0.35, 0.01));
-      expect(opacityOfCard(const Key('canvas_terminal_reject')), closeTo(0.35, 0.01));
-
-      await gesture.moveTo(Offset.zero);
-      await tester.pumpAndSettle();
-      expect(opacityOfCard(const Key('canvas_scene_AdBlock')), 1.0);
 
       // 2. Advanced mode with multiple outbounds & exits -> column headers + click-to-focus multi-hop tracing.
       const advancedTree = MyPlanRoutingTree(
@@ -2239,7 +2313,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('场景分组'), findsOneWidget);
-      expect(find.text('节点与策略'), findsOneWidget);
+      expect(find.text('线路与去向'), findsOneWidget);
       expect(find.text('出口去向'), findsOneWidget);
 
       // Expand all groups and tap PH Egress target card to pin multi-hop focus.
@@ -2282,7 +2356,7 @@ void main() {
   );
 
   testWidgets(
-    'external entry footer and terminal sections use last: true so footers never overlap adjacent controls',
+    'external entry hides redundant hints and terminal sections keep final footers',
     (tester) async {
       const externalNodes = [
         MyPlanExternalNode(
@@ -2313,20 +2387,9 @@ void main() {
       await tapVisible(tester, find.byKey(const Key('outbound_sheet_entry_kind')));
       await tapVisible(tester, find.text('外部节点').last);
 
-      final footerFinder = find.widgetWithText(
-        ListFooter,
-        '可使用入口节点出口或选择其他出口节点',
-      );
-      expect(footerFinder, findsOneWidget);
+      expect(find.text('可使用入口节点出口或选择其他出口节点'), findsNothing);
       expect(find.textContaining('WARP'), findsNothing);
-      final footerWidget = tester.widget<ListFooter>(footerFinder);
-      expect(footerWidget.last, isTrue);
-
-      final footerRect = tester.getRect(footerFinder);
-      final manageButtonRect = tester.getRect(
-        find.byKey(const Key('outbound_sheet_manage_external')),
-      );
-      expect(footerRect.bottom, lessThanOrEqualTo(manageButtonRect.top));
+      expect(find.byKey(const Key('outbound_sheet_manage_external')), findsOneWidget);
 
       // Also verify MyPlanExclusivePortsSection and MyPlanAdvancedPrivacySection footers have last: true.
       final session = MyPlanSession(
@@ -2574,7 +2637,7 @@ void main() {
       // Default selected managed node is edge_no_warp (supportsWarp: false) -> CF WARP NOT offered.
       await tapVisible(tester, find.byKey(const Key('outbound_sheet_exit_mode')));
       expect(find.text('CF WARP'), findsNothing);
-      await tapVisible(tester, find.text('使用入口节点出口').last);
+      await tapVisible(tester, find.text('直接上网').last);
 
       // Switch to edge_with_warp (supportsWarp: true via nodeOptions) -> CF WARP IS offered & selectable.
       await tapVisible(
@@ -2586,12 +2649,12 @@ void main() {
       await tapVisible(tester, find.text('CF WARP').last);
       expect(find.text('CF WARP'), findsOneWidget);
 
-      // Switching back to non-WARP managed node resets exit mode to direct ('使用入口节点出口') and removes CF WARP.
+      // Switching back to non-WARP managed node resets exit mode to direct ('直接上网') and removes CF WARP.
       await tapVisible(
         tester,
         find.byKey(const Key('outbound_sheet_managed_entry_edge_no_warp')),
       );
-      expect(find.text('使用入口节点出口'), findsOneWidget);
+      expect(find.text('直接上网'), findsOneWidget);
       expect(find.text('CF WARP'), findsNothing);
 
       // Switch to external entry -> neither CF WARP nor any WARP hint text is shown.

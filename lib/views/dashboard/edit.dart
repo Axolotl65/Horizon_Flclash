@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
+import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -402,7 +403,7 @@ class _PresenceState extends State<_Presence>
   }
 }
 
-class _EditableCard extends StatelessWidget {
+class _EditableCard extends ConsumerWidget {
   const _EditableCard({
     required this.item,
     required this.cardKey,
@@ -418,7 +419,7 @@ class _EditableCard extends StatelessWidget {
   final VoidCallback? onRemove;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = context.colorScheme;
     final card = AbsorbPointer(
       child: RepaintBoundary(key: cardKey, child: item.card),
@@ -435,7 +436,7 @@ class _EditableCard extends StatelessWidget {
             child: _RoundButton(
               glyph: AppGlyphs.remove,
               tooltip:
-                  '${context.appLocalizations.remove} ${item.label(context)}',
+                  '${context.appLocalizations.remove} ${item.label(context, managed: ref.watch(myPlanManagedActiveProvider))}',
               background: colorScheme.errorContainer,
               foreground: colorScheme.onErrorContainer,
               onPressed: onRemove,
@@ -530,17 +531,20 @@ class _SectionLabel extends StatelessWidget {
   }
 }
 
-class _AddRow extends StatelessWidget {
+class _AddRow extends ConsumerWidget {
   const _AddRow({required this.item, required this.onAdd});
 
   final DashboardWidget item;
   final VoidCallback onAdd;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = context.colorScheme;
     final colors = DashboardColors.of(context);
-    final label = item.label(context);
+    final label = item.label(
+      context,
+      managed: ref.watch(myPlanManagedActiveProvider),
+    );
     final description = item.description(context);
     return Container(
       height: _rowHeight,

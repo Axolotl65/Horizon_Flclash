@@ -1,3 +1,5 @@
+import 'package:fl_clash/my_plan/managed_dashboard.dart';
+import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -28,6 +30,10 @@ class OutboundModeCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    if (ref.watch(myPlanManagedActiveProvider)) {
+      return const ManagedDashboardCard(DashboardWidget.outboundMode);
+    }
+
     final mode = ref.watch(
       patchClashConfigProvider.select((state) => state.mode),
     );
@@ -94,6 +100,10 @@ class OutboundModeBar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    if (ref.watch(myPlanManagedActiveProvider)) {
+      return const ManagedDashboardCard(DashboardWidget.outboundMode);
+    }
+
     final density = DashboardDensityScope.of(context);
     final mode = ref.watch(
       patchClashConfigProvider.select((state) => state.mode),

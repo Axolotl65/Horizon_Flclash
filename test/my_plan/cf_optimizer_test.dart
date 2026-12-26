@@ -2,7 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:fl_clash/my_plan/cf_auto_probe.dart';
 import 'package:fl_clash/my_plan/cf_optimizer.dart';
+import 'package:fl_clash/my_plan/cf_settings.dart';
+import 'package:fl_clash/my_plan/cf_settings_page.dart';
 import 'package:fl_clash/my_plan/cf_optimizer_sheet.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -346,6 +349,42 @@ void main() {
     expect(loaded?.proxies, ['Edge-A', 'Edge-B']);
 
     expect(await MyPlanCfHeaderCache.instance.load(8, url:'https://panel.example/sub/token'),isNull);
+  });
+
+  testWidgets('English CF settings open the IPv4-only test on a narrow screen', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      TestApp(
+        wrapInProviderScope: true,
+        locale: const Locale('en'),
+        child: MyPlanCfSettingsPage(
+          profileId: 1,
+          plans: const [plan],
+          initialSettings: const CfOptimizerSettings(),
+          ipv6MasterEnabled: false,
+          choiceFor: (_) => null,
+          history: CfCandidateHistory(),
+          customCidrs: const [],
+          issue: () => null,
+          onSettingsChanged: (_) {},
+          onApplyPlanSelection: (_, _, _, _) async {},
+          onOpenPlanSheet: (_) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Using subscription domain'), findsOneWidget);
+    expect(find.text('Test and update "Default"'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('cf_open_speedtest_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Download test (1 MB)'), findsOneWidget);
+    await tester.drag(find.text('Parallel tests'), const Offset(0, -240));
+    await tester.pumpAndSettle();
+    expect(find.text('IPv4 only'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('MyPlanCfOptimizerSheet probes candidates, validates custom IP, and resets', (

@@ -197,9 +197,8 @@ class MyPlanApi implements MyPlanRepository {
 
   const MyPlanApi(this._dio, {Dio? directDio}) : _directDio = directDio;
 
-  Future<Response<T>> _send<T>(
-    Future<Response<T>> Function(Dio client) call,
-  ) => sendMyPlanRequest(_dio, _directDio, call);
+  Future<Response<T>> _send<T>(Future<Response<T>> Function(Dio client) call) =>
+      sendMyPlanRequest(_dio, _directDio, call);
 
   Options _authOptions(MyPlanSession session) => myPlanAuthOptions(session);
 
@@ -636,11 +635,17 @@ class MyPlanApi implements MyPlanRepository {
     CancelToken? cancelToken,
   }) async {
     // 连接中断时云端可能已保存，交给调用方重读核对，避免换通道重复写入。
-    final response = await _dio.putUri<Object?>(
+    final patch = tree.preferencePatch;
+    if (tree.preferences != null && patch == null) {
+      throw StateError('A versioned route update is required');
+    }
+    final response = await _dio.requestUri<Object?>(
       session.server.resolve('/api/v1/user/routing-tree'),
-      data: tree.toPutJson(),
+      data: patch ?? tree.toPutJson(),
       cancelToken: cancelToken,
-      options: _authOptions(session),
+      options: _authOptions(
+        session,
+      ).copyWith(method: patch == null ? 'PUT' : 'PATCH'),
     );
     return MyPlanRoutingTree.fromJson(_map(response.data));
   }
@@ -845,7 +850,9 @@ String? describeMyPlanErrorDetail(Object error) {
       final errorCode = _extractAuthErrorCode(response.data);
       final serverMessage = _extractAuthErrorMessage(response.data);
       final prefix = statusCode != null
-          ? (errorCode != null ? 'HTTP $statusCode ($errorCode)' : 'HTTP $statusCode')
+          ? (errorCode != null
+                ? 'HTTP $statusCode ($errorCode)'
+                : 'HTTP $statusCode')
           : (errorCode ?? error.type.name);
       if (serverMessage != null && serverMessage != errorCode) {
         return '$prefix: $serverMessage';
@@ -951,10 +958,12 @@ MyPlanNodeSummary _nodeSummary(Map<String, Object?> value) {
     hasSocks5Egress: value['has_socks5_egress'] == true,
     supportsWarp: value['supports_warp'] == true,
     recentPingMs: _optionalDouble(value['recent_ping_ms']),
-    bandwidthUsedBytes:
-        bandwidth == null ? null : _optionalInteger(bandwidth['used_bytes']),
-    bandwidthQuotaBytes:
-        bandwidth == null ? null : _optionalInteger(bandwidth['quota_bytes']),
+    bandwidthUsedBytes: bandwidth == null
+        ? null
+        : _optionalInteger(bandwidth['used_bytes']),
+    bandwidthQuotaBytes: bandwidth == null
+        ? null
+        : _optionalInteger(bandwidth['quota_bytes']),
     trafficPercent: _optionalDouble(value['traffic_percent']),
     quotaProtectionState:
         _optionalString(value['quota_protection_state']) ?? '',

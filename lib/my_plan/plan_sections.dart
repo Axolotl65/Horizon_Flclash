@@ -53,6 +53,79 @@ class MyPlanSummaryHeader extends StatelessWidget {
     required this.onSignOut,
   });
 
+  Future<void> _openAccount(BuildContext context) async {
+    final zh = myPlanRoutingStrings(context).isZh;
+    final strings = context.myPlanL10n;
+    final action = await showFormSheet<VoidCallback>(
+      context: context,
+      builder: (sheet) => Scaffold(
+        title: context.appLocalizations.account,
+        body: Builder(
+          builder: (body) => ListView(
+            shrinkWrap: true,
+            padding: EdgeInsets.fromLTRB(
+              16,
+              body.contentTopPadding,
+              16,
+              16 + body.bottomInset,
+            ),
+            children: [
+              generateSection(
+                items: [
+                  DecorationListItem(
+                    leading: const GlyphIcon(AppGlyphs.account),
+                    title: Text(session.username),
+                    subtitle: Text(session.server.origin),
+                  ),
+                  DecorationListItem(
+                    title: Text(
+                      session.plan?.label ?? strings.planNotConfigured,
+                    ),
+                    subtitle: session.plan == null
+                        ? null
+                        : Text(session.plan!.id),
+                  ),
+                  DecorationListItem(
+                    key: const ValueKey('my_plan_workspace_mode_setting'),
+                    title: Text(zh ? '使用模式' : 'Mode'),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          isAdvancedMode
+                              ? (zh ? '进阶模式' : 'Advanced')
+                              : (zh ? '普通模式' : 'Basic'),
+                        ),
+                        if (!isSyncing && onToggleWorkspaceMode != null)
+                          const GlyphIcon(AppGlyphs.chevronForward),
+                      ],
+                    ),
+                    onPressed: isSyncing || onToggleWorkspaceMode == null
+                        ? null
+                        : () => Navigator.of(sheet).pop(onToggleWorkspaceMode),
+                  ),
+                ],
+              ),
+              generateSection(
+                last: true,
+                items: [
+                  DecorationListItem(
+                    title: Text(
+                      strings.signOut,
+                      style: TextStyle(color: body.colorScheme.error),
+                    ),
+                    onPressed: () => Navigator.of(sheet).pop(onSignOut),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (context.mounted) action?.call();
+  }
+
   @override
   Widget build(BuildContext context) {
     final localizations = context.appLocalizations;
@@ -61,18 +134,6 @@ class MyPlanSummaryHeader extends StatelessWidget {
     final usage = dashboard.usage;
     final quota =
         usage.periodQuotaBillableBytes ?? session.plan?.periodQuotaBytes;
-    final resetLabel = switch (usage.resetMode) {
-      'monthly_fixed_day' => myPlanL10n.resetMonthlyFixedDay,
-      'user_activation_day' => myPlanL10n.resetUserActivationDay,
-      'manual' => myPlanL10n.resetManual,
-      final mode => mode,
-    };
-    final resetValue = usage.resetDay == null
-        ? resetLabel
-        : '$resetLabel / ${usage.resetDay}';
-    final planLabel = session.plan == null
-        ? myPlanL10n.planNotConfigured
-        : '${session.plan!.label} / ${session.plan!.id}';
     final totalNodes = dashboard.nodes.length;
     final onlineCount = dashboard.nodes.where((n) => n.isHealthy).length;
     final nodeTone = totalNodes == 0
@@ -81,91 +142,76 @@ class MyPlanSummaryHeader extends StatelessWidget {
     final nodeBg = totalNodes == 0
         ? cs.surfaceContainerHighest
         : nodeTone.withValues(alpha: 0.16);
-    final isZh =
-        (Localizations.maybeLocaleOf(context)?.languageCode ?? '')
-            .toLowerCase() ==
-        'zh';
+    final isZh = myPlanRoutingStrings(context).isZh;
     final progress = (quota != null && quota > 0)
         ? (usage.periodUsedBillableBytes / quota).clamp(0.0, 1.0)
         : null;
-    final statusLabel = progress != null
-        ? '${(progress * 100).round()}%'
-        : (isZh ? '未限额' : 'No quota');
+    final amount = quota != null && quota > 0
+        ? "${isZh ? '剩余' : 'Remaining'} ${(quota - usage.periodUsedBillableBytes).clamp(0, quota).traffic.show}"
+        : "${isZh ? '已用' : 'Used'} ${usage.periodUsedBillableBytes.traffic.show}";
     final barColor = progress == null
         ? SurfaceLevel.block.colorOf(cs)
         : (progress >= 0.9 ? cs.warning : cs.primary);
 
     return generateSection(
+      atTop: true,
       items: [
         DecorationListItem(
           key: const ValueKey('my_plan_summary_header'),
-          title: Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          onPressed: onOpenTrafficBreakdown,
+          title: Row(
             children: [
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    session.username,
-                    style: AppTextStyle.headline.of(context, emphasized: true),
-                  ),
-                  MetaChip(label: planLabel),
-                  TonalChip(
-                    label: myPlanL10n.nodeStatusSummary(
-                      onlineCount,
-                      totalNodes,
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      amount,
+                      style: AppTextStyle.headline
+                          .of(context, emphasized: true)
+                          .toTabular,
                     ),
-                    color: nodeBg,
-                    foregroundColor: nodeTone,
-                    onPressed: onOpenNodes,
-                  ),
-                ],
-              ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (subscriptionUrl != null)
-                    TonalButton(
-                      size: TonalButtonSize.compact,
-                      glyph: hasMatchedProfile
-                          ? AppGlyphs.sync
-                          : AppGlyphs.addCircle,
-                      label: hasMatchedProfile
-                          ? (isZh ? '同步订阅' : 'Sync subscription')
-                          : localizations.addProfile,
-                      onPressed: isAddingProfile ? null : onAddOrSyncProfile,
-                    ),
-                  TonalButton(
-                    key: const ValueKey('my_plan_workspace_mode_setting'),
-                    size: TonalButtonSize.compact,
-                    glyph: AppGlyphs.sliders,
-                    label: isAdvancedMode ? '进阶模式' : '普通模式',
-                    onPressed: isSyncing ? null : onToggleWorkspaceMode,
-                  ),
-                  TextButton(
-                    style: ButtonStyle.from(
-                      minimumSize: const Size(0, 32),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
+                    if (progress == null)
+                      Text(
+                        quota == null
+                            ? myPlanL10n.planNotConfigured
+                            : (isZh ? '未限额' : 'No quota'),
+                        style: AppTextStyle.caption1.of(context).toLighter,
                       ),
+                    TonalChip(
+                      label: myPlanL10n.nodeStatusSummary(
+                        onlineCount,
+                        totalNodes,
+                      ),
+                      color: nodeBg,
+                      foregroundColor: nodeTone,
+                      onPressed: onOpenNodes,
                     ),
-                    onPressed: onSignOut,
-                    child: Text(myPlanL10n.signOut),
-                  ),
-                ],
+                  ],
+                ),
+              ),
+              if (subscriptionUrl != null)
+                TonalButton(
+                  size: TonalButtonSize.compact,
+                  glyph: hasMatchedProfile
+                      ? AppGlyphs.sync
+                      : AppGlyphs.addCircle,
+                  label: hasMatchedProfile
+                      ? (isZh ? '同步' : 'Sync')
+                      : (isZh ? '导入订阅' : 'Import'),
+                  onPressed: isAddingProfile ? null : onAddOrSyncProfile,
+                ),
+              IconButton(
+                key: const ValueKey('my_plan_account_menu'),
+                tooltip: localizations.account,
+                icon: const GlyphIcon(AppGlyphs.more),
+                onPressed: () => _openAccount(context),
               ),
             ],
           ),
         ),
-        ?subscriptionStatus,
         DecorationListItem(
           key: const ValueKey('my_plan_traffic_breakdown_entry'),
           onPressed: onOpenTrafficBreakdown,
@@ -173,58 +219,18 @@ class MyPlanSummaryHeader extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Wrap(
-                spacing: 12,
+                spacing: 8,
                 runSpacing: 4,
                 alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        usage.periodUsedBillableBytes.traffic.show,
-                        style: AppTextStyle.subheadline
-                            .of(context, emphasized: true)
-                            .toTabular,
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        child: Text(
-                          '/',
-                          style: AppTextStyle.footnote
-                              .of(context)
-                              .copyWith(color: cs.onSurfaceVariant),
-                        ),
-                      ),
-                      Flexible(
-                        child: Text(
-                          quota?.traffic.show ?? myPlanL10n.planNotConfigured,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTextStyle.footnote
-                              .of(context)
-                              .toTabular
-                              .copyWith(color: cs.onSurfaceVariant),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        statusLabel,
-                        style: AppTextStyle.caption1
-                            .of(context, emphasized: true)
-                            .toTabular
-                            .copyWith(
-                              color: progress == null
-                                  ? cs.onSurfaceVariant
-                                  : (progress >= 0.9 ? cs.warning : cs.primary),
-                            ),
-                      ),
-                    ],
-                  ),
-                  if (quota != null && quota > 0)
+                  if (progress != null)
                     Text(
-                      '${isZh ? '剩余' : 'Remaining'} ${(quota - usage.periodUsedBillableBytes).clamp(0, quota).traffic.show}',
-                      style: AppTextStyle.footnote.of(context).toTabular,
+                      "${isZh ? '已用' : 'Used'} ${(progress * 100).round()}%",
+                      style: AppTextStyle.footnote
+                          .of(context)
+                          .toTabular
+                          .copyWith(color: barColor),
                     ),
                   Row(
                     mainAxisSize: MainAxisSize.min,
@@ -232,29 +238,19 @@ class MyPlanSummaryHeader extends StatelessWidget {
                     children: [
                       Flexible(
                         child: Text(
-                          '${usage.periodStart.show} – ${usage.periodEnd.show} ($resetValue)',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTextStyle.caption1
+                          "${isZh ? '本期至' : 'Period ends'} ${usage.periodEnd.show}",
+                          style: AppTextStyle.footnote
                               .of(context)
                               .toTabular
-                              .copyWith(color: cs.onSurfaceVariant),
+                              .toLighter,
                         ),
                       ),
-                      if (onOpenTrafficBreakdown != null) ...[
-                        const SizedBox(width: 4),
-                        Text(
-                          isZh ? '详情' : 'Details',
-                          style: AppTextStyle.caption1
-                              .of(context)
-                              .copyWith(color: cs.onSurfaceVariant),
-                        ),
+                      if (onOpenTrafficBreakdown != null)
                         GlyphIcon(
                           AppGlyphs.chevronForward,
                           size: 14,
                           color: cs.onSurfaceVariant,
                         ),
-                      ],
                     ],
                   ),
                 ],
@@ -274,22 +270,10 @@ class MyPlanSummaryHeader extends StatelessWidget {
                   ),
                 ),
               ),
-              if (usage.egressBillableBytes > 0) ...[
-                const SizedBox(height: 6),
-                Text(
-                  '${isZh ? '入口段' : 'Entry'} ${usage.edgeBillableBytes.traffic.show}'
-                  ' / ${isZh ? '落地段' : 'Egress'} ${usage.egressBillableBytes.traffic.show}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTextStyle.caption1
-                      .of(context)
-                      .toTabular
-                      .copyWith(color: cs.onSurfaceVariant),
-                ),
-              ],
             ],
           ),
         ),
+        ?subscriptionStatus,
       ],
     );
   }
@@ -309,13 +293,14 @@ class MyPlanSegmentedTabBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final zh = myPlanRoutingStrings(context).isZh;
     final segments = <(MyPlanTab, String)>[
-      (MyPlanTab.routing, '概览'),
+      (MyPlanTab.routing, zh ? '概览' : 'Overview'),
       if (isAdvancedMode) ...[
-        (MyPlanTab.rules, '规则'),
-        (MyPlanTab.privacy, '隐私'),
+        (MyPlanTab.rules, zh ? '规则' : 'Rules'),
+        (MyPlanTab.privacy, zh ? '隐私' : 'Privacy'),
       ],
-      (MyPlanTab.device, '本机'),
+      (MyPlanTab.device, zh ? '本机' : 'Device'),
     ];
     return Align(
       alignment: AlignmentDirectional.centerStart,
@@ -353,8 +338,8 @@ class MyPlanAuthStrings {
   String mfaInstruction({required bool supportsRecoveryCode}) {
     if (isZh) {
       return supportsRecoveryCode
-          ? '请输入验证器应用生成的 6 位动态口令，或一次性恢复码（格式 XXXX-XXXX）。'
-          : '请输入验证器应用生成的 6 位动态口令。';
+          ? '输入验证器的 6 位验证码或恢复码 (XXXX-XXXX)。'
+          : '输入验证器的 6 位验证码。';
     }
     return supportsRecoveryCode
         ? 'Enter the 6-digit code from your authenticator app or a one-time recovery code (XXXX-XXXX).'
@@ -363,17 +348,17 @@ class MyPlanAuthStrings {
 
   String get mfaVerifyAndSignIn => isZh ? '验证并登录' : 'Verify and Sign In';
 
-  String get mfaBackToSignIn => isZh ? '返回账号密码登录' : 'Back to Password Sign In';
+  String get mfaBackToSignIn => isZh ? '返回登录' : 'Back to Password Sign In';
 
   String get mfaCodeRequired =>
       isZh ? '请输入验证码或恢复码' : 'Enter a verification code or recovery code';
 
   String get invalidTotpCode => isZh
-      ? '验证码或恢复码错误，请核对后重试'
+      ? '验证码或恢复码有误，请重试'
       : 'Invalid verification code or recovery code. Please try again.';
 
   String get mfaChallengeExpired => isZh
-      ? '二次验证会话已过期，请返回账号密码重新登录'
+      ? '验证已过期，请重新登录'
       : 'Two-factor challenge expired or invalid. Please go back and sign in again.';
 
   String get rateLimited => isZh
@@ -388,7 +373,7 @@ class MyPlanAuthStrings {
       isZh ? '信任本设备，今后自动登录' : 'Trust this device (auto sign-in)';
 
   String get trustDeviceSubtitle => isZh
-      ? '未开启时，关闭软件或下次启动将自动销毁本机配置文件'
+      ? '未开启时，退出应用或下次启动会删除本机配置文件。'
       : 'When off, local config files are wiped on exit or next launch';
 }
 
@@ -874,8 +859,8 @@ class _MyPlanExclusivePortsSectionState
     );
     final ports = widget.ports;
     final footerText = routingStrings.isZh
-        ? '强制全局与强制直连无视一切配置，其中强制全局始终走默认代理配置。'
-        : 'Forced Global and Forced Direct ignore all routing rules; Forced Global always uses the default proxy profile.';
+        ? '强制端口跳过分流规则。全局走默认线路，直连走本地网络。'
+        : 'Forced ports bypass rules. Global uses the default route. Direct uses the local network.';
     final section = generateSection(
       title: myPlanL10n.exclusivePorts,
       footer: footerText,
@@ -1106,9 +1091,7 @@ class _MyPlanAdvancedPrivacySectionState
     if (report.status != PrivacyProbeStatus.pass &&
         (report.summary == report.overseasStun.summary ||
             report.summary == report.overseasIpv6Stun?.summary)) {
-      return strings.isZh
-          ? '检测到隐私异常，请核对下方明细'
-          : 'Privacy issues detected; see details below';
+      return strings.isZh ? '隐私检测异常' : 'Privacy issue detected';
     }
     return report.summary;
   }
@@ -1140,14 +1123,6 @@ class _MyPlanAdvancedPrivacySectionState
         ErrorBanner(message: _error),
         generateSection(
           title: strings.privacyProbeSectionTitle,
-          actions: [
-            IconButtonData(
-              glyph: AppGlyphs.sync,
-              tooltip: strings.privacyProbeRunNowButton,
-              isLoading: _probing,
-              onPressed: _probing ? null : () => unawaited(_runProbeNow()),
-            ),
-          ],
           items: [
             if (report == null)
               DecorationListItem(
@@ -1264,7 +1239,9 @@ class _MyPlanAdvancedPrivacySectionState
                 key: const ValueKey('my_plan_probe_server_audit'),
                 title: Text(strings.privacyProbeServerAuditTitle),
                 subtitle: Text(
-                  '${effectiveAudit.checks.length} items / node ${effectiveAudit.nodeCount}',
+                  strings.isZh
+                      ? '${effectiveAudit.checks.length} 项 / ${effectiveAudit.nodeCount} 个节点'
+                      : '${effectiveAudit.checks.length} checks / ${effectiveAudit.nodeCount} nodes',
                   style: AppTextStyle.footnote.of(context).toTabular,
                 ),
                 trailing: Text(

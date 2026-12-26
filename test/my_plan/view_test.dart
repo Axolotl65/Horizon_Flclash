@@ -530,12 +530,17 @@ void main() {
   }
 
   Future<void> tapVisible(WidgetTester tester, Finder finder) async {
-    await Scrollable.ensureVisible(
-      tester.element(finder),
-      alignment: 0.5,
-    );
+    await Scrollable.ensureVisible(tester.element(finder), alignment: 0.5);
     await tester.pumpAndSettle();
     await tester.tap(finder);
+  }
+
+  Future<void> openAccount(WidgetTester tester) async {
+    await tapVisible(
+      tester,
+      find.byKey(const ValueKey('my_plan_account_menu')),
+    );
+    await tester.pumpAndSettle();
   }
 
   Future<void> selectTab(WidgetTester tester, String label) async {
@@ -557,11 +562,8 @@ void main() {
     await pumpView(tester, container);
     await signIn(tester, 'https://proxy.example');
 
-    expect(
-      find.text(MyPlanL10n.current.planNotConfigured),
-      findsNWidgets(2),
-    );
-    expect(find.text(currentAppLocalizations.addProfile), findsNothing);
+    expect(find.text(MyPlanL10n.current.planNotConfigured), findsOneWidget);
+    expect(find.text('Import'), findsNothing);
     expect(find.textContaining('Unlimited'), findsNothing);
     expect(container.read(myPlanSessionProvider)?.plan, isNull);
     expect(repository.loginServer, Uri.parse('https://proxy.example'));
@@ -588,9 +590,12 @@ void main() {
     await pumpView(tester, container);
     await signIn(tester, 'https://proxy.example');
 
-    expect(find.textContaining('basic-300g'), findsOneWidget);
-    final addProfile = find.text(currentAppLocalizations.addProfile);
-    await tester.ensureVisible(find.text(MyPlanL10n.current.signOut));
+    expect(find.textContaining('basic-300g'), findsNothing);
+    await openAccount(tester);
+    expect(find.text('basic-300g'), findsOneWidget);
+    Navigator.of(tester.element(find.text('basic-300g'))).pop();
+    await tester.pumpAndSettle();
+    final addProfile = find.text('Import');
     await tester.pumpAndSettle();
     await tapVisible(tester, addProfile);
     await tester.pump();
@@ -627,7 +632,7 @@ void main() {
     await pumpView(tester, container);
     await signIn(tester, 'https://proxy.example');
 
-    await tapVisible(tester, find.text('Sync subscription'));
+    await tapVisible(tester, find.text('Sync'));
     await tester.pumpAndSettle();
 
     expect(profilesAction.calls, 0);
@@ -745,7 +750,7 @@ void main() {
     );
     await pumpView(tester, container);
     await signIn(tester, 'https://proxy.example');
-    final addProfile = find.text(currentAppLocalizations.addProfile);
+    final addProfile = find.text('Import');
 
     await tapVisible(tester, addProfile);
     await tester.pump();
@@ -766,6 +771,7 @@ void main() {
     final dashboardProvider = myPlanDashboardProvider(session);
 
     expect(container.exists(dashboardProvider), isTrue);
+    await openAccount(tester);
     await tapVisible(tester, find.text(MyPlanL10n.current.signOut));
     await tester.pumpAndSettle();
 
@@ -893,7 +899,7 @@ void main() {
       );
       await pumpView(tester, container);
       await signIn(tester, 'https://proxy.example');
-      await selectTab(tester, '本机');
+      await selectTab(tester, 'Device');
 
       await tester.ensureVisible(
         find.text(currentAppLocalizations.runtimeConfig),
@@ -902,6 +908,7 @@ void main() {
       expect(find.text('JP-PH Chain'), findsOneWidget);
       expect(find.text(currentAppLocalizations.runtimeConfig), findsOneWidget);
 
+      await openAccount(tester);
       await tapVisible(tester, find.text(MyPlanL10n.current.signOut));
       await tester.pumpAndSettle();
 
@@ -942,7 +949,7 @@ void main() {
       );
       await pumpView(tester, container);
       await signIn(tester, 'https://proxy.example');
-      await selectTab(tester, '本机');
+      await selectTab(tester, 'Device');
 
       await tapVisible(tester, find.text(MyPlanL10n.current.strictDns));
       await tester.pumpAndSettle();
@@ -1022,46 +1029,44 @@ void main() {
     },
   );
 
-  testWidgets('edits exclusive port numbers via native InputDialog on row tap', (
-    tester,
-  ) async {
-    final repository = _FakeRepository();
-    final container = buildContainer(tester, repository: repository);
-    await pumpView(tester, container);
-    await signIn(tester, 'https://proxy.example');
-    await selectTab(tester, '本机');
+  testWidgets(
+    'edits exclusive port numbers via native InputDialog on row tap',
+    (tester) async {
+      final repository = _FakeRepository();
+      final container = buildContainer(tester, repository: repository);
+      await pumpView(tester, container);
+      await signIn(tester, 'https://proxy.example');
+      await selectTab(tester, 'Device');
 
-    await tapVisible(
-      tester,
-      find.byKey(const Key('exclusive_port_row_global')),
-    );
-    await tester.pumpAndSettle();
+      await tapVisible(
+        tester,
+        find.byKey(const Key('exclusive_port_row_global')),
+      );
+      await tester.pumpAndSettle();
 
-    expect(find.byType(InputDialog), findsOneWidget);
-    final field = find.descendant(
-      of: find.byType(InputDialog),
-      matching: find.byType(EditableText),
-    );
-    await tester.enterText(field.first, '18891');
-    final dialogContext = tester.element(find.byType(InputDialog));
-    await tester.tap(find.text(UiLocalizations.of(dialogContext).submit));
-    await tester.pumpAndSettle();
+      expect(find.byType(InputDialog), findsOneWidget);
+      final field = find.descendant(
+        of: find.byType(InputDialog),
+        matching: find.byType(EditableText),
+      );
+      await tester.enterText(field.first, '18891');
+      final dialogContext = tester.element(find.byType(InputDialog));
+      await tester.tap(find.text(UiLocalizations.of(dialogContext).submit));
+      await tester.pumpAndSettle();
 
-    expect(
-      container.read(myPlanPortSettingsProvider),
-      const MyPlanPortSettings(globalPort: 18891),
-    );
-    expect(tester.takeException(), isNull);
-  });
+      expect(
+        container.read(myPlanPortSettingsProvider),
+        const MyPlanPortSettings(globalPort: 18891),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'shows Tier-1 global smart routing scope notice, saves remote rules, and syncs matched profile',
     (tester) async {
       const subscriptionUrl = 'https://proxy.example/sub/token/mihomo.yaml';
-      final matched = Profile.normal(
-        url: subscriptionUrl,
-        label: 'Cloud Sub',
-      );
+      final matched = Profile.normal(url: subscriptionUrl, label: 'Cloud Sub');
       final repository = _FakeRepository(
         subscriptionUrl: Uri.parse(subscriptionUrl),
         nodes: const [
@@ -1091,17 +1096,19 @@ void main() {
       await selectTab(tester, '本机');
 
       expect(find.text('名单与本机分流'), findsOneWidget);
+      expect(find.textContaining('所有订阅设备'), findsOneWidget);
+      expect(find.text('仅在本机生效。'), findsNothing);
       await tapVisible(tester, find.text('全局智能分流'));
       await tester.pumpAndSettle();
 
-      expect(
-        find.textContaining('全局生效：此处的免代理、强制代理、隐私隔离与 AI 默认路由会同步到云端面板'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('保存后同步到云端，对所有订阅设备生效。'), findsOneWidget);
       final entryField = find.byKey(
         const ValueKey('my_plan_global_direct_entries'),
       );
-      await tester.enterText(entryField, 'git.example.com\ndev.example.com:2222');
+      await tester.enterText(
+        entryField,
+        'git.example.com\ndev.example.com:2222',
+      );
       final proxyEntryField = find.byKey(
         const ValueKey('my_plan_global_proxy_entries'),
       );
@@ -1152,15 +1159,15 @@ void main() {
       expect(find.text('本机覆盖与 AI 规则'), findsNothing);
       expect(find.text('端口例外规则'), findsNothing);
       expect(find.text('强制规则'), findsNothing);
-      expect(
-        find.text('强制全局与强制直连无视一切配置，其中强制全局始终走默认代理配置。'),
-        findsOneWidget,
-      );
+      expect(find.text('强制端口跳过分流规则。全局走默认线路，直连走本地网络。'), findsOneWidget);
 
       await tapVisible(tester, find.text('终端 SSH 进程免代理'));
       await tester.pumpAndSettle();
       expect(
-        container.read(myPlanPortSettingsProvider).localRouting.sshProcessDirect,
+        container
+            .read(myPlanPortSettingsProvider)
+            .localRouting
+            .sshProcessDirect,
         isTrue,
       );
       expect(tester.takeException(), isNull);
@@ -1188,27 +1195,17 @@ void main() {
       await signIn(tester, 'https://proxy.example');
 
       expect(find.text('17891 / 17892 / 17893'), findsNothing);
-      expect(
-        find.text(
-          '当前应用分流设置与系统默认 VPN 访问控制发生冲突，请先关闭默认 VPN 访问控制后再使用三档应用分流',
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('应用分流与默认 VPN 访问控制冲突，请先关闭默认 VPN 访问控制。'), findsOneWidget);
       expect(find.byType(ErrorBanner), findsWidgets);
 
-      await tapVisible(tester, find.text('一键关闭默认 VPN 访问控制'));
+      await tapVisible(tester, find.text('关闭默认 VPN 访问控制'));
       await tester.pumpAndSettle();
 
       expect(
         container.read(vpnSettingProvider).accessControlProps.enable,
         isFalse,
       );
-      expect(
-        find.text(
-          '当前应用分流设置与系统默认 VPN 访问控制发生冲突，请先关闭默认 VPN 访问控制后再使用三档应用分流',
-        ),
-        findsNothing,
-      );
+      expect(find.text('应用分流与默认 VPN 访问控制冲突，请先关闭默认 VPN 访问控制。'), findsNothing);
 
       await selectTab(tester, '本机');
       expect(
@@ -1220,10 +1217,7 @@ void main() {
       expect(find.text('终端 SSH 进程免代理'), findsNothing);
       expect(find.byKey(const Key('exclusive_port_row_mixed')), findsNothing);
       expect(find.text('专属分流应用'), findsOneWidget);
-      expect(
-        find.text('强制全局应用与强制直连应用无视一切配置，其中强制全局始终走默认代理配置。'),
-        findsOneWidget,
-      );
+      expect(find.text('所选应用跳过分流规则。全局走默认线路，直连走本地网络。'), findsOneWidget);
 
       // Configure 强制全局应用
       await tapVisible(
@@ -1235,10 +1229,7 @@ void main() {
 
       final globalPkgRow = find.widgetWithText(FormRow, '应用包名');
       await tester.enterText(
-        find.descendant(
-          of: globalPkgRow,
-          matching: find.byType(EditableText),
-        ),
+        find.descendant(of: globalPkgRow, matching: find.byType(EditableText)),
         'org.telegram.messenger',
       );
       await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -1251,9 +1242,7 @@ void main() {
         'global',
       );
 
-      Navigator.of(
-        tester.element(find.byType(MyPlanAppRoutingSheet)),
-      ).pop();
+      Navigator.of(tester.element(find.byType(MyPlanAppRoutingSheet))).pop();
       await tester.pumpAndSettle();
       expect(find.text('1 个应用'), findsOneWidget);
 
@@ -1267,10 +1256,7 @@ void main() {
 
       final directPkgRow = find.widgetWithText(FormRow, '应用包名');
       await tester.enterText(
-        find.descendant(
-          of: directPkgRow,
-          matching: find.byType(EditableText),
-        ),
+        find.descendant(of: directPkgRow, matching: find.byType(EditableText)),
         'com.termux',
       );
       await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -1322,12 +1308,12 @@ void main() {
 
       expect(find.text('二次验证'), findsOneWidget);
       expect(find.text('alice'), findsOneWidget);
-      expect(find.textContaining('6 位动态口令'), findsOneWidget);
+      expect(find.textContaining('6 位验证码'), findsOneWidget);
       expect(find.textContaining('XXXX-XXXX'), findsOneWidget);
       expect(find.textContaining('secret'), findsNothing);
       expect(find.textContaining('mfa-challenge-token-xyz'), findsNothing);
       expect(find.text('验证并登录'), findsOneWidget);
-      expect(find.text('返回账号密码登录'), findsOneWidget);
+      expect(find.text('返回登录'), findsOneWidget);
 
       // 空验证码提交被本地拦截
       await tester.tap(find.byKey(const ValueKey('my_plan_mfa_verify_btn')));
@@ -1350,11 +1336,9 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('my_plan_mfa_verify_btn')));
       await tester.pumpAndSettle();
 
-      expect(find.text('验证码或恢复码错误，请核对后重试'), findsOneWidget);
+      expect(find.text('验证码或恢复码有误，请重试'), findsOneWidget);
       expect(
-        tester
-            .widget<FormRow>(find.widgetWithText(FormRow, '验证码'))
-            .invalid,
+        tester.widget<FormRow>(find.widgetWithText(FormRow, '验证码')).invalid,
         isTrue,
       );
 
@@ -1368,11 +1352,9 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('my_plan_mfa_verify_btn')));
       await tester.pumpAndSettle();
 
-      expect(find.text('验证码或恢复码错误，请核对后重试'), findsOneWidget);
+      expect(find.text('验证码或恢复码有误，请重试'), findsOneWidget);
       expect(
-        tester
-            .widget<FormRow>(find.widgetWithText(FormRow, '验证码'))
-            .invalid,
+        tester.widget<FormRow>(find.widgetWithText(FormRow, '验证码')).invalid,
         isTrue,
       );
       expect(
@@ -1397,7 +1379,7 @@ void main() {
       await tester.enterText(codeInput, '111111');
       await tester.tap(find.byKey(const ValueKey('my_plan_mfa_verify_btn')));
       await tester.pumpAndSettle();
-      expect(find.text('二次验证会话已过期，请返回账号密码重新登录'), findsOneWidget);
+      expect(find.text('验证已过期，请重新登录'), findsOneWidget);
 
       // 429 totp_rate_limited
       repository.verifyError = const MyPlanAuthException(
@@ -1420,6 +1402,7 @@ void main() {
       expect(repository.verifiedChallengeToken, 'mfa-challenge-token-xyz');
       expect(repository.verifiedCode, 'ABCD-EFGH');
       expect(container.read(myPlanSessionProvider)?.mfaVerified, isTrue);
+      await openAccount(tester);
       expect(find.textContaining('pro-1t'), findsOneWidget);
 
       // 登出后回到账号密码登录页，不残留 2FA 挑战状态
@@ -1451,7 +1434,7 @@ void main() {
       await signIn(tester, 'https://proxy.example');
 
       // 只有 totp 方法时提示动态口令
-      expect(find.textContaining('6 位动态口令'), findsOneWidget);
+      expect(find.textContaining('6 位验证码'), findsOneWidget);
 
       final codeInput = find.byKey(const ValueKey('my_plan_totp_code_input'));
       await tester.enterText(codeInput, '654321');
@@ -1464,7 +1447,7 @@ void main() {
       await tester.pump();
       expect(repository.verifyCalls, 1);
 
-      // 点击返回账号密码登录：取消请求并切回第一页
+      // 点击返回登录：取消请求并切回第一页
       await tester.tap(find.byKey(const ValueKey('my_plan_mfa_back_btn')));
       await tester.pumpAndSettle();
 
@@ -1557,9 +1540,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<FormRow>(
-              find.widgetWithText(FormRow, 'Verification Code'),
-            )
+            .widget<FormRow>(find.widgetWithText(FormRow, 'Verification Code'))
             .invalid,
         isTrue,
       );
@@ -1568,9 +1549,7 @@ void main() {
       await tester.pump();
       expect(
         tester
-            .widget<FormRow>(
-              find.widgetWithText(FormRow, 'Verification Code'),
-            )
+            .widget<FormRow>(find.widgetWithText(FormRow, 'Verification Code'))
             .invalid,
         isFalse,
       );
@@ -1600,14 +1579,23 @@ void main() {
       await signIn(tester, 'https://proxy.example');
 
       expect(find.text('工作台模式'), findsNothing);
-      expect(find.byKey(const ValueKey('my_plan_enter_advanced_btn')), findsNothing);
-      expect(find.text('分流概览'), findsOneWidget);
-      expect(find.byKey(const Key('routing_add_outbound_button')), findsOneWidget);
-      expect(find.byKey(const Key('narrow_basic_scene_AdBlock')), findsOneWidget);
-      expect(find.byKey(const Key('narrow_basic_scene_YouTube')), findsOneWidget);
-      expect(find.byKey(const Key('narrow_basic_scene_Media')), findsOneWidget);
-      expect(find.byKey(const Key('narrow_admin_managed_summary')), findsOneWidget);
-      expect(find.byKey(const Key('narrow_scene_AI-OpenAI')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('my_plan_enter_advanced_btn')),
+        findsNothing,
+      );
+      expect(find.text('线路与分流'), findsOneWidget);
+      expect(
+        find.byKey(const Key('routing_manage_routes_button')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('route_branch_AdBlock')), findsOneWidget);
+      expect(find.byKey(const Key('route_branch_YouTube')), findsOneWidget);
+      expect(find.byKey(const Key('route_branch_Media')), findsOneWidget);
+      expect(
+        find.byKey(const Key('narrow_admin_managed_summary')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('route_branch_AI-OpenAI')), findsNothing);
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('my_plan_segmented_tabs')),
@@ -1624,13 +1612,7 @@ void main() {
       );
       expect(find.text('本机规则方案'), findsNothing);
 
-      await Scrollable.ensureVisible(
-        tester.element(
-          find.byKey(const ValueKey('my_plan_workspace_mode_setting')),
-        ),
-        alignment: 0.5,
-      );
-      await tester.pumpAndSettle();
+      await openAccount(tester);
       expect(find.text('普通模式'), findsOneWidget);
 
       await tester.tap(
@@ -1640,22 +1622,17 @@ void main() {
 
       expect(find.byType(AlertDialog), findsOneWidget);
       expect(find.text('开启进阶模式'), findsOneWidget);
-      expect(
-        find.text(
-          '开启后将显示多 Profile 工作台、桌面进程规则与链式多跳详情。',
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('可设置桌面进程规则、隐私和多跳线路。普通模式下的托管规则可能改变。'), findsOneWidget);
       await tester.tap(find.text('确认开启'));
       await tester.pumpAndSettle();
 
       expect(repository.savedWorkspaceModes, ['advanced']);
-      expect(find.text('进阶模式'), findsOneWidget);
-      expect(find.byKey(const Key('narrow_folder_ai_overseas')), findsOneWidget);
-      expect(find.byKey(const Key('narrow_scene_AI-OpenAI')), findsNothing);
-      await tapVisible(tester, find.byKey(const Key('narrow_folder_ai_overseas')));
+      expect(find.text('进阶模式'), findsNothing);
+      expect(find.byKey(const Key('map_group_ai_overseas')), findsOneWidget);
+      expect(find.byKey(const Key('route_branch_AI-OpenAI')), findsNothing);
+      await tapVisible(tester, find.byKey(const Key('map_group_ai_overseas')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('narrow_scene_AI-OpenAI')), findsOneWidget);
+      expect(find.byKey(const Key('route_branch_AI-OpenAI')), findsOneWidget);
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('my_plan_segmented_tabs')),
@@ -1675,13 +1652,7 @@ void main() {
       expect(find.text('云端自定义规则集'), findsOneWidget);
       expect(find.text('本机规则方案'), findsOneWidget);
 
-      await Scrollable.ensureVisible(
-        tester.element(
-          find.byKey(const ValueKey('my_plan_workspace_mode_setting')),
-        ),
-        alignment: 0.5,
-      );
-      await tester.pumpAndSettle();
+      await openAccount(tester);
       await tester.tap(
         find.byKey(const ValueKey('my_plan_workspace_mode_setting')),
       );
@@ -1706,7 +1677,7 @@ void main() {
         findsNothing,
       );
       expect(find.text('本机规则方案'), findsNothing);
-      expect(find.text('普通模式'), findsOneWidget);
+      expect(find.text('普通模式'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
@@ -1788,14 +1759,12 @@ void main() {
         findsOneWidget,
       );
 
-      // Normal mode wide desktop renders 2-column visual overview canvas.
-      expect(find.byKey(const Key('routing_mindmap_canvas')), findsOneWidget);
-      expect(find.byKey(const Key('narrow_no_outbounds')), findsNothing);
-      expect(find.byKey(const Key('canvas_terminal_direct')), findsOneWidget);
-      expect(find.byKey(const Key('canvas_terminal_reject')), findsOneWidget);
-      expect(find.byKey(const Key('canvas_target_direct')), findsNothing);
+      expect(find.byKey(const Key('route_map_horizontal')), findsOneWidget);
+      expect(find.byKey(const Key('route_branch_YouTube')), findsOneWidget);
+      expect(find.byKey(const Key('routing_view_switch')), findsOneWidget);
 
       // Unlock Advanced mode -> 3-column canvas & 4 segmented tabs appear.
+      await openAccount(tester);
       await tester.tap(
         find.byKey(const ValueKey('my_plan_workspace_mode_setting')),
       );
@@ -1804,12 +1773,15 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('routing_mindmap_canvas')), findsOneWidget);
-      expect(find.byKey(const Key('canvas_folder_ai_overseas')), findsOneWidget);
+      expect(
+        find.byKey(const Key('canvas_folder_ai_overseas')),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('canvas_scene_AI-OpenAI')), findsNothing);
       await tapVisible(tester, find.byKey(const Key('routing_expand_all')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('canvas_scene_AI-OpenAI')), findsOneWidget);
-      expect(find.text('使用入口节点出口'), findsOneWidget);
+      expect(find.text('直接上网'), findsOneWidget);
       expect(find.text('Cloudflare WARP'), findsOneWidget);
       expect(
         find.descendant(
@@ -1879,7 +1851,10 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(tester.widget<EditableText>(fields.at(2)).controller.text, isEmpty);
+      expect(
+        tester.widget<EditableText>(fields.at(2)).controller.text,
+        isEmpty,
+      );
       expect(container.read(myPlanSessionProvider), isNull);
       expect(tester.takeException(), isNull);
     },
@@ -1939,10 +1914,16 @@ void main() {
     await pumpView(tester, container, locale: const Locale('zh'));
     await signIn(tester, 'https://proxy.example');
 
-    final breakdown = tester.widget<Text>(
-      find.text('入口段 ${2048.traffic.show} / 落地段 ${1024.traffic.show}'),
+    expect(find.textContaining('落地段'), findsNothing);
+    await tapVisible(
+      tester,
+      find.byKey(const ValueKey('my_plan_traffic_breakdown_entry')),
     );
-    expect(breakdown.maxLines, 1);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('入口段 ${2048.traffic.show} / 落地段 ${1024.traffic.show}'),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -1953,7 +1934,9 @@ void main() {
       final repository = _FakeRepository(
         plan: null,
         edgeBillableBytes: 1024,
-        subscriptionUrl: Uri.parse('https://proxy.example/sub/token/mihomo.yaml'),
+        subscriptionUrl: Uri.parse(
+          'https://proxy.example/sub/token/mihomo.yaml',
+        ),
       );
       final container = buildContainer(
         tester,
@@ -1972,10 +1955,10 @@ void main() {
       );
       expect(indicator.value, 0.0);
       expect(find.text('Unlimited'), findsNothing);
-      expect(find.text('未限额'), findsOneWidget);
+      expect(find.text('未配置'), findsOneWidget);
       expect(find.textContaining('落地段'), findsNothing);
 
-      await tapVisible(tester, find.text(currentAppLocalizations.addProfile));
+      await tapVisible(tester, find.text('导入订阅'));
       await tester.pumpAndSettle();
 
       expect(profilesAction.calls, 1);
@@ -2012,15 +1995,13 @@ void main() {
       );
       await signIn(tester, 'https://proxy.example');
 
+      await openAccount(tester);
       await tapVisible(
         tester,
         find.byKey(const ValueKey('my_plan_workspace_mode_setting')),
       );
       await tester.pumpAndSettle();
-      expect(
-        find.text('开启后将显示多 Profile 工作台、应用直连/全局分流与链式多跳详情。'),
-        findsOneWidget,
-      );
+      expect(find.text('可设置应用分流、隐私和多跳线路。普通模式下的托管规则可能改变。'), findsOneWidget);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
 
@@ -2071,11 +2052,7 @@ void main() {
       repository.routingTreeValue = const MyPlanRoutingTree(
         defaultOutboundId: 'ob-jp',
         outboundProfiles: [
-          MyPlanOutboundProfile(
-            id: 'ob-jp',
-            name: 'JP 主线',
-            entryId: 'edge_jp',
-          ),
+          MyPlanOutboundProfile(id: 'ob-jp', name: 'JP 主线', entryId: 'edge_jp'),
         ],
       );
 
@@ -2104,7 +2081,10 @@ void main() {
         find.byKey(const Key('cloud_rule_sheet_url_input')),
         'https://rules.example.com/dev.mrs',
       );
-      await tapVisible(tester, find.byKey(const Key('cloud_rule_sheet_action_custom')));
+      await tapVisible(
+        tester,
+        find.byKey(const Key('cloud_rule_sheet_action_custom')),
+      );
       await tester.pumpAndSettle();
       final saveTooltip = find.byTooltip('保存');
       await tester.tap(
@@ -2113,7 +2093,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(repository.savedRoutingTrees, hasLength(1));
-      final savedGroup = repository.savedRoutingTrees.last.customRuleGroups.single;
+      final savedGroup =
+          repository.savedRoutingTrees.last.customRuleGroups.single;
       expect(savedGroup.name, 'Cloud Dev MRS');
       expect(savedGroup.format, 'mrs');
       expect(savedGroup.action, 'custom');
@@ -2121,7 +2102,10 @@ void main() {
       expect(profilesAction.updateCalls, 1);
 
       // Delete the added cloud rule group and verify profile re-syncs cleanly.
-      await tapVisible(tester, find.byKey(Key('cloud_rule_delete_${savedGroup.id}')));
+      await tapVisible(
+        tester,
+        find.byKey(Key('cloud_rule_delete_${savedGroup.id}')),
+      );
       await tester.pumpAndSettle();
       expect(repository.savedRoutingTrees, hasLength(2));
       expect(repository.savedRoutingTrees.last.customRuleGroups, isEmpty);
@@ -2205,7 +2189,7 @@ void main() {
       await pumpView(tester, container, locale: const Locale('zh'));
       await signIn(tester, 'https://proxy.example');
 
-      expect(find.text('详情'), findsOneWidget);
+      expect(find.textContaining('本期至'), findsOneWidget);
       await tapVisible(
         tester,
         find.byKey(const ValueKey('my_plan_traffic_breakdown_entry')),
@@ -2486,12 +2470,11 @@ void main() {
           )
           .firstWhere((box) => box.constraints.maxWidth == 540);
       expect(signInBox.constraints.maxWidth, 540);
-      expect(
-        find.text('未开启时，关闭软件或下次启动将自动销毁本机配置文件'),
-        findsOneWidget,
-      );
+      expect(find.text('未开启时，退出应用或下次启动会删除本机配置文件。'), findsOneWidget);
 
-      final signInListView = tester.widget<ListView>(find.byType(ListView).first);
+      final signInListView = tester.widget<ListView>(
+        find.byType(ListView).first,
+      );
       final signInPadding = signInListView.padding as EdgeInsets;
       expect(signInPadding.bottom, greaterThanOrEqualTo(32));
 

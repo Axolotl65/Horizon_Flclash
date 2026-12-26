@@ -92,6 +92,8 @@ class ProxiesAction extends _$ProxiesAction {
   }
 
   void changeProxyDebounce(String groupName, String proxyName) {
+    if (ref.read(myPlanManagedActiveProvider)) return;
+    final profileId = ref.read(currentProfileIdProvider);
     _pendingSelectedRollback.putIfAbsent(
       groupName,
       () => _currentSelectedName(groupName),
@@ -103,6 +105,11 @@ class ProxiesAction extends _$ProxiesAction {
       String groupName,
       String proxyName,
     ) async {
+      if (profileId != ref.read(currentProfileIdProvider) ||
+          ref.read(myPlanManagedActiveProvider)) {
+        _pendingSelectedRollback.remove(groupName);
+        return;
+      }
       await changeProxy(groupName: groupName, proxyName: proxyName);
       updateGroupsDebounce();
     }, args: [groupName, proxyName]);
@@ -180,6 +187,7 @@ class ProxiesAction extends _$ProxiesAction {
     required String proxyName,
   }) async {
     final profilesAction = ref.read(profilesActionProvider.notifier);
+    final profileId = ref.read(currentProfileIdProvider);
     final rollbackName =
         _pendingSelectedRollback.remove(groupName) ??
         _currentSelectedName(groupName);
@@ -197,7 +205,10 @@ class ProxiesAction extends _$ProxiesAction {
         'changeProxy($groupName -> $proxyName) failed: $error',
         logLevel: coreFailureLogLevel(error),
       );
-      profilesAction.updateCurrentSelectedMap(groupName, rollbackName);
+      if (profileId == ref.read(currentProfileIdProvider) &&
+          !ref.read(myPlanManagedActiveProvider)) {
+        profilesAction.updateCurrentSelectedMap(groupName, rollbackName);
+      }
       dialogs.showBanner(
         currentAppLocalizations.changeProxyFailedTip,
         level: BannerLevel.error,

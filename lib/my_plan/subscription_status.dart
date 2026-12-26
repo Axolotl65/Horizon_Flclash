@@ -1,3 +1,4 @@
+import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -58,7 +59,7 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
         active && ref.watch(isStartProvider) && !ref.watch(suspendProvider);
     final group = !active
         ? null
-        : switch (ref.watch(patchClashConfigProvider).mode) {
+        : switch (ref.watch(effectiveOutboundModeProvider)) {
             Mode.global => 'GLOBAL',
             Mode.rule => 'PROXY',
             Mode.direct => null,
@@ -72,12 +73,12 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
         zh ? '已保留本机修改' : 'Local edits preserved',
       _ when version.isEmpty => zh ? '订阅版本待确认' : 'Subscription version unknown',
       _ when !selected =>
-        zh ? '本机已下载，请在配置页启用' : 'Downloaded. Select in Profiles.',
+        zh ? '已下载，请在配置页启用' : 'Downloaded. Select in Profiles.',
       _ when failed => zh ? '应用失败，请重新同步' : 'Apply failed. Sync again.',
       _ when !active => zh ? '已下载，应用待确认' : 'Downloaded. Apply unconfirmed.',
-      _ when !running => zh ? '当前配置已应用，代理未运行' : 'Applied. Proxy stopped.',
-      _ when group == null => zh ? '当前配置已应用，直连模式' : 'Applied. Direct mode.',
-      _ => zh ? '当前配置已应用' : 'Profile applied',
+      _ when !running => zh ? '已应用，代理未运行' : 'Applied. Proxy stopped.',
+      _ when group == null => zh ? '已应用，直连模式' : 'Applied. Direct mode.',
+      _ => zh ? '已应用' : 'Applied',
     };
     final source = switch (tree?.routingSource) {
       'baseline' => zh ? '跟随通用方案' : 'Following default plan',
@@ -97,21 +98,22 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
           baseline!.appliedVersion.length == 64)
         '${zh ? '上次' : 'Prev'} #${baseline.appliedVersion.substring(0, 8)}',
     ];
+    final showRoute = running && route != null && route.isNotEmpty;
     final detail = [
-      if (route != null && route.isNotEmpty)
+      if (!running && route != null && route.isNotEmpty)
         zh ? '当前线路 $route' : 'Route $route',
-      if (metaParts.isNotEmpty) metaParts.join(' · '),
+      if (metaParts.isNotEmpty) metaParts.join(' / '),
     ];
     return DecorationListItem(
       key: const ValueKey('my_plan_subscription_status'),
-      title: Text(label),
+      title: Text(showRoute ? '$label / $route' : label),
       subtitle: detail.isEmpty
           ? null
           : Text(
               detail.join('\n'),
               style: AppTextStyle.footnote.of(context).toTabular,
             ),
-      trailing: running && group != null && route != null
+      trailing: showRoute && group != null
           ? _RouteCheck(
               key: ValueKey((
                 applied,
@@ -175,7 +177,7 @@ class _RouteCheckState extends ConsumerState<_RouteCheck> {
     onPressed: checking ? null : _check,
     label: switch (delay) {
       _ when checking => widget.zh ? '检测中' : 'Testing',
-      null => widget.zh ? '验证连通性' : 'Test route',
+      null => widget.zh ? '检测线路' : 'Test route',
       <= 0 => widget.zh ? '失败，重试' : 'Retry test',
       _ => widget.zh ? '可达 $delay ms' : 'OK $delay ms',
     },

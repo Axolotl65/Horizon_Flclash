@@ -171,9 +171,7 @@ class _MyPlanTrafficBreakdownSheetState
     if (segment.nodeId.isNotEmpty) {
       return segment.nodeId;
     }
-    return segment.key.isNotEmpty
-        ? segment.key
-        : (isZh ? '未知节点' : 'Unknown');
+    return segment.key.isNotEmpty ? segment.key : (isZh ? '未知节点' : 'Unknown');
   }
 
   String _formatProtocolLabel(String raw, {required bool isZh}) {
@@ -357,6 +355,13 @@ class _MyPlanTrafficBreakdownSheetState
         : (hasQuota
               ? (usedBytes / quotaBytes * 100).clamp(0.0, 100.0).toDouble()
               : 0.0);
+    final usage = widget.usage;
+    final reset = switch (usage.resetMode) {
+      'monthly_fixed_day' => context.myPlanL10n.resetMonthlyFixedDay,
+      'user_activation_day' => context.myPlanL10n.resetUserActivationDay,
+      'manual' => context.myPlanL10n.resetManual,
+      _ => usage.resetMode,
+    };
     final periodStart = breakdown?.periodStart ?? widget.usage.periodStart;
     final periodEnd = breakdown?.periodEnd ?? widget.usage.periodEnd;
 
@@ -490,6 +495,27 @@ class _MyPlanTrafficBreakdownSheetState
                                   .toTabular
                                   .copyWith(color: cs.onSurfaceVariant),
                             ),
+                            if (reset.isNotEmpty)
+                              Text(
+                                usage.resetDay == null
+                                    ? reset
+                                    : '$reset / ${usage.resetDay}',
+                                style: AppTextStyle.caption1
+                                    .of(bodyContext)
+                                    .toTabular
+                                    .toLighter,
+                              ),
+                            if (usage.egressBillableBytes > 0 &&
+                                periodStart.isAtSameMomentAs(
+                                  usage.periodStart,
+                                ) &&
+                                periodEnd.isAtSameMomentAs(usage.periodEnd))
+                              Text(
+                                "${isZh ? '入口段' : 'Entry'} ${usage.edgeBillableBytes.traffic.show} / ${isZh ? '落地段' : 'Egress'} ${usage.egressBillableBytes.traffic.show}",
+                                style: AppTextStyle.footnote
+                                    .of(bodyContext)
+                                    .toTabular,
+                              ),
                           ],
                         ),
                       ],
@@ -520,9 +546,7 @@ class _MyPlanTrafficBreakdownSheetState
                       key: const ValueKey('traffic_breakdown_empty'),
                       leading: const GlyphIcon(AppGlyphs.info),
                       title: Text(
-                        isZh
-                            ? '本期暂无节点流量记录'
-                            : 'No node traffic recorded yet',
+                        isZh ? '本期暂无节点流量记录' : 'No node traffic recorded yet',
                       ),
                     ),
                   ],
@@ -532,8 +556,8 @@ class _MyPlanTrafficBreakdownSheetState
                   title: isZh ? '用量汇总' : 'Usage Summary',
                   last: true,
                   footer: isZh
-                      ? '当前服务器版本暂不支持按节点流量明细，仅展示总用量汇总。'
-                      : 'Per-node traffic breakdown is unavailable on this server version; showing total usage summary.',
+                      ? '此服务器仅提供总用量。'
+                      : 'This server only provides total usage.',
                   items: [
                     DecorationListItem(
                       key: const ValueKey('traffic_breakdown_fallback_used'),
@@ -628,11 +652,7 @@ class _MyPlanTrafficBreakdownSheetState
         spacing: 6,
         children: [
           Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
+            child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
           ),
           if (protectionLabel != null)
             MyPlanTrafficProtectionBadge(label: protectionLabel),

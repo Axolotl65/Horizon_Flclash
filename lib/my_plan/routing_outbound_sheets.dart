@@ -56,6 +56,7 @@ String describeMyPlanOutboundChainSummary(
   required List<MyPlanExternalNode> externalNodes,
   required MyPlanRoutingStrings strings,
   List<MyPlanRoutingTreeNodeOption> nodeOptions = const [],
+  bool compact = false,
 }) {
   final entryName = () {
     if (profile.isExternalEntry) {
@@ -63,6 +64,7 @@ String describeMyPlanOutboundChainSummary(
           .where((item) => item.id == profile.entryId)
           .firstOrNull;
       if (ext != null) {
+        if (compact) return ext.name;
         return '${ext.name} (${formatMyPlanExternalProtocolLabel(ext.protocol)})';
       }
       return profile.entryId;
@@ -74,7 +76,7 @@ String describeMyPlanOutboundChainSummary(
   }();
 
   final transportSuffix = () {
-    if (!profile.isManagedEntry || profile.xhttpTransport == null) {
+    if (compact || !profile.isManagedEntry || profile.xhttpTransport == null) {
       return '';
     }
     final caps = nodeOptions
@@ -86,7 +88,7 @@ String describeMyPlanOutboundChainSummary(
       capabilities: caps,
       isZh: strings.isZh,
     );
-    return label.isNotEmpty ? ' · $label' : '';
+    return label.isNotEmpty ? ' / $label' : '';
   }();
 
   final exitLabel = () {
@@ -98,12 +100,14 @@ String describeMyPlanOutboundChainSummary(
         final ext = externalNodes
             .where((item) => item.id == profile.exitId)
             .firstOrNull;
-        return ext != null ? '${ext.name} (外部出口)' : profile.exitId;
+        if (compact) return ext?.name ?? profile.exitId;
+        return ext != null ? '${ext.name} (${strings.isZh ? '外部出口' : 'External exit'})' : profile.exitId;
       }
       final managed = nodes
           .where((item) => item.nodeId == profile.exitId)
           .firstOrNull;
       if (managed != null) {
+        if (compact) return managed.name;
         return strings.formatExitNodeLabel(
           managed.name,
           isEdgeAsEgress: managed.isEdgeActingAsEgress,
@@ -111,17 +115,23 @@ String describeMyPlanOutboundChainSummary(
       }
       return profile.exitId;
     }
-    return formatMyPlanExitModeLabel('direct');
+    return formatMyPlanExitModeLabel('direct', isZh: strings.isZh);
   }();
+
+  if (compact) {
+    return profile.exitMode == 'direct' ? entryName : '$entryName → $exitLabel';
+  }
 
   final fallbackSuffix =
       profile.exitMode == 'egress' && profile.egressFallbackEnabled
       ? (profile.fallbackExits.isNotEmpty
-            ? ' / +${profile.fallbackExits.length} 备选'
-            : ' / 自动故障转移')
+            ? (strings.isZh
+                ? ' / ${profile.fallbackExits.length} 个备用出口'
+                : ' / ${profile.fallbackExits.length} backups')
+            : (strings.isZh ? ' / 自动切换出口' : ' / Auto failover'))
       : '';
 
-  return '$entryName$transportSuffix -> $exitLabel$fallbackSuffix';
+  return '$entryName$transportSuffix → $exitLabel$fallbackSuffix';
 }
 
 class MyPlanOutboundProfileEditResult {
@@ -141,6 +151,7 @@ class MyPlanOutboundProfileSheet extends StatefulWidget {
   final List<MyPlanNodeSummary> nodes;
   final List<MyPlanExternalNode> externalNodes;
   final MyPlanOutboundProfile? initialProfile;
+  final bool asCopy;
   final bool advanced;
   final Future<List<MyPlanExternalNode>?> Function()? onManageExternalNodes;
 
@@ -150,6 +161,7 @@ class MyPlanOutboundProfileSheet extends StatefulWidget {
     required this.nodes,
     this.externalNodes = const [],
     this.initialProfile,
+    this.asCopy = false,
     this.advanced = false,
     this.onManageExternalNodes,
   });
@@ -173,7 +185,7 @@ class _MyPlanOutboundProfileSheetState
   late bool _setAsDefault;
   String? _error;
 
-  bool get _isEditing => widget.initialProfile != null;
+  bool get _isEditing => widget.initialProfile != null && !widget.asCopy;
   final _transports = <String, MyPlanOutboundTransport>{};
   final _xhttpTransports = <String, MyPlanXhttpTransport?>{};
 
@@ -360,7 +372,7 @@ class _MyPlanOutboundProfileSheetState
                 ?.name ??
             _exitId;
       }(),
-      _ => formatMyPlanExitModeLabel('direct'),
+      _ => '使用入口节点出口',
     };
     final candidate = '$entryName - $exitPart'.trim();
     if (candidate.runes.length <= 64) {
@@ -373,6 +385,11 @@ class _MyPlanOutboundProfileSheetState
     final initial = widget.initialProfile;
     if (initial == null) {
       return false;
+    }
+    if (widget.tree.preferences?.overrides.values.any(
+      (choice) => choice['source'] == 'favorite' && choice['source_id'] == initial.id,
+    ) == true) {
+      return true;
     }
     if (widget.tree.effectiveDefaultOutboundId == initial.id) {
       return true;
@@ -461,7 +478,7 @@ class _MyPlanOutboundProfileSheetState
     }
     if (name.runes.length > 64) {
       setState(() {
-        _error = strings.isZh ? '配置名称不能超过 64 个字符' : 'Name max 64 characters';
+        _error = strings.isZh ? '线路名称不能超过 64 个字符' : 'Route names can have up to 64 characters.';
       });
       return;
     }
@@ -703,7 +720,7 @@ class _MyPlanOutboundProfileSheetState
             title: strings.externalEntrySectionTitle,
             footer: _isExternalHttpEntry
                 ? strings.externalHttpExitBlockedHint
-                : strings.externalEntryExitHint,
+                : null,
             last: true,
             items: [
               if (_externalNodes.isEmpty)
@@ -789,7 +806,7 @@ class _MyPlanOutboundProfileSheetState
                 value: _exitMode,
                 options: availableExitModes,
                 textBuilder: (value) => availableExitModes.contains(value)
-                    ? formatMyPlanExitModeLabel(value)
+                    ? formatMyPlanExitModeLabel(value, isZh: strings.isZh)
                     : (strings.isZh ? '已不可用' : 'Unavailable'),
                 onChanged: (val) {
                   setState(() {
@@ -850,7 +867,7 @@ class _MyPlanOutboundProfileSheetState
               for (final ext in externalExits)
                 ListItem(
                   key: Key('outbound_sheet_exit_external_${ext.id}'),
-                  title: Text('${ext.name} (外部)'),
+                  title: Text('${ext.name} (${strings.isZh ? '外部' : 'External'})'),
                   subtitle: Text(
                     '${formatMyPlanExternalProtocolLabel(ext.protocol)} / ${ext.endpointSummary}',
                     style: AppTextStyle.caption1.of(context).toTabular,
@@ -1199,7 +1216,6 @@ class _MyPlanExternalNodesSheetState extends State<MyPlanExternalNodesSheet> {
             NullStatus(
               label: strings.externalEmptyTitle,
               illustration: NullStatusIllustration.proxies,
-              description: strings.externalEmptySubtitle,
               action: TonalButton(
                 key: const Key('external_nodes_empty_add_button'),
                 glyph: AppGlyphs.addCircle,
@@ -1215,7 +1231,7 @@ class _MyPlanExternalNodesSheetState extends State<MyPlanExternalNodesSheet> {
                     key: Key('external_node_item_${node.id}'),
                     title: Text(node.name),
                     subtitle: Text(
-                      '${formatMyPlanExternalProtocolLabel(node.protocol)} / ${node.endpointSummary}${node.canActAsEgress ? ' / 可作出口' : ''}',
+                      '${formatMyPlanExternalProtocolLabel(node.protocol)} / ${node.endpointSummary}${node.canActAsEgress ? (strings.isZh ? ' / 可作出口' : ' / Exit allowed') : ''}',
                       style: AppTextStyle.caption1.of(context).toTabular,
                     ),
                     trailing: Row(
@@ -1948,7 +1964,7 @@ class _MyPlanExternalNodeFormSheetState
               ),
               ListItem<String>.options(
                 key: const Key('external_node_tuic_udp_option'),
-                title: const Text('UDP 模式'),
+                title: Text(strings.isZh ? 'UDP 模式' : 'UDP mode'),
                 value: _tuicUdpMode,
                 options: myPlanExternalTuicUdpRelayModes,
                 textBuilder: (val) =>

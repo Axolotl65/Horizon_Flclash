@@ -50,10 +50,11 @@ class _MyPlanCreateProfileSheetState extends State<MyPlanCreateProfileSheet> {
   }
 
   void _handleSave() {
+    final isZh = myPlanProfileStrings(context).isZh;
     final name = _nameController.text.trim();
     final slug = _slugController.text.trim();
     if (name.isEmpty) {
-      setState(() => _error = '请输入 Profile 名称');
+      setState(() => _error = isZh ? '请输入方案名称' : 'Enter a profile name.');
       return;
     }
     final nameError = validateMyPlanProfileName(name);
@@ -63,12 +64,18 @@ class _MyPlanCreateProfileSheetState extends State<MyPlanCreateProfileSheet> {
     }
     if (!isValidMyPlanProfileSlug(slug)) {
       setState(
-        () => _error = 'Profile 标识（slug）仅支持小写字母、数字、连字符（-）或下划线（_）',
+        () => _error = isZh
+            ? '标识只能包含小写字母、数字、连字符或下划线'
+            : 'Use lowercase letters, digits, hyphens or underscores for the slug.',
       );
       return;
     }
     if (widget.existingSlugs.contains(slug)) {
-      setState(() => _error = '已存在标识为 "$slug" 的 Profile，请更换 slug');
+      setState(
+        () => _error = isZh
+            ? '标识「$slug」已被使用，请换一个'
+            : 'Slug "$slug" is already in use.',
+      );
       return;
     }
     final now = DateTime.now().toUtc();
@@ -93,14 +100,14 @@ class _MyPlanCreateProfileSheetState extends State<MyPlanCreateProfileSheet> {
     final strings = myPlanProfileStrings(context);
     final isZh = strings.isZh;
     return FormPage(
-      title: isZh ? '新建分流 Profile' : 'New Routing Profile',
+      title: isZh ? '新建规则方案' : 'New Rule Profile',
       onSave: _handleSave,
       error: _error,
       children: [
         generateSection(
           items: [
             FormRow(
-              title: isZh ? '配置名称' : 'Profile Name',
+              title: isZh ? '方案名称' : 'Profile Name',
               trailing: FormRowTextField(
                 key: const ValueKey('my_plan_create_profile_name'),
                 controller: _nameController,
@@ -127,15 +134,14 @@ class _MyPlanCreateProfileSheetState extends State<MyPlanCreateProfileSheet> {
               ),
             ),
             ListItem.toggle(
-              title: Text(isZh ? '设为默认 Profile' : 'Set as Default'),
+              title: Text(isZh ? '设为默认方案' : 'Set as Default'),
               value: _isDefault,
               onChanged: (value) => setState(() => _isDefault = value),
             ),
           ],
         ),
         Builder(
-          builder: (bodyContext) =>
-              SizedBox(height: bodyContext.bottomInset),
+          builder: (bodyContext) => SizedBox(height: bodyContext.bottomInset),
         ),
       ],
     );
@@ -200,8 +206,8 @@ class _MyPlanImportProfileJsonSheetState
         generateSection(
           last: true,
           footer: isZh
-              ? '支持标准 schema_version=1 的 Profile JSON；缺省 Profile 或规则 id 将自动按规则生成并严格校验字段'
-              : 'Supports schema_version=1 Profile JSON; missing Profile/rule id will be generated automatically.',
+              ? '使用 schema_version=1。缺少的方案和规则 ID 会自动生成。'
+              : 'Use schema_version=1. Missing profile and rule IDs are generated automatically.',
           items: [
             DecorationListItem(
               title: TextField(
@@ -227,8 +233,7 @@ class _MyPlanImportProfileJsonSheetState
           ],
         ),
         Builder(
-          builder: (bodyContext) =>
-              SizedBox(height: bodyContext.bottomInset),
+          builder: (bodyContext) => SizedBox(height: bodyContext.bottomInset),
         ),
       ],
     );

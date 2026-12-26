@@ -107,9 +107,7 @@ List<String> parseWindowsTasklistCsv(String stdout) {
   final unique = <String>{};
   for (final rawLine in stdout.split(RegExp(r'\r?\n'))) {
     final line = rawLine.trim();
-    if (line.isEmpty ||
-        line.startsWith('INFO:') ||
-        line.startsWith('信息:')) {
+    if (line.isEmpty || line.startsWith('INFO:') || line.startsWith('信息:')) {
       continue;
     }
     final firstField = _extractFirstCsvColumn(line);
@@ -251,8 +249,7 @@ class MyPlanProcessPicker {
           return const MyPlanProcessPickResult(
             processes: [],
             isSupportedPlatform: false,
-            unsupportedMessage:
-                '运行中进程一键拾取仅支持桌面端（macOS / Linux / Windows）',
+            unsupportedMessage: '运行中进程一键拾取仅支持桌面端（macOS / Linux / Windows）',
           );
       }
     } catch (error) {
@@ -273,11 +270,7 @@ class MyPlanProcessPickerSheet extends ConsumerStatefulWidget {
   final MyPlanProcessPicker? picker;
   final String? initialQuery;
 
-  const MyPlanProcessPickerSheet({
-    super.key,
-    this.picker,
-    this.initialQuery,
-  });
+  const MyPlanProcessPickerSheet({super.key, this.picker, this.initialQuery});
 
   @override
   ConsumerState<MyPlanProcessPickerSheet> createState() =>
@@ -331,8 +324,7 @@ class _MyPlanProcessPickerSheetState
         ? const <String>[]
         : [
             for (final proc in result.processes)
-              if (lowerQuery.isEmpty ||
-                  proc.toLowerCase().contains(lowerQuery))
+              if (lowerQuery.isEmpty || proc.toLowerCase().contains(lowerQuery))
                 proc,
           ];
 
@@ -423,7 +415,7 @@ class _MyPlanProcessPickerSheetState
             label:
                 result.unsupportedMessage ??
                 (isZh
-                    ? '该能力为桌面端专属'
+                    ? '仅桌面端支持选择进程'
                     : 'Running process picker is desktop-only'),
             illustration: NullStatusIllustration.rules,
           ),
@@ -433,9 +425,7 @@ class _MyPlanProcessPickerSheetState
     if (result?.errorMessage case final err?) {
       return ListView(
         padding: const EdgeInsets.all(16),
-        children: [
-          ErrorBanner(message: err),
-        ],
+        children: [ErrorBanner(message: err)],
       );
     }
     if (filtered.isEmpty) {
@@ -450,18 +440,13 @@ class _MyPlanProcessPickerSheetState
       );
     }
     return ListView(
-      padding: EdgeInsets.fromLTRB(
-        16,
-        4,
-        16,
-        16 + context.bottomInset,
-      ),
+      padding: EdgeInsets.fromLTRB(16, 4, 16, 16 + context.bottomInset),
       children: [
         generateSection(
           last: true,
           footer: isZh
-              ? '共 ${filtered.length} 个兼容进程（已自动过滤含空格或特殊字符的进程），点击条目即可一键填入'
-              : '${filtered.length} compatible processes found (names with spaces/special chars filtered), tap to fill',
+              ? '${filtered.length} 个进程，已隐藏名称含空格或特殊字符的进程。'
+              : '${filtered.length} processes. Names with spaces or special characters are hidden.',
           items: [
             for (final processName in filtered)
               ListItem(

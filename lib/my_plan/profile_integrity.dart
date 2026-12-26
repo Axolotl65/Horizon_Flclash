@@ -434,6 +434,8 @@ class MyPlanProfileIntegrityStore {
     return run;
   }
 
+  MyPlanProfileBaseline? cached(int id) => _cache[id];
+
   Future<MyPlanProfileBaseline?> load(int profileId) async {
     await _ensureLoaded();
     return _cache[profileId];

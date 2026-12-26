@@ -125,7 +125,7 @@ final class _MyPlanL10nEn extends MyPlanL10n {
   @override
   String get nodeHealthUnhealthy => 'Unavailable';
   @override
-  String get clientChain => 'Client chain';
+  String get clientChain => 'Local multi-hop';
   @override
   String get clientChainEnabled => 'Enabled';
   @override
@@ -158,7 +158,8 @@ final class _MyPlanL10nEn extends MyPlanL10n {
   @override
   String get noEdgeNodesForRouting => 'No edge nodes available for routing';
   @override
-  String get noPresetsAvailable => 'No routing presets authorized for this node';
+  String get noPresetsAvailable =>
+      'No routing presets authorized for this node';
   @override
   String get exclusivePorts => 'Exclusive ports';
   @override
@@ -216,21 +217,21 @@ final class _MyPlanL10nZh extends MyPlanL10n {
   @override
   String get nodeHealthUnhealthy => '异常';
   @override
-  String get clientChain => '客户端链';
+  String get clientChain => '本机多跳';
   @override
   String get clientChainEnabled => '已启用';
   @override
   String get clientChainDisabled => '已关闭';
   @override
-  String get clientChainEntryNode => '前置节点';
+  String get clientChainEntryNode => '入口节点';
   @override
-  String get clientChainEntryPlan => '前置方案';
+  String get clientChainEntryPlan => '入口方案';
   @override
   String get clientChainExitNode => '出口节点';
   @override
   String get clientChainExitPlan => '出口方案';
   @override
-  String get clientChainUnavailable => '需配置可用的前置与出口节点后才能启用';
+  String get clientChainUnavailable => '请先选择可用的入口和出口节点';
   @override
   String get workspaceMode => '工作台模式';
   @override
@@ -262,10 +263,9 @@ final class _MyPlanL10nZh extends MyPlanL10n {
   @override
   String get syncChangesFailed => '同步配置失败';
   @override
-  String get updateSignInRequired => '请先登录 Horizon 账号后再检查更新';
+  String get updateSignInRequired => '请登录 Horizon 后检查更新';
   @override
-  String get updateServerUnsupported =>
-      '当前 Horizon 服务端暂不支持应用内检查更新，请前往网页端下载';
+  String get updateServerUnsupported => '此服务器不支持应用内更新，请到网页版下载';
 }
 
 final class _MyPlanL10nEs extends MyPlanL10n {
@@ -294,8 +294,7 @@ final class _MyPlanL10nEs extends MyPlanL10n {
   @override
   String get loginFailed => 'Error de inicio de sesión';
   @override
-  String get sessionExpired =>
-      'La sesión ha caducado. Inicia sesión de nuevo.';
+  String get sessionExpired => 'La sesión ha caducado. Inicia sesión de nuevo.';
   @override
   String get planLoadFailed => 'No se pudo cargar la cuenta';
   @override
@@ -477,8 +476,7 @@ final class _MyPlanL10nJa extends MyPlanL10n {
   @override
   String get loginFailed => 'ログインに失敗しました';
   @override
-  String get sessionExpired =>
-      'セッションの有効期限が切れました。再度ログインしてください。';
+  String get sessionExpired => 'セッションの有効期限が切れました。再度ログインしてください。';
   @override
   String get planLoadFailed => 'アカウント情報を読み込めませんでした';
   @override

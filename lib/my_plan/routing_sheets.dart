@@ -263,15 +263,7 @@ class _MyPlanGlobalSmartRoutingSheetState
       error: _error,
       children: [
         generateSection(
-          items: [
-            DecorationListItem(
-              leading: const GlyphIcon(AppGlyphs.info),
-              title: Text(strings.globalScopeBanner),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        generateSection(
+          footer: strings.globalScopeFooter,
           items: [
             ListItem.toggle(
               title: Text(strings.bypassManagedNodeIpsTitle),
@@ -282,7 +274,6 @@ class _MyPlanGlobalSmartRoutingSheetState
             ),
             ListItem.toggle(
               title: Text(strings.sshPort22DirectTitle),
-              subtitle: Text(strings.sshPort22DirectSubtitle),
               value: _sshPort22Direct,
               onChanged: (value) => setState(() => _sshPort22Direct = value),
             ),
@@ -782,12 +773,12 @@ class _MyPlanAppRoutingSheetState extends ConsumerState<MyPlanAppRoutingSheet> {
     final manualFooter = switch (widget.targetMode) {
       'global' =>
         strings.isZh
-            ? '开启后的应用无视一切分流规则，始终走默认代理配置。'
-            : 'Enabled apps ignore all routing rules and always use the default proxy profile.',
+            ? '所选应用跳过分流规则，始终使用默认代理。'
+            : 'Selected apps skip all rules and use the default proxy.',
       'direct' =>
         strings.isZh
-            ? '开启后的应用无视一切分流规则，始终直连。'
-            : 'Enabled apps ignore all routing rules and always connect directly.',
+            ? '所选应用跳过分流规则，始终直连。'
+            : 'Selected apps skip all rules and connect directly.',
       _ => strings.localScopeFooter,
     };
 
@@ -1183,69 +1174,39 @@ class _MyPlanSceneRouteSheetState extends State<MyPlanSceneRouteSheet> {
   late String _outboundId;
   String? _error;
 
+  bool get _routeUnavailable =>
+      _action == 'custom' &&
+      !widget.outboundProfiles.any((route) => route.id == _outboundId);
+
   @override
   void initState() {
     super.initState();
     _action = MyPlanSceneRoute.normalizeAction(widget.initialAction);
     _outboundId = widget.initialOutboundId.trim();
-    if (_action == 'custom' &&
-        !widget.outboundProfiles.any((ob) => ob.id == _outboundId)) {
-      _outboundId = widget.outboundProfiles.isNotEmpty
-          ? widget.outboundProfiles.first.id
-          : '';
-    }
   }
 
   void _handleSave() {
     final strings = myPlanRoutingStrings(context);
-    var finalOutboundId = _outboundId;
-    if (_action == 'custom') {
-      if (finalOutboundId.isEmpty && widget.outboundProfiles.isNotEmpty) {
-        finalOutboundId = widget.outboundProfiles.first.id;
-      }
-      if (finalOutboundId.isEmpty) {
-        setState(() => _error = strings.noOutboundProfilesHint);
-        return;
-      }
-    } else {
-      finalOutboundId = '';
+    if (_routeUnavailable) {
+      setState(() => _error = _outboundId.isEmpty
+          ? strings.noOutboundProfilesHint
+          : strings.unavailableRouteHint);
+      return;
     }
+    final outboundId = _action == 'custom' ? _outboundId : '';
     Navigator.of(context).pop(
-      MyPlanSceneRoute(action: _action, outboundId: finalOutboundId),
+      MyPlanSceneRoute(action: _action, outboundId: outboundId),
     );
-  }
-
-  String _actionSubtitle(String action, MyPlanRoutingStrings strings) {
-    return switch (action) {
-      'inherit' => () {
-        final def = widget.outboundProfiles
-            .where((ob) => ob.id == widget.defaultOutboundId)
-            .firstOrNull ??
-            widget.outboundProfiles.firstOrNull;
-        if (def == null) {
-          return strings.isZh ? '跟随默认主出站配置' : 'Route via default outbound';
-        }
-        return strings.isZh
-            ? '跟随默认：${def.name}'
-            : 'Follow default: ${def.name}';
-      }(),
-      'custom' => strings.isZh
-          ? '为该分流单独绑定一个已定义的节点配置'
-          : 'Bind a specific outbound configuration',
-      'direct' => strings.isZh
-          ? '不经代理直接连接目标网络'
-          : 'Connect directly without proxy',
-      'reject' => strings.isZh
-          ? '匹配后直接丢弃请求'
-          : 'Block matching requests',
-      _ => '',
-    };
   }
 
   @override
   Widget build(BuildContext context) {
     final strings = myPlanRoutingStrings(context);
     final colorScheme = context.colorScheme;
+    final followsDefault = strings.inheritsDefaultRoute(widget.scopeKey);
+    final defaultRoute = widget.outboundProfiles
+        .where((route) => route.id == widget.defaultOutboundId)
+        .firstOrNull;
     final guard = widget.anthropicGuard;
     final showAnthropicAutoBlocked =
         widget.scopeKey == 'AI-Anthropic' &&
@@ -1253,7 +1214,7 @@ class _MyPlanSceneRouteSheetState extends State<MyPlanSceneRouteSheet> {
         guard.autoBlocked;
 
     return FormPage(
-      title: strings.chainEditorSheetTitle(widget.scopeTitle),
+      title: widget.scopeTitle,
       error: _error,
       onSave: _handleSave,
       children: [
@@ -1267,12 +1228,19 @@ class _MyPlanSceneRouteSheetState extends State<MyPlanSceneRouteSheet> {
         ],
         generateSection(
           title: strings.actionSectionTitle,
+          footer: _outboundId.isNotEmpty && _routeUnavailable && _error == null
+              ? strings.unavailableRouteHint
+              : null,
           items: [
             for (final action in myPlanRoutingTreeSceneActions)
               ListItem(
                 key: Key('scene_sheet_${widget.scopeKey}_action_$action'),
-                title: Text(formatMyPlanSceneActionLabel(action)),
-                subtitle: Text(_actionSubtitle(action, strings)),
+                title: Text(action == 'inherit'
+                    ? strings.inheritedDestination(widget.scopeKey)
+                    : formatMyPlanSceneActionLabel(action, isZh: strings.isZh)),
+                subtitle: action == 'inherit' && followsDefault && widget.defaultOutboundId.isNotEmpty
+                    ? Text(defaultRoute?.name ?? (strings.isZh ? '默认线路不可用' : 'Default route unavailable'))
+                    : null,
                 trailing: _action == action
                     ? GlyphIcon(
                         AppGlyphs.checkCircle,

@@ -219,7 +219,7 @@ void main() {
             (e) => e.toString(),
             'message',
             allOf(
-              contains('暂不支持应用内检查更新'),
+              contains('不支持应用内更新，请到网页版下载'),
               isNot(contains('api.github.com')),
               isNot(contains('github.com')),
             ),
