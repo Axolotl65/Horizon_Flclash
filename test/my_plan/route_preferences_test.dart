@@ -286,11 +286,73 @@ void main() {
     },
   );
 
+  testWidgets('relay intent requires an eligible plan, not a literal plan ID', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1360, 900);
+    addTearDown(tester.view.reset);
+    for (final relay in [true, false]) {
+      final model = MyPlanRoutingTree.fromJson({
+        'node_options': [
+          {
+            'node_id': 'entry',
+            'name': '东京',
+            'entry_plans': [
+              {
+                'id': 'plan',
+                'protocol': 'xhttp',
+                'upload_source': relay ? 'cloudflare' : 'direct',
+                'download_source': 'direct',
+              },
+            ],
+          },
+        ],
+        'preferences': {
+          ...tree.preferences!.json,
+          'resolved': {
+            ...tree.preferences!.resolved,
+            'Default': {
+              ...route,
+              'access': {'protocol': 'auto', 'entry_plan_id': '@relay'},
+            },
+          },
+        },
+      });
+      await tester.pumpWidget(
+        TestApp(
+          wrapInProviderScope: true,
+          locale: const Locale('zh', 'CN'),
+          theme: ThemeData(fontFamily: fontPath.isEmpty ? null : 'Preview'),
+          child: RepaintBoundary(
+            key: boundary,
+            child: Scaffold(
+              title: 'Horizon',
+              body: ListView(
+                children: [
+                  MyPlanRoutingTreeSection(
+                    tree: model,
+                    nodes: const [],
+                    isAdvancedMode: true,
+                    onSaveTree: (_) async => false,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(relay ? '自动中转' : '方案不可用'), findsOneWidget);
+      if (relay) await capture(tester, 'relay');
+    }
+  });
+
   testWidgets('only the edited exit survives map, list and width changes', (
     tester,
   ) async {
-    final draft = MyPlanRoutingDraft();
-    draft.routes.scene = 'Media';
+    final draft = RouteDraft();
+    draft.scene = 'Media';
     MyPlanRoutingTree? saved;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -358,7 +420,7 @@ void main() {
         await tester.pumpAndSettle();
       }
       expect(find.text('应急'), findsNothing);
-      expect(draft.routes.edits.keys, ['Media']);
+      expect(draft.edits.keys, ['Media']);
       if (!basic) {
         expect(
           find.byKey(const Key('route_search')),
@@ -375,7 +437,7 @@ void main() {
         await tester.ensureVisible(fallback);
         await tester.tap(fallback);
         await tester.pumpAndSettle();
-        expect(draft.routes.edits['Media']!['exit']['fallbacks'], [
+        expect(draft.edits['Media']!['exit']['fallbacks'], [
           {'kind': 'managed', 'id': 'sg'},
         ]);
         await tester.tap(fallback);
@@ -407,7 +469,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('新加坡').last);
         await tester.pumpAndSettle();
-        expect(draft.routes.edits['Media']!['exit']['id'], 'sg');
+        expect(draft.edits['Media']!['exit']['id'], 'sg');
         await tester.tap(find.text('导图'));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('pick_exit_managed_home')));

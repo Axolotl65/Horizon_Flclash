@@ -176,7 +176,14 @@ class _IntegrityFakeRepository implements MyPlanRepository {
   Future<MyPlanRoutingTree> routingTree(
     MyPlanSession session, {
     CancelToken? cancelToken,
-  }) async => MyPlanRoutingTree(updatedAt: routingTreeUpdatedAt);
+  }) async => MyPlanRoutingTree(
+    preferences: RoutePreferences({
+      'revision': 1,
+      'template_revision': 1,
+      'resolved': {'Default': {}},
+    }),
+    updatedAt: routingTreeUpdatedAt,
+  );
 
   @override
   Future<MyPlanRoutingTree> saveRoutingTree(

@@ -613,6 +613,14 @@ class MyPlanApi implements MyPlanRepository {
     return _smartRouting(_map(response.data));
   }
 
+  MyPlanRoutingTree _routingResponse(Object? body) {
+    final data = _map(body);
+    if (data['preferences'] case {'resolved': Map _}) {
+      return MyPlanRoutingTree.fromJson(data);
+    }
+    throw const FormatException('Missing resolved routing preferences');
+  }
+
   @override
   Future<MyPlanRoutingTree> routingTree(
     MyPlanSession session, {
@@ -625,7 +633,7 @@ class MyPlanApi implements MyPlanRepository {
         options: _authOptions(session),
       ),
     );
-    return MyPlanRoutingTree.fromJson(_map(response.data));
+    return _routingResponse(response.data);
   }
 
   @override
@@ -636,18 +644,16 @@ class MyPlanApi implements MyPlanRepository {
   }) async {
     // 连接中断时云端可能已保存，交给调用方重读核对，避免换通道重复写入。
     final patch = tree.preferencePatch;
-    if (tree.preferences != null && patch == null) {
+    if (patch == null) {
       throw StateError('A versioned route update is required');
     }
     final response = await _dio.requestUri<Object?>(
       session.server.resolve('/api/v1/user/routing-tree'),
-      data: patch ?? tree.toPutJson(),
+      data: patch,
       cancelToken: cancelToken,
-      options: _authOptions(
-        session,
-      ).copyWith(method: patch == null ? 'PUT' : 'PATCH'),
+      options: _authOptions(session).copyWith(method: 'PATCH'),
     );
-    return MyPlanRoutingTree.fromJson(_map(response.data));
+    return _routingResponse(response.data);
   }
 
   @override

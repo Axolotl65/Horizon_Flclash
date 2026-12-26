@@ -51,21 +51,7 @@ String routePartLabel(MyPlanRoutingTree tree, RouteFields part) {
 
 String routeSummary(MyPlanRoutingTree tree, String scene) {
   final choice = tree.preferences?.resolved[scene];
-  if (choice == null) {
-    final route = tree.sceneOf(scene);
-    if (scene != 'Default' && route.action != 'custom') {
-      return switch (route.action) {
-        'direct' => '直连',
-        'reject' => '拦截',
-        _ => '跟随默认',
-      };
-    }
-    return (scene == 'Default'
-                ? tree.defaultOutbound
-                : tree.outboundById(route.outboundId))
-            ?.name ??
-        '待确认';
-  }
+  if (choice == null) return '待确认';
   final intent = tree.preferences?.overrides[scene];
   if (scene != 'Default' &&
       choice['action'] == 'custom' &&
@@ -251,7 +237,6 @@ class ManagedDashboardCard extends ConsumerWidget {
     final scenes = ['YouTube', 'Media', 'CDN', 'AdBlock'].where(
       (key) =>
           tree?.preferences?.resolved.containsKey(key) ??
-          tree?.scenes.containsKey(key) ??
           false,
     );
     return DashboardCard(

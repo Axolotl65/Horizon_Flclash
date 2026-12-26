@@ -176,8 +176,6 @@ void main() {
       expect(cleared.routeClass, 'standard');
       expect(cleared.komariQuality, isNull);
       expect(cleared.autoDecision, isNull);
-
-      expect(tree.toPutJson().containsKey('node_options'), isFalse);
     });
 
     test('backward compatible when new fields are absent or malformed', () {

@@ -79,7 +79,13 @@ class _FakeRepository implements MyPlanRepository {
   );
   var chain = const MyPlanClientChain(enabled: false);
   var smartRoutingValue = const MyPlanSmartRouting();
-  var routingTreeValue = const MyPlanRoutingTree();
+  var routingTreeValue = MyPlanRoutingTree(preferences: _preferences());
+  static RoutePreferences _preferences() => RoutePreferences({
+    'revision': 1,
+    'template_revision': 1,
+    'resolved': {for (final id in ['Default', ...myPlanRoutingTreeSceneKeys]) id: {}},
+    'favorites': [{'id': 'ob-jp', 'name': 'JP 主线', 'entry_id': 'edge_jp'}],
+  });
   var externalNodesValue = <MyPlanExternalNode>[];
   var privacyAuditValue = const MyPlanPrivacyAuditReport();
   final savedWorkspaceModes = <String>[];
@@ -1586,16 +1592,14 @@ void main() {
       expect(find.text('线路与分流'), findsOneWidget);
       expect(
         find.byKey(const Key('routing_manage_routes_button')),
-        findsOneWidget,
+        findsNothing,
       );
-      expect(find.byKey(const Key('route_branch_AdBlock')), findsOneWidget);
-      expect(find.byKey(const Key('route_branch_YouTube')), findsOneWidget);
-      expect(find.byKey(const Key('route_branch_Media')), findsOneWidget);
-      expect(
-        find.byKey(const Key('narrow_admin_managed_summary')),
-        findsOneWidget,
-      );
-      expect(find.byKey(const Key('route_branch_AI-OpenAI')), findsNothing);
+      await tapVisible(tester, find.text('切换场景'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('scene_AdBlock')), findsOneWidget);
+      expect(find.byKey(const Key('scene_YouTube')), findsOneWidget);
+      expect(find.byKey(const Key('scene_Media')), findsOneWidget);
+      expect(find.byKey(const Key('scene_AI-OpenAI')), findsNothing);
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('my_plan_segmented_tabs')),
@@ -1628,11 +1632,8 @@ void main() {
 
       expect(repository.savedWorkspaceModes, ['advanced']);
       expect(find.text('进阶模式'), findsNothing);
-      expect(find.byKey(const Key('map_group_ai_overseas')), findsOneWidget);
-      expect(find.byKey(const Key('route_branch_AI-OpenAI')), findsNothing);
-      await tapVisible(tester, find.byKey(const Key('map_group_ai_overseas')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('route_branch_AI-OpenAI')), findsOneWidget);
+      expect(find.byKey(const Key('route_choose_scene')), findsOneWidget);
+      expect(find.byKey(const Key('routing_manage_routes_button')), findsOneWidget);
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('my_plan_segmented_tabs')),
@@ -1703,8 +1704,9 @@ void main() {
           ),
         ],
       );
-      repository.routingTreeValue = const MyPlanRoutingTree(
-        nodeOptions: [
+      repository.routingTreeValue = MyPlanRoutingTree(
+        preferences: _FakeRepository._preferences(),
+        nodeOptions: const [
           MyPlanRoutingTreeNodeOption(
             nodeId: 'edge_jp',
             name: 'JP Edge',
@@ -1759,11 +1761,11 @@ void main() {
         findsOneWidget,
       );
 
-      expect(find.byKey(const Key('route_map_horizontal')), findsOneWidget);
-      expect(find.byKey(const Key('route_branch_YouTube')), findsOneWidget);
+      expect(find.byKey(const Key('scene_Default')), findsOneWidget);
+      expect(find.byKey(const Key('scene_YouTube')), findsOneWidget);
       expect(find.byKey(const Key('routing_view_switch')), findsOneWidget);
 
-      // Unlock Advanced mode -> 3-column canvas & 4 segmented tabs appear.
+      // Unlock Advanced mode -> segment editor & 4 segmented tabs appear.
       await openAccount(tester);
       await tester.tap(
         find.byKey(const ValueKey('my_plan_workspace_mode_setting')),
@@ -1772,17 +1774,15 @@ void main() {
       await tester.tap(find.text('确认开启'));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('routing_mindmap_canvas')), findsOneWidget);
+      expect(find.byKey(const Key('part_entry')), findsOneWidget);
       expect(
-        find.byKey(const Key('canvas_folder_ai_overseas')),
+        find.byKey(const Key('group_ai_overseas')),
         findsOneWidget,
       );
-      expect(find.byKey(const Key('canvas_scene_AI-OpenAI')), findsNothing);
-      await tapVisible(tester, find.byKey(const Key('routing_expand_all')));
+      expect(find.byKey(const Key('scene_AI-OpenAI')), findsNothing);
+      await tapVisible(tester, find.byKey(const Key('group_ai_overseas')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('canvas_scene_AI-OpenAI')), findsOneWidget);
-      expect(find.text('直接上网'), findsOneWidget);
-      expect(find.text('Cloudflare WARP'), findsOneWidget);
+      expect(find.byKey(const Key('scene_AI-OpenAI')), findsOneWidget);
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('my_plan_segmented_tabs')),
@@ -1812,9 +1812,9 @@ void main() {
       expect(find.text('名单与本机分流'), findsOneWidget);
 
       await selectTab(tester, '概览');
-      expect(find.byKey(const Key('routing_mindmap_canvas')), findsOneWidget);
+      expect(find.byKey(const Key('part_entry')), findsOneWidget);
       // Expanded folder state persists immediately across tab switches without flicker.
-      expect(find.byKey(const Key('canvas_scene_AI-OpenAI')), findsOneWidget);
+      expect(find.byKey(const Key('scene_AI-OpenAI')), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -2049,9 +2049,10 @@ void main() {
         workspaceMode: 'advanced',
         localRouterDnsMode: 'default',
       );
-      repository.routingTreeValue = const MyPlanRoutingTree(
+      repository.routingTreeValue = MyPlanRoutingTree(
+        preferences: _FakeRepository._preferences(),
         defaultOutboundId: 'ob-jp',
-        outboundProfiles: [
+        outboundProfiles: const [
           MyPlanOutboundProfile(id: 'ob-jp', name: 'JP 主线', entryId: 'edge_jp'),
         ],
       );

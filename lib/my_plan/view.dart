@@ -72,7 +72,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
   String? _errorMessage;
   String? _syncError;
   var _routingSync = MyPlanRoutingSync();
-  var _routingDraft = MyPlanRoutingDraft();
+  var _routingDraft = RouteDraft();
   var _serverInvalid = false;
   var _codeInvalid = false;
   var _isSigningIn = false;
@@ -98,8 +98,8 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
       setState(() {
         _activeTab = MyPlanTab.routing;
         if (shortcut.$2 case final scene?) {
-          _routingDraft.routes.scene = scene;
-          _routingDraft.routes.expanded = scene == 'Default' ? 'entry' : 'exit';
+          _routingDraft.scene = scene;
+          _routingDraft.expanded = scene == 'Default' ? 'entry' : 'exit';
         }
       });
     }, fireImmediately: true);
@@ -972,9 +972,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     MyPlanRoutingTree? nextTree,
   ) async {
     if (_isSyncing || _isAddingProfile) return false;
-    if (nextTree != null &&
-        nextTree.preferences != null &&
-        nextTree.preferencePatch == null) {
+    if (nextTree != null && nextTree.preferencePatch == null) {
       nextTree = nextTree.copyWith(
         preferencePatch: nextTree.preferences!.patch(
           {},
@@ -1079,7 +1077,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     ref.listen(myPlanSessionProvider, (previous, next) {
       if (previous != next) {
         _routingSync = MyPlanRoutingSync();
-        _routingDraft = MyPlanRoutingDraft();
+        _routingDraft = RouteDraft();
         _isSyncing = false;
         _isAddingProfile = false;
         _syncError = null;
@@ -1786,11 +1784,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
           if (tree != null &&
               _routingSync.result != MyPlanRoutingResult.unknown) ...[
             MyPlanCloudRuleSetsSection(
-              tree: tree.preferences == null
-                  ? tree
-                  : tree.copyWith(
-                      outboundProfiles: tree.preferences!.favorites,
-                    ),
+              tree: tree.copyWith(outboundProfiles: tree.preferences!.favorites),
               nodes: dashboard.nodes,
               onSaveTree: (nextTree) => _saveRoutingTree(session, nextTree),
             ),

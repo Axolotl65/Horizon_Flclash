@@ -315,7 +315,7 @@ class _MyPlanOutboundProfileSheetState
       _exitId = initial.exitId;
       _egressFallbackEnabled = initial.egressFallbackEnabled;
       _fallbackExits = List<MyPlanFallbackExitRef>.from(initial.fallbackExits);
-      _setAsDefault = widget.tree.effectiveDefaultOutboundId == initial.id;
+      _setAsDefault = widget.tree.preferences?.overrides['Default']?['source_id'] == initial.id;
     } else {
       final managedEntries = _managedEntryNodes;
       _entryKind = managedEntries.isNotEmpty ? 'managed' : 'external';
@@ -390,15 +390,6 @@ class _MyPlanOutboundProfileSheetState
       (choice) => choice['source'] == 'favorite' && choice['source_id'] == initial.id,
     ) == true) {
       return true;
-    }
-    if (widget.tree.effectiveDefaultOutboundId == initial.id) {
-      return true;
-    }
-    for (final sceneKey in widget.tree.orderedSceneKeys) {
-      final route = widget.tree.sceneOf(sceneKey);
-      if (route.action == 'custom' && route.outboundId == initial.id) {
-        return true;
-      }
     }
     for (final group in widget.tree.customRuleGroups) {
       if (group.action == 'custom' && group.outboundId == initial.id) {

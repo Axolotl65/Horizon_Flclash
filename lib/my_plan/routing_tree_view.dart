@@ -6,7 +6,6 @@ import 'package:fl_clash/features/form/form.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/method_channel_shared_preferences.dart';
@@ -17,13 +16,12 @@ import 'models.dart';
 import 'outbound_transport.dart';
 import 'outbound_transport_section.dart';
 import 'plan_sections.dart';
-import 'routing_mindmap_canvas.dart';
+
 import 'routing_outbound_sheets.dart';
 import 'routing_sheets.dart';
 import 'routing_strings.dart';
 import 'routing_tree_models.dart';
 
-part 'routing_branch_map.dart';
 part 'route_composer.dart';
 part 'route_map.dart';
 
@@ -156,20 +154,6 @@ class MyPlanRoutingExpandedGroupsNotifier extends Notifier<Set<String>> {
     state = frozen;
     unawaited(_persistToPrefs(frozen));
   }
-
-  void expandAll() {
-    _hasLocalMutation = true;
-    final frozen = Set<String>.unmodifiable(kMyPlanRoutingFolderIds);
-    state = frozen;
-    unawaited(_persistToPrefs(frozen));
-  }
-
-  void collapseAll() {
-    _hasLocalMutation = true;
-    const frozen = <String>{};
-    state = frozen;
-    unawaited(_persistToPrefs(frozen));
-  }
 }
 
 final myPlanRoutingExpandedGroupsProvider =
@@ -179,7 +163,7 @@ final myPlanRoutingExpandedGroupsProvider =
 
 class MyPlanRoutingTreeSection extends ConsumerStatefulWidget {
   final MyPlanRoutingTree tree;
-  final MyPlanRoutingDraft? draft;
+  final RouteDraft? draft;
   final List<MyPlanNodeSummary> nodes;
   final List<MyPlanExternalNode>? externalNodes;
   final bool isAdvancedMode;
@@ -216,9 +200,9 @@ class MyPlanRoutingTreeSection extends ConsumerStatefulWidget {
 class _MyPlanRoutingTreeSectionState
     extends ConsumerState<MyPlanRoutingTreeSection> {
   late MyPlanRoutingTree _saved;
-  final _localDraft = MyPlanRoutingDraft();
-  MyPlanRoutingDraft get _draft => widget.draft ?? _localDraft;
-  late MyPlanRoutingTree _tree;
+  final _localDraft = RouteDraft();
+  RouteDraft get _draft => widget.draft ?? _localDraft;
+
   bool _list = false;
 
   late List<MyPlanExternalNode> _externalNodes;
@@ -243,41 +227,19 @@ class _MyPlanRoutingTreeSectionState
   void _syncFromWidget(MyPlanRoutingTreeSection source) {
     final mergedExt = source.externalNodes ?? source.tree.externalNodes;
     _externalNodes = List<MyPlanExternalNode>.from(mergedExt);
-    _saved = source.tree.copyWith(externalNodes: _externalNodes);
-    _reconcileDraft();
-  }
-
-  void _reconcileDraft() {
-    _draft.changes.removeWhere(
-      (key, route) =>
-          _draft.valid(_saved, widget.isAdvancedMode, key) &&
-          _destination(_saved, key) == route,
+    _saved = source.tree.copyWith(
+      externalNodes: _externalNodes,
+      outboundProfiles: source.tree.preferences!.favorites,
     );
   }
 
   List<MyPlanNodeSummary> get _effectiveNodes =>
-      resolveEffectiveMyPlanNodes(widget.nodes, _tree);
+      resolveEffectiveMyPlanNodes(widget.nodes, _saved);
 
   bool get _hasExternalCrudCallbacks =>
       widget.onCreateExternalNode != null &&
       widget.onUpdateExternalNode != null &&
       widget.onDeleteExternalNode != null;
-
-  void _choose(String key, MyPlanSceneRoute route) {
-    if (_saving) return;
-    final base = _destination(_saved, key);
-    setState(() {
-      if (route == base) {
-        _draft.changes.remove(key);
-      } else {
-        _draft.changes[key] = route;
-      }
-      _error = null;
-    });
-  }
-
-  void _setDefault(String id) =>
-      _choose(_rootKey, MyPlanSceneRoute(action: 'custom', outboundId: id));
 
   Future<void> _persistTree(MyPlanRoutingTree nextTree) async {
     if (_saving) {
@@ -304,7 +266,6 @@ class _MyPlanRoutingTreeSectionState
     setState(() {
       if (identical(widget.tree, original)) {
         _saved = withLocalExt;
-        _reconcileDraft();
       }
       _saving = false;
     });
@@ -360,17 +321,7 @@ class _MyPlanRoutingTreeSectionState
     if (!mounted || result == null) {
       return;
     }
-    final nextTree = result.deleted
-        ? _saved.withoutOutboundProfile(result.profile.id)
-        : _saved.withOutboundProfile(
-            result.profile,
-            setAsDefault: result.setAsDefault,
-          );
-    final prefs = _saved.preferences;
-    if (prefs == null) {
-      await _persistTree(nextTree);
-      return;
-    }
+    final prefs = _saved.preferences!;
     final routes = [
       for (final route in prefs.favorites)
         if (route.id != result.profile.id) route,
@@ -380,64 +331,9 @@ class _MyPlanRoutingTreeSectionState
       if (!result.deleted && result.setAsDefault)
         'Default': {'source': 'favorite', 'source_id': result.profile.id},
     }, routes: routes);
-    await _persistTree(nextTree.copyWith(preferencePatch: patch));
-  }
-
-  Future<void> _openSceneSheet(String sceneKey) async {
-    if (_saving) {
-      return;
-    }
-    final route = _tree.sceneOf(sceneKey);
-    final result = await showFormSheet<MyPlanSceneRoute>(
-      context: context,
-      builder: (_) => MyPlanSceneRouteSheet(
-        scopeKey: sceneKey,
-        scopeTitle: formatMyPlanSceneLabel(
-          sceneKey,
-          isZh: myPlanRoutingStrings(context).isZh,
-        ),
-        initialAction: route.action,
-        initialOutboundId: route.outboundId,
-        defaultOutboundId: _tree.effectiveDefaultOutboundId,
-        outboundProfiles: _tree.selectableOutbounds.toList(),
-        nodes: _effectiveNodes,
-        externalNodes: _externalNodes,
-        anthropicGuard: sceneKey == 'AI-Anthropic'
-            ? _tree.anthropicGuard
-            : null,
-      ),
+    await _persistTree(
+      _saved.copyWith(outboundProfiles: routes, preferencePatch: patch),
     );
-    if (!mounted || result == null) {
-      return;
-    }
-    _choose(sceneKey, result);
-  }
-
-  Future<void> _openCustomRuleGroupSheet(MyPlanCustomRuleGroup group) async {
-    if (_saving) {
-      return;
-    }
-    final result = await showFormSheet<MyPlanSceneRoute>(
-      context: context,
-      builder: (_) => MyPlanSceneRouteSheet(
-        scopeKey: 'custom_${group.id}',
-        scopeTitle: group.name,
-        initialAction: group.action,
-        initialOutboundId: group.outboundId,
-        defaultOutboundId: _tree.effectiveDefaultOutboundId,
-        outboundProfiles: _tree.selectableOutbounds.toList(),
-        nodes: _effectiveNodes,
-        externalNodes: _externalNodes,
-      ),
-    );
-    if (!mounted || result == null) {
-      return;
-    }
-    _choose('custom_${group.id}', result);
-  }
-
-  void _toggleGroup(String groupId) {
-    ref.read(myPlanRoutingExpandedGroupsProvider.notifier).toggle(groupId);
   }
 
   Widget? _buildOutboundTelemetryWidget(
@@ -450,7 +346,7 @@ class _MyPlanRoutingTreeSectionState
       final entry = _effectiveNodes
           .where((n) => n.nodeId == profile.entryId)
           .firstOrNull;
-      final opt = _tree.nodeOptions
+      final opt = _saved.nodeOptions
           .where((n) => n.nodeId == profile.entryId)
           .firstOrNull;
       final qualityLine = formatMyPlanNodeQualityLine(opt, isZh: strings.isZh);
@@ -522,29 +418,13 @@ class _MyPlanRoutingTreeSectionState
           value: _list,
           onChanged: (list) => setState(() => _list = list),
         ),
-        if (widget.isAdvancedMode || _saved.preferences == null)
+        if (widget.isAdvancedMode)
           TextButton.icon(
             key: const Key('routing_manage_routes_button'),
             icon: const GlyphIcon(AppGlyphs.sliders, size: 16),
             label: Text(strings.manageRoutes),
             onPressed: _saving ? null : _manageRoutes,
           ),
-        if (widget.isAdvancedMode && _saved.preferences == null) ...[
-          TextButton(
-            key: const Key('routing_expand_all'),
-            onPressed: () => ref
-                .read(myPlanRoutingExpandedGroupsProvider.notifier)
-                .expandAll(),
-            child: Text(strings.isZh ? '展开全部' : 'Expand all'),
-          ),
-          TextButton(
-            key: const Key('routing_collapse_all'),
-            onPressed: () => ref
-                .read(myPlanRoutingExpandedGroupsProvider.notifier)
-                .collapseAll(),
-            child: Text(strings.isZh ? '收起全部' : 'Collapse all'),
-          ),
-        ],
       ],
     );
     if (isDesktop) {
@@ -565,8 +445,8 @@ class _MyPlanRoutingTreeSectionState
 
   Future<void> _manageRoutes() async {
     final strings = myPlanRoutingStrings(context);
-    final defaultId = _saved.effectiveDefaultOutboundId;
-    final routes = _saved.preferences?.favorites ?? _tree.outboundProfiles;
+    final defaultId = _saved.preferences!.overrides['Default']?['source_id'];
+    final routes = _saved.preferences!.favorites;
     final action = await showFormSheet<VoidCallback>(
       context: context,
       builder: (context) {
@@ -619,7 +499,7 @@ class _MyPlanRoutingTreeSectionState
                             nodes: _effectiveNodes,
                             externalNodes: _externalNodes,
                             strings: strings,
-                            nodeOptions: _tree.nodeOptions,
+                            nodeOptions: _saved.nodeOptions,
                           );
                           final telemetryWidget = _buildOutboundTelemetryWidget(
                             context,
@@ -682,229 +562,9 @@ class _MyPlanRoutingTreeSectionState
     if (mounted) action?.call();
   }
 
-  Future<void> _chooseDefault() async {
-    final choice = await _pickDefaultRoute(context, _tree);
-    if (mounted && choice != null) _choose(_rootKey, choice);
-  }
-
-  Widget _buildList(
-    BuildContext context,
-    MyPlanRoutingStrings strings,
-    Set<String> expandedGroups,
-  ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 12,
-      children: [
-        generateSection(
-          atTop: true,
-          items: [
-            for (final key in [
-              _rootKey,
-              if (!widget.isAdvancedMode) ..._basicScenes,
-            ])
-              DecorationListItem(
-                key: Key('narrow_basic_scene_$key'),
-                leading: GlyphIcon(_routeIcon(key), size: 18),
-                title: Row(
-                  spacing: 10,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        key == _rootKey
-                            ? strings.defaultOutboundTitle
-                            : formatMyPlanSceneLabel(key, isZh: strings.isZh),
-                      ),
-                    ),
-                    Flexible(
-                      child: Text(
-                        _routeLabel(_tree, key, strings),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTextStyle.subheadline
-                            .of(context)
-                            .copyWith(
-                              color: _draft.changes.containsKey(key)
-                                  ? context.colorScheme.primary
-                                  : context.colorScheme.onSurfaceVariant,
-                            ),
-                      ),
-                    ),
-                  ],
-                ),
-                trailing: const GlyphIcon(AppGlyphs.chevronForward, size: 16),
-                onPressed: _saving
-                    ? null
-                    : key == _rootKey
-                    ? _chooseDefault
-                    : () => _openSceneSheet(key),
-              ),
-          ],
-        ),
-        if (widget.isAdvancedMode)
-          _buildNarrowAdvancedRules(context, strings, expandedGroups)
-        else
-          _ManagedSettings(tree: _tree),
-      ],
-    );
-  }
-
-  Widget _buildNarrowAdvancedRules(
-    BuildContext context,
-    MyPlanRoutingStrings strings,
-    Set<String> expandedGroups,
-  ) {
-    final colorScheme = context.colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 12,
-      children: [
-        for (final group in _routingGroups(strings))
-          generateSection(
-            items: [
-              ListItem(
-                key: Key('narrow_folder_${group.id}'),
-                leading: GlyphIcon(
-                  expandedGroups.contains(group.id)
-                      ? AppGlyphs.chevronDown
-                      : AppGlyphs.chevronForward,
-                  size: 18,
-                ),
-                title: Text(group.title),
-                subtitle: group.id == 'google_services'
-                    ? Text(
-                        strings.isZh
-                            ? 'Gemini 归入 AI 策略'
-                            : 'Gemini in AI Policies',
-                      )
-                    : null,
-                trailing: Text(
-                  '${group.scenes.length}',
-                  style: AppTextStyle.caption1.of(context).toTabular,
-                ),
-                onTap: () => _toggleGroup(group.id),
-              ),
-              if (expandedGroups.contains(group.id))
-                for (final sceneKey in group.scenes)
-                  _buildNarrowSceneRow(
-                    context,
-                    sceneKey: sceneKey,
-                    strings: strings,
-                    colorScheme: colorScheme,
-                  ),
-            ],
-          ),
-        if (_tree.customRuleGroups.isNotEmpty)
-          generateSection(
-            items: [
-              ListItem(
-                key: const Key('narrow_folder_custom_rules'),
-                leading: GlyphIcon(
-                  expandedGroups.contains('custom_rules')
-                      ? AppGlyphs.chevronDown
-                      : AppGlyphs.chevronForward,
-                  size: 18,
-                ),
-                title: Text(strings.advancedGroupCustomRules),
-                trailing: Text(
-                  '${_tree.customRuleGroups.length}',
-                  style: AppTextStyle.caption1.of(context).toTabular,
-                ),
-                onTap: () => _toggleGroup('custom_rules'),
-              ),
-              if (expandedGroups.contains('custom_rules'))
-                for (final ruleGroup in _tree.customRuleGroups)
-                  ListItem(
-                    key: Key('narrow_custom_rule_${ruleGroup.id}'),
-                    title: Text(ruleGroup.name),
-                    subtitle: Text(
-                      '${formatMyPlanCustomRuleFormatLabel(ruleGroup.format)} / ${_routeLabel(_tree, 'custom_${ruleGroup.id}', strings)}',
-                    ),
-                    trailing: const GlyphIcon(
-                      AppGlyphs.chevronForward,
-                      size: 18,
-                    ),
-                    onTap: _saving
-                        ? null
-                        : () => _openCustomRuleGroupSheet(ruleGroup),
-                  ),
-            ],
-          ),
-      ],
-    );
-  }
-
-  Widget _buildNarrowSceneRow(
-    BuildContext context, {
-    required String sceneKey,
-    required MyPlanRoutingStrings strings,
-    required ColorScheme colorScheme,
-  }) {
-    final route = _tree.sceneOf(sceneKey);
-    final guard = _tree.anthropicGuard;
-    final isAnthropicBlocked = sceneKey == 'AI-Anthropic' && guard.autoBlocked;
-    final isAnthropicSafeFailClosed =
-        sceneKey == 'AI-Anthropic' &&
-        !guard.autoBlocked &&
-        route.action == 'custom' &&
-        !(_tree.outboundById(route.outboundId)?.egressFallbackEnabled ?? false);
-
-    final subtitleText = isAnthropicBlocked && guard.reason.isNotEmpty
-        ? guard.reason
-        : _routeLabel(_tree, sceneKey, strings);
-
-    return DecorationListItem(
-      key: Key('narrow_scene_$sceneKey'),
-      invalid: isAnthropicBlocked,
-      title: Row(
-        spacing: 8,
-        children: [
-          Flexible(
-            child: Text(
-              formatMyPlanSceneLabel(sceneKey, isZh: strings.isZh),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: isAnthropicBlocked
-                  ? TextStyle(color: colorScheme.onErrorContainer)
-                  : null,
-            ),
-          ),
-          if (isAnthropicBlocked)
-            MyPlanFailClosedBadge(
-              key: const Key('narrow_anthropic_auto_blocked_badge'),
-              label: strings.anthropicAutoBlockedBadge,
-            )
-          else if (isAnthropicSafeFailClosed)
-            MyPlanFailClosedBadge(
-              key: const Key('narrow_anthropic_fail_closed_badge'),
-              label: strings.failClosedBadge,
-            ),
-        ],
-      ),
-      subtitle: Text(
-        subtitleText,
-        style: isAnthropicBlocked
-            ? TextStyle(color: colorScheme.onErrorContainer)
-            : null,
-      ),
-      trailing: GlyphIcon(
-        AppGlyphs.chevronForward,
-        size: 18,
-        color: isAnthropicBlocked ? colorScheme.onErrorContainer : null,
-      ),
-      onPressed: _saving ? null : () => _openSceneSheet(sceneKey),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final strings = myPlanRoutingStrings(context);
-    _tree = _draft.apply(_saved, widget.isAdvancedMode);
-    final expandedGroups = ref.watch(myPlanRoutingExpandedGroupsProvider);
-    final invalid = _draft.changes.keys.any(
-      (key) => !_draft.valid(_saved, widget.isAdvancedMode, key),
-    );
-
     return LayoutBuilder(
       builder: (context, constraints) {
         final isDesktop = constraints.maxWidth >= 840;
@@ -914,85 +574,21 @@ class _MyPlanRoutingTreeSectionState
           children: [
             _buildToolbar(context, strings, isDesktop: isDesktop),
             if (_error != null) ErrorBanner(message: _error),
-            if (_tree.anthropicGuard.autoBlocked && !widget.isAdvancedMode)
+            if (_saved.anthropicGuard.autoBlocked && !widget.isAdvancedMode)
               MyPlanAnthropicBlockedCallout(
                 key: const Key('routing_basic_anthropic_blocked_callout'),
-                guard: _tree.anthropicGuard,
+                guard: _saved.anthropicGuard,
                 strings: strings,
               ),
-            if (_tree.preferences != null)
-              _RouteComposer(
-                tree: _tree,
-                draft: _draft.routes,
-                advanced: widget.isAdvancedMode,
-                list: _list,
-                save: widget.onSaveTree,
-                saveFavorite: (route) =>
-                    _openOutboundSheet(existing: route, asCopy: true),
-              )
-            else if (!_list && !(isDesktop && widget.isAdvancedMode))
-              _RoutingBranchMap(
-                tree: _tree,
-                advanced: widget.isAdvancedMode,
-                nodes: _effectiveNodes,
-                desktop: isDesktop,
-                expanded: expandedGroups,
-                toggle: _toggleGroup,
-                changes: _draft.changes.keys.toSet(),
-                choose: _saving ? null : _choose,
-              ),
-            if (_tree.preferences == null &&
-                !_list &&
-                isDesktop &&
-                widget.isAdvancedMode)
-              MyPlanRoutingMindmapCanvas(
-                key: const Key('routing_mindmap_canvas'),
-                tree: _tree,
-                nodes: _effectiveNodes,
-                isAdvancedMode: widget.isAdvancedMode,
-                expandedGroups: expandedGroups,
-                onToggleGroup: _toggleGroup,
-                onTapScene: _openSceneSheet,
-                onTapCustomRuleGroup: _openCustomRuleGroupSheet,
-                onTapEditOutbound: (ob) => _openOutboundSheet(existing: ob),
-                onSetDefaultOutbound: _setDefault,
-                onTapAddOutbound: () => _openOutboundSheet(),
-              )
-            else if (_tree.preferences == null && _list)
-              _buildList(context, strings, expandedGroups),
-            if (invalid)
-              Text(
-                strings.isZh
-                    ? '部分草稿需要进阶模式或引用了已移除的线路，请重新选择或撤销。'
-                    : 'Some edits need advanced mode or reference removed routes. Review or undo them.',
-              ),
-            if (_draft.changes.isNotEmpty)
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                spacing: 8,
-                children: [
-                  TextButton.icon(
-                    key: const Key('routing_undo'),
-                    onPressed: _saving
-                        ? null
-                        : () => setState(() {
-                            _draft.changes.clear();
-                            _error = null;
-                          }),
-                    icon: const GlyphIcon(AppGlyphs.undo, size: 16),
-                    label: Text(strings.isZh ? '撤销' : 'Undo'),
-                  ),
-                  FilledButton(
-                    key: const Key('routing_save'),
-                    onPressed: _saving || invalid
-                        ? null
-                        : () => _persistTree(_tree),
-                    child: Text(
-                      "${strings.isZh ? '保存并应用' : 'Save & apply'} (${_draft.changes.length})",
-                    ),
-                  ),
-                ],
-              ),
+            _RouteComposer(
+              tree: _saved,
+              draft: _draft,
+              advanced: widget.isAdvancedMode,
+              list: _list,
+              save: widget.onSaveTree,
+              saveFavorite: (route) =>
+                  _openOutboundSheet(existing: route, asCopy: true),
+            ),
           ],
         );
       },

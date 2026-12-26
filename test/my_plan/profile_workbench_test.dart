@@ -193,7 +193,13 @@ class _FakeMainRepository implements MyPlanRepository {
   Future<MyPlanRoutingTree> routingTree(
     MyPlanSession session, {
     CancelToken? cancelToken,
-  }) async => const MyPlanRoutingTree();
+  }) async => MyPlanRoutingTree(
+    preferences: RoutePreferences({
+      'revision': 1,
+      'template_revision': 1,
+      'resolved': {'Default': {}},
+    }),
+  );
 
   @override
   Future<MyPlanRoutingTree> saveRoutingTree(

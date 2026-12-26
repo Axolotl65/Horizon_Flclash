@@ -4,7 +4,6 @@ import 'package:fl_clash/my_plan/outbound_transport.dart';
 import 'package:fl_clash/my_plan/outbound_transport_section.dart';
 import 'package:fl_clash/my_plan/routing_cloud_rules_section.dart';
 import 'package:fl_clash/my_plan/routing_outbound_sheets.dart';
-import 'package:fl_clash/my_plan/routing_sheets.dart';
 import 'package:fl_clash/my_plan/routing_tree_models.dart';
 import 'package:fl_clash/ui/ui.dart';
 import 'package:flutter/widgets.dart';
@@ -56,7 +55,9 @@ void main() {
     await tap(tester, find.text('open'));
   }
 
-  testWidgets('revoked routes require an explicit replacement in both editors', (tester) async {
+  testWidgets('revoked routes require an explicit replacement in cloud rules', (
+    tester,
+  ) async {
     final tree = MyPlanRoutingTree.fromJson({
       'node_options': [
         {'node_id': 'active', 'can_act_as_entry': true},
@@ -68,58 +69,45 @@ void main() {
     });
     await tester.binding.setSurfaceSize(const Size(390, 1200));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    for (final sheet in [
-      MyPlanSceneRouteSheet(
-        scopeKey: 'Media',
-        scopeTitle: 'Streaming',
-        initialAction: 'custom',
-        initialOutboundId: 'old',
-        defaultOutboundId: 'other',
-        outboundProfiles: tree.selectableOutbounds.toList(),
-        nodes: const [],
+    final sheet = MyPlanCloudRuleGroupSheet(
+      tree: tree,
+      nodes: const [],
+      existing: const MyPlanCustomRuleGroup(
+        id: 'work',
+        name: 'Work sites',
+        url: 'https://example.com/work.srs',
+        action: 'custom',
+        outboundId: 'old',
       ),
-      MyPlanCloudRuleGroupSheet(
-        tree: tree,
-        nodes: const [],
-        existing: const MyPlanCustomRuleGroup(
-          id: 'work',
-          name: 'Work sites',
-          url: 'https://example.com/work.srs',
-          action: 'custom',
-          outboundId: 'old',
-        ),
-      ),
-    ]) {
-      Object? saved;
-      await tester.pumpWidget(TestApp(
+    );
+    Object? saved;
+    await tester.pumpWidget(
+      TestApp(
         wrapInProviderScope: true,
         locale: const Locale('zh'),
         child: Builder(
           builder: (context) => TextButton(
             onPressed: () async {
-              saved = await Navigator.of(context).push(
-                HostPageRoute<Object>(builder: (_) => sheet),
-              );
+              saved = await Navigator.of(
+                context,
+              ).push(HostPageRoute<Object>(builder: (_) => sheet));
             },
             child: const Text('open'),
           ),
         ),
-      ));
-      await tester.pumpAndSettle();
-      await tap(tester, find.text('open'));
-      final warning = find.text('原线路已不可用，请确认新去向。');
-      expect(warning, findsOneWidget);
-      await tap(tester, find.byTooltip(currentAppLocalizations.save));
-      expect(saved, isNull);
-      expect(warning, findsOneWidget);
-      await tap(tester, find.text('Other').last);
-      expect(warning, findsNothing);
-      await tap(tester, find.byTooltip(currentAppLocalizations.save));
-      final selected = saved is MyPlanSceneRoute
-          ? (saved as MyPlanSceneRoute).outboundId
-          : (saved as MyPlanCloudRuleGroupEditResult).group.outboundId;
-      expect(selected, 'other');
-    }
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('open'));
+    final warning = find.text('原线路已不可用，请确认新去向。');
+    expect(warning, findsOneWidget);
+    await tap(tester, find.byTooltip(currentAppLocalizations.save));
+    expect(saved, isNull);
+    expect(warning, findsOneWidget);
+    await tap(tester, find.text('Other').last);
+    expect(warning, findsNothing);
+    await tap(tester, find.byTooltip(currentAppLocalizations.save));
+    expect((saved as MyPlanCloudRuleGroupEditResult).group.outboundId, 'other');
   });
 
   testWidgets('changing entry recomputes primary and backup choices', (tester) async {
@@ -371,9 +359,11 @@ void main() {
           await tester.pumpAndSettle();
         }
         await tap(tester, find.byTooltip(currentAppLocalizations.save));
-        final body = tree.withOutboundProfile(saved!).toPutJson();
-        expect(body.containsKey('node_options'), isFalse);
-        final first = (body['outbound_profiles'] as List).first as Map;
+        final body = RoutePreferences({
+          'revision': 1,
+          'template_revision': 2,
+        }).patch({}, routes: [saved!, tree.outboundProfiles.last]);
+        final first = (body['favorites'] as List).first as Map;
         expect(first['protocol'], 'auto');
         expect(first.containsKey('xhttp_mode'), isFalse);
         if (fixed) {
@@ -386,9 +376,13 @@ void main() {
             'download': {'plan_id': 'local'},
           });
         }
-        final read = MyPlanRoutingTree.fromJson(body);
-        expect(read.outboundProfiles.first, saved);
-        expect(read.outboundProfiles.last.transport.planId, 'local');
+        final read = RoutePreferences({
+          'revision': 2,
+          'template_revision': 2,
+          'favorites': body['favorites'],
+        });
+        expect(read.favorites.first, saved);
+        expect(read.favorites.last.transport.planId, 'local');
         final external = saved!
             .copyWith(entryKind: 'external', entryId: 'other')
             .toJson();

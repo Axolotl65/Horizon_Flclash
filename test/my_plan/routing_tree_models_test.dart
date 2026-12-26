@@ -83,7 +83,7 @@ void main() {
   });
 
   test(
-    'RoutingTree JSON round-trip preserves outbound_profiles, external_nodes, anthropic_guard, custom_rule_groups, and omits read-only fields on PUT',
+    'RoutingTree JSON round-trip preserves outbound_profiles, external_nodes, anthropic_guard, custom_rule_groups',
     () {
       final raw = <String, Object?>{
         'default_outbound_id': 'ob-main',
@@ -253,33 +253,8 @@ void main() {
       expect(fullRoundTrip, tree);
       expect(fullRoundTrip.hashCode, tree.hashCode);
 
-      // PUT JSON keeps writable fields and omits read-only metadata.
       expect(tree.routingSource, 'partial');
       expect(tree.effectiveDefaultProtocol, 'xhttp');
-      final putJson = tree.toPutJson();
-      expect(putJson.containsKey('routing_source'), isFalse);
-      expect(putJson.containsKey('effective_default_protocol'), isFalse);
-      expect(putJson.containsKey('node_options'), isFalse);
-      expect(putJson.containsKey('external_nodes'), isFalse);
-      expect(putJson.containsKey('admin_baseline'), isFalse);
-      expect(putJson.containsKey('anthropic_guard'), isFalse);
-      expect(putJson.containsKey('updated_at'), isFalse);
-      expect(putJson['default_outbound_id'], 'ob-main');
-      expect(putJson['outbound_profiles'], hasLength(3));
-      expect(putJson['custom_rule_groups'], hasLength(2));
-
-      // Helpers keep customRuleGroups and clean up references on delete.
-      final edited = tree.withScene(
-        'Media',
-        const MyPlanSceneRoute(action: 'direct'),
-      );
-      expect(edited.customRuleGroups, tree.customRuleGroups);
-
-      final removedOb = tree.withoutOutboundProfile('ob-jp-chain');
-      expect(removedOb.outboundById('ob-jp-chain'), isNull);
-      expect(removedOb.sceneOf('AI-Anthropic').action, 'inherit');
-      expect(removedOb.sceneOf('AI-Anthropic').outboundId, '');
-      expect(removedOb.customRuleGroups.first.action, 'inherit');
     },
   );
 
@@ -353,7 +328,6 @@ void main() {
   test(
     'MyPlanApi preserves outbound_profiles, custom_rule_groups, and handles external-nodes CRUD including 409 conflict',
     () async {
-      Object? lastPutBody;
       final adapter = _RoutingTreeAdapter((options) {
         if (options.uri.path == '/api/v1/user/dashboard') {
           return _jsonBody({
@@ -379,6 +353,7 @@ void main() {
         if (options.uri.path == '/api/v1/user/routing-tree' &&
             options.method == 'GET') {
           return _jsonBody({
+            'preferences': {'revision': 1, 'template_revision': 2, 'resolved': {'Default': {}}},
             'default_outbound_id': 'ob-main',
             'cf_policy': {
               'effective_mode': 'off',
@@ -452,11 +427,6 @@ void main() {
             },
           });
         }
-        if (options.uri.path == '/api/v1/user/routing-tree' &&
-            options.method == 'PUT') {
-          lastPutBody = options.data;
-          return _jsonBody(options.data!);
-        }
         if (options.uri.path == '/api/v1/user/external-nodes/ext_busy' &&
             options.method == 'DELETE') {
           return _jsonBody(
@@ -485,18 +455,8 @@ void main() {
       expect(loaded.outboundById('ob-claude')?.egressFallbackEnabled, isFalse);
       expect(loaded.customRuleGroups.single.id, 'custom-ai-srs');
 
-      final updated = loaded.withScene(
-        'AI-OpenAI',
-        const MyPlanSceneRoute(action: 'custom', outboundId: 'ob-main'),
-      );
-      final saved = await api.saveRoutingTree(session, updated);
-      expect(saved.sceneOf('AI-OpenAI').outboundId, 'ob-main');
-      final sent = lastPutBody! as Map<String, Object?>;
-      expect(sent['custom_rule_groups'], hasLength(1));
-      expect(sent['outbound_profiles'], hasLength(2));
-      expect(sent.containsKey('node_options'), isFalse);
-      expect(saved.defaultOutbound?.transport.planId, 'local');
-      final chain = saved.outboundById('ob-claude')!;
+      expect(loaded.defaultOutbound?.transport.planId, 'local');
+      final chain = loaded.outboundById('ob-claude')!;
       expect(chain.transport.directions?.download.address, 'relay.example');
       expect(chain.exitId, 'edge_us');
 

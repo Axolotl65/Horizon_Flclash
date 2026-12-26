@@ -5,8 +5,13 @@ import 'package:fl_clash/my_plan/routing_tree_models.dart';
 import 'package:test/test.dart';
 
 void main() {
-  const draft = MyPlanRoutingTree(defaultOutboundId: 'a');
-  const saved = MyPlanRoutingTree(defaultOutboundId: 'a', updatedAt: 'v2');
+  final saved = MyPlanRoutingTree.fromJson({
+    'updated_at': 'v2',
+    'preferences': {'revision': 2, 'template_revision': 1},
+  });
+  const draft = MyPlanRoutingTree(
+    preferencePatch: {'base_revision': 1, 'changes': []},
+  );
   late MyPlanRoutingSync sync;
   late List<String> calls;
 
@@ -28,7 +33,7 @@ void main() {
   }
 
   test(
-    'a failed local update retries locally without another PUT or GET',
+    'a failed local update retries locally without another PATCH or GET',
     () async {
       await sync.save(
         draft,
@@ -81,7 +86,9 @@ void main() {
     'different cloud settings are displayed without updating the device',
     () async {
       await sync.save(
-        const MyPlanRoutingTree(defaultOutboundId: 'b'),
+        const MyPlanRoutingTree(
+          preferencePatch: {'base_revision': 2, 'changes': []},
+        ),
         write: () async => throw TimeoutException('no response'),
         read: read,
         accept: accept,

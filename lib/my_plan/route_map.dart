@@ -1,5 +1,37 @@
 part of 'routing_tree_view.dart';
 
+List<({String id, String title, List<String> scenes})> _routingGroups(
+  MyPlanRoutingStrings strings,
+) => [
+  (
+    id: 'basic_cn',
+    title: strings.advancedGroupBasic,
+    scenes: const ['AdBlock', 'CN-Direct'],
+  ),
+  (
+    id: 'ai_overseas',
+    title: strings.advancedGroupAi,
+    scenes: myPlanNormalAiGroupScenes,
+  ),
+  (
+    id: 'google_services',
+    title: strings.advancedGroupGoogle,
+    scenes: myPlanNormalGoogleGroupScenes,
+  ),
+  (
+    id: 'work_dev',
+    title: strings.advancedGroupWork,
+    scenes: myPlanNormalWorkDevGroupScenes,
+  ),
+  (
+    id: 'social_media',
+    title: strings.advancedGroupSocial,
+    scenes: myPlanNormalSocialMediaGroupScenes,
+  ),
+];
+
+const _basicScenes = ['YouTube', 'Media', 'AdBlock', 'CDN'];
+
 class _RouteScenes extends ConsumerStatefulWidget {
   const _RouteScenes({
     required this.selected,

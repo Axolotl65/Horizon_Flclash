@@ -1,5 +1,9 @@
 part of 'routing_tree_view.dart';
 
+const _routeShape = RoundedRectangleBorder(
+  borderRadius: BorderRadius.all(Radius.circular(10)),
+);
+
 class _RouteComposer extends StatefulWidget {
   const _RouteComposer({
     required this.tree,
@@ -96,10 +100,22 @@ class _RouteComposerState extends State<_RouteComposer> {
 
   String describe(String key, RouteFields value) {
     if (key != 'access') return routePartLabel(tree, value);
-    final plan = value['entry_plan_id'];
-    if (plan != null) {
-      return entry?.entryPlans?.where((p) => p.id == plan).firstOrNull?.label ??
-          '方案不可用';
+    final plan = value['entry_plan_id'] as String?;
+    if (plan != null && plan.isNotEmpty) {
+      final plans = entry?.entryPlans ?? const <MyPlanEntryPlan>[];
+      if (isEntryPlanIntent(plan)) {
+        final error = plans.validateTransport((
+          planId: plan,
+          directions: null,
+        ), zh: true);
+        if (error != null) return '方案不可用';
+        return switch (plan) {
+          entryPlanIntentRelay => '自动中转',
+          entryPlanIntentDirect => '自动直连',
+          _ => '自动推荐',
+        };
+      }
+      return plans.where((p) => p.id == plan).firstOrNull?.label ?? '方案不可用';
     }
     if (value['xhttp_transport'] != null || value['xhttp_directions'] != null) {
       return 'XHTTP ↕';
@@ -135,7 +151,7 @@ class _RouteComposerState extends State<_RouteComposer> {
     return PressSurface(
       key: ValueKey(id),
       selected: selected,
-      shape: _RoutingBranchMapState.shape,
+      shape: _routeShape,
       fill: selected ? colors.primaryContainer : const Color(0x00000000),
       minimum: const BoxConstraints(minHeight: 48),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
@@ -714,7 +730,7 @@ class _RouteComposerState extends State<_RouteComposer> {
           child: PopupAnchor(
             key: Key('part_$key'),
             targetBuilder: (open) => PressSurface(
-              shape: _RoutingBranchMapState.shape,
+              shape: _routeShape,
               fill: cs.surface,
               side: BorderSide(color: cs.outlineVariant),
               minimum: const BoxConstraints(minHeight: 48),
@@ -1081,7 +1097,6 @@ class _RouteComposerState extends State<_RouteComposer> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 10,
           children: [
-            if (prefs.pending) const Text('旧线路待确认，保存前请核对当前组合'),
             if (widget.advanced)
               advancedEditor(wide)
             else ...[

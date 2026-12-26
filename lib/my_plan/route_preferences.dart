@@ -33,7 +33,6 @@ class RoutePreferences {
           MyPlanOutboundProfile.fromJson(routeFields(row)),
       ];
 
-  bool get pending => json['legacy_pending'] == true;
   bool get giaAllowed => json['gia_allowed'] == true;
 
   RouteFields patch(

@@ -822,125 +822,19 @@ void main() {
     expect(saved.preferences!.confirms(patch), isTrue);
   });
 
-  test('routingTree and saveRoutingTree call /api/v1/user/routing-tree with bearer token', () async {
-    final adapter = _Adapter((options) {
-      if (options.method == 'GET') {
-        return ResponseBody.fromString(
-          jsonEncode({
-            'default_outbound_id': 'ob-main',
-            'cf_policy': {
-              'effective_mode': 'opt_in',
-              'global_mode': 'opt_in',
-              'node_modes': {'edge_jp': 'opt_in'},
-            },
-            'outbound_profiles': [
-              {
-                'id': 'ob-main',
-                'name': 'JP 主线',
-                'entry_kind': 'managed',
-                'entry_id': 'edge_jp',
-                'protocol': 'xhttp-cf',
-                'exit_mode': 'direct',
-              },
-              {
-                'id': 'ob-ai',
-                'name': 'US WARP',
-                'entry_kind': 'managed',
-                'entry_id': 'edge_us',
-                'protocol': 'mieru',
-                'exit_mode': 'warp',
-              },
-              {
-                'id': 'ob-work',
-                'name': 'JP -> SG 落地',
-                'entry_kind': 'managed',
-                'entry_id': 'edge_jp',
-                'protocol': 'xhttp-h3',
-                'exit_mode': 'egress',
-                'exit_kind': 'managed',
-                'exit_id': 'egress_sg',
-              },
-            ],
-            'scenes': {
-              'AI-OpenAI': {
-                'action': 'custom',
-                'outbound_id': 'ob-ai',
-              },
-            },
-            'anthropic_guard': {
-              'status': 'blocked_unsafe',
-              'auto_blocked': true,
-              'reason': '未配置安全独占落地',
-              'effective_action': 'reject',
-            },
-          }),
-          200,
-          headers: {
-            Headers.contentTypeHeader: ['application/json'],
-          },
-        );
-      }
-      return ResponseBody.fromString(
-        jsonEncode({
-          ...(options.data as Map<String, Object?>),
-          'anthropic_guard': {
-            'status': 'safe',
-            'auto_blocked': false,
-            'effective_action': 'proxy',
-          },
-        }),
-        200,
-        headers: {
-          Headers.contentTypeHeader: ['application/json'],
-        },
-      );
-    });
+  test('old routing responses and unversioned writes cannot replace routes', () async {
+    final adapter = _Adapter((_) => _jsonResponse({'scenes': {}}));
     final api = MyPlanApi(Dio()..httpClientAdapter = adapter);
     final session = MyPlanSession(
-      server: Uri.parse('https://panel.example'),
+      server: Uri.parse('https://panel.example.test'),
       username: 'alice',
-      userAccessToken: 'tok-tree',
+      userAccessToken: '',
       plan: null,
     );
-
-    final loaded = await api.routingTree(session);
-    expect(loaded.defaultOutboundId, 'ob-main');
-    expect(loaded.cfPolicy.effectiveMode, 'opt_in');
-    expect(loaded.defaultOutbound?.protocol, 'xhttp-cf');
-    expect(loaded.sceneOf('AI-OpenAI').action, 'custom');
-    expect(loaded.sceneOf('AI-OpenAI').outboundId, 'ob-ai');
-    expect(loaded.anthropicGuard.autoBlocked, isTrue);
-    expect(loaded.anthropicGuard.reason, '未配置安全独占落地');
-    expect(adapter.requests.first.uri.path, '/api/v1/user/routing-tree');
-    expect(
-      adapter.requests.first.headers['Authorization'],
-      'Bearer tok-tree',
-    );
-
-    final updated = loaded.withScene(
-      'GitHub',
-      const MyPlanSceneRoute(
-        action: 'custom',
-        outboundId: 'ob-work',
-      ),
-    );
-    final saved = await api.saveRoutingTree(session, updated);
-    expect(saved.sceneOf('GitHub').action, 'custom');
-    expect(saved.sceneOf('GitHub').outboundId, 'ob-work');
-    expect(saved.outboundById('ob-work')?.exitMode, 'egress');
-    expect(saved.outboundById('ob-work')?.exitId, 'egress_sg');
-    expect(saved.orderedSceneKeys, myPlanRoutingTreeSceneKeys);
-    expect(saved.orderedSceneKeys, hasLength(15));
-    expect(saved.orderedSceneKeys, contains('YouTube'));
-    expect(saved.orderedSceneKeys, isNot(contains('Apple')));
-    expect(saved.orderedSceneKeys, isNot(contains('Microsoft')));
-    expect(saved.sceneOf('AdBlock').action, 'reject');
-    expect(saved.sceneOf('CN-Direct').action, 'direct');
-    final putBody = adapter.requests.last.data as Map<String, Object?>;
-    expect(putBody.containsKey('preset'), isFalse);
-    expect(putBody.containsKey('anthropic_guard'), isFalse);
-    expect(adapter.requests.last.method, 'PUT');
-    expect(adapter.requests.last.uri.path, '/api/v1/user/routing-tree');
+    await expectLater(api.routingTree(session), throwsFormatException);
+    await expectLater(api.saveRoutingTree(session, const MyPlanRoutingTree()), throwsStateError);
+    expect(adapter.requests.single.method, 'GET');
+    expect(adapter.requests.single.uri.path, '/api/v1/user/routing-tree');
   });
 
   test('externalNodes CRUD endpoints support list, create, update, and delete', () async {

@@ -1,5 +1,3 @@
-import 'dart:async';
-import 'dart:convert';
 
 import 'package:fl_clash/common/app_localizations.dart';
 import 'package:fl_clash/features/form/form.dart';
@@ -18,13 +16,22 @@ import 'package:fl_clash/my_plan/routing_tree_models.dart';
 import 'package:fl_clash/my_plan/routing_tree_view.dart';
 import 'package:fl_clash/providers/config.dart';
 import 'package:fl_clash/ui/ui.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../helpers/test_app.dart';
+
+MyPlanRoutingTree withFavorites(MyPlanRoutingTree tree) => MyPlanRoutingTree.fromJson({
+  ...tree.toJson(),
+  'preferences': {
+    'revision': 1,
+    'template_revision': 1,
+    'resolved': {'Default': {}, 'AI-Anthropic': {}},
+    'favorites': [for (final route in tree.outboundProfiles) route.toJson()],
+  },
+});
 
 void main() {
   setUp(() {
@@ -158,13 +165,6 @@ void main() {
     expect(tree.adminBaseline?.scenes.containsKey('Apple'), isFalse);
     expect(tree.adminBaseline?.sceneOf('GitHub').action, 'direct');
     expect(tree.updatedAt, '2026-12-02T09:05:00Z');
-
-    // toPutJson omits read-only admin_baseline, anthropic_guard, and updated_at.
-    final putEncoded = tree.toPutJson();
-    expect(putEncoded.containsKey('admin_baseline'), isFalse);
-    expect(putEncoded.containsKey('anthropic_guard'), isFalse);
-    expect(putEncoded.containsKey('updated_at'), isFalse);
-    expect((putEncoded['scenes'] as Map).keys, hasLength(15));
 
     final fullRoundTripped = MyPlanRoutingTree.fromJson(tree.toJson());
     expect(fullRoundTripped, tree);
@@ -429,365 +429,6 @@ void main() {
     await tapVisible(tester, find.text('Reset').last);
     expect(picked, 'missing:');
   });
-
-  testWidgets(
-    'Basic mode renders overview outbounds, AdBlock/YouTube/Media, and preserves hidden Advanced scene bindings',
-    (tester) async {
-      final saved = <MyPlanRoutingTree>[];
-      var currentTree = MyPlanRoutingTree(
-        defaultOutboundId: 'ob-hk',
-        cfPolicy: const MyPlanCfPolicy(
-          effectiveMode: 'opt_in',
-          globalMode: 'opt_in',
-        ),
-        outboundProfiles: const [
-          MyPlanOutboundProfile(
-            id: 'ob-hk',
-            name: 'HK 主线',
-            entryKind: 'managed',
-            entryId: 'edge_hk',
-            protocol: 'xhttp-h3',
-            exitMode: 'warp',
-          ),
-          MyPlanOutboundProfile(
-            id: 'ob-jp',
-            name: 'JP 备线',
-            entryKind: 'managed',
-            entryId: 'edge_jp',
-            protocol: 'mieru',
-            exitMode: 'direct',
-          ),
-        ],
-        scenes: {
-          for (final key in myPlanRoutingTreeSceneKeys)
-            key: defaultMyPlanSceneRouteForKey(key),
-          'GitHub': const MyPlanSceneRoute(
-            action: 'custom',
-            outboundId: 'ob-jp',
-          ),
-          'AI-OpenAI': const MyPlanSceneRoute(
-            action: 'custom',
-            outboundId: 'ob-hk',
-          ),
-        },
-        nodeOptions: const [
-          MyPlanRoutingTreeNodeOption(
-            nodeId: 'edge_hk',
-            name: 'HK Edge',
-            role: 'edge',
-            supportsWarp: true,
-          ),
-          MyPlanRoutingTreeNodeOption(
-            nodeId: 'edge_jp',
-            name: 'JP Edge',
-            role: 'edge',
-          ),
-        ],
-      );
-      const nodes = [
-        MyPlanNodeSummary(
-          nodeId: 'edge_hk',
-          name: 'HK Edge',
-          role: 'edge',
-          healthSummary: 'good',
-        ),
-        MyPlanNodeSummary(
-          nodeId: 'edge_jp',
-          name: 'JP Edge',
-          role: 'edge',
-          healthSummary: 'good',
-        ),
-      ];
-
-      tester.view.physicalSize = const Size(400, 840);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      await tester.pumpWidget(
-        TestApp(
-          wrapInProviderScope: true,
-          locale: const Locale('zh'),
-          child: Scaffold(
-            title: 'Test',
-            body: StatefulBuilder(
-              builder: (context, setState) => ListView(
-                children: [
-                  MyPlanRoutingTreeSection(
-                    tree: currentTree,
-                    nodes: nodes,
-                    isAdvancedMode: false,
-                    onSaveTree: (next) async {
-                      saved.add(next);
-                      setState(() => currentTree = next);
-                      return true;
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('线路与分流'), findsOneWidget);
-      expect(find.byKey(const Key('narrow_outbound_ob-hk')), findsNothing);
-      expect(find.byKey(const Key('narrow_outbound_ob-jp')), findsNothing);
-      await tapVisible(tester, find.byKey(const Key('route_branch_YouTube')));
-      expect(find.byKey(const Key('route_choice_YouTube_direct_')), findsNothing);
-      await tapVisible(tester, find.byKey(const Key('route_more')));
-      expect(find.byKey(const Key('route_choice_YouTube_direct_')), findsOneWidget);
-      await tapVisible(tester, find.byKey(const Key('route_branch_default')));
-      expect(find.byKey(const Key('route_choice_YouTube_direct_')), findsNothing);
-      await tapVisible(tester, find.byKey(const Key('route_choice_default_custom_ob-jp')));
-      expect(find.descendant(of: find.byKey(const Key('route_branch_default')), matching: find.text('JP 备线')), findsOneWidget);
-      await tapVisible(tester, find.byKey(const Key('route_branch_YouTube')));
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('route_more')), findsNothing);
-      expect(saved, isEmpty);
-      await tapVisible(tester, find.text('列表'));
-      expect(find.byKey(const Key('routing_save')), findsOneWidget);
-      await tapVisible(tester, find.byKey(const Key('narrow_basic_scene_Media')));
-      await tapVisible(tester, find.byKey(const Key('scene_sheet_Media_action_direct')));
-      await tapVisible(tester, find.byTooltip(currentAppLocalizations.save));
-      expect(saved, isEmpty);
-      await tapVisible(tester, find.byKey(const Key('routing_undo')));
-      expect(find.byKey(const Key('routing_save')), findsNothing);
-      expect(find.text('广告'), findsOneWidget);
-      expect(find.text('YouTube'), findsOneWidget);
-      expect(find.text('流媒体'), findsOneWidget);
-      expect(find.text('网页资源'), findsOneWidget);
-      expect(find.byKey(const Key('narrow_admin_managed_summary')), findsOneWidget);
-      expect(find.byKey(const Key('narrow_scene_GitHub')), findsNothing);
-
-      // Switch the list default to JP 备线.
-      await tapVisible(tester, find.byKey(const Key('narrow_basic_scene_default')));
-      await tapVisible(tester, find.byKey(const Key('route_choice_default_custom_ob-jp')));
-      await tapVisible(tester, find.byKey(const Key('routing_save')));
-      expect(saved.last.defaultOutboundId, 'ob-jp');
-      expect(saved.last.sceneOf('AI-OpenAI').outboundId, 'ob-hk');
-      expect(saved.last.sceneOf('GitHub').outboundId, 'ob-jp');
-
-      // Bind YouTube to ob-hk via MyPlanSceneRouteSheet.
-      await tapVisible(tester, find.byKey(const Key('narrow_basic_scene_YouTube')));
-      expect(find.byType(MyPlanSceneRouteSheet), findsOneWidget);
-      await tapVisible(tester, find.byKey(const Key('scene_sheet_YouTube_action_custom')));
-      await tapVisible(tester, find.byKey(const Key('scene_sheet_YouTube_outbound_ob-hk')));
-      await tapVisible(tester, find.byTooltip(currentAppLocalizations.save));
-      await tapVisible(tester, find.byKey(const Key('routing_save')));
-      expect(saved.last.sceneOf('YouTube').action, 'custom');
-      expect(saved.last.sceneOf('YouTube').outboundId, 'ob-hk');
-      expect(saved.last.sceneOf('GitHub').outboundId, 'ob-jp');
-
-      // Switch Media to direct in the list.
-      await tapVisible(tester, find.byKey(const Key('narrow_basic_scene_Media')));
-      await tapVisible(tester, find.byKey(const Key('scene_sheet_Media_action_direct')));
-      await tapVisible(tester, find.byTooltip(currentAppLocalizations.save));
-      await tapVisible(tester, find.byKey(const Key('routing_save')));
-      expect(saved.last.sceneOf('Media').action, 'direct');
-    },
-  );
-
-  testWidgets('a late save only clears matching edits after remount', (tester) async {
-    final draft = MyPlanRoutingDraft();
-    final response = Completer<bool>();
-    const base = MyPlanRoutingTree();
-    MyPlanRoutingTree? submitted;
-    Future<void> render(String page, MyPlanRoutingTree tree) async {
-      await tester.pumpWidget(TestApp(
-        wrapInProviderScope: true,
-        locale: const Locale('en'),
-        child: Scaffold(
-          title: 'Routing',
-          body: ListView(children: [
-            MyPlanRoutingTreeSection(
-              key: ValueKey(page),
-              draft: draft,
-              tree: tree,
-              nodes: const [],
-              isAdvancedMode: false,
-              onSaveTree: (next) {
-                submitted = next;
-                return response.future;
-              },
-            ),
-          ]),
-        ),
-      ));
-      await tester.pumpAndSettle();
-    }
-
-    await render('first',base);
-    await tapVisible(tester, find.byKey(const Key('route_branch_AdBlock')));
-    await tapVisible(tester, find.byKey(const Key('route_choice_AdBlock_inherit_')));
-    await tapVisible(tester, find.byKey(const Key('routing_save')));
-    expect(submitted!.sceneOf('AdBlock').action,'inherit');
-    await render('second',base);
-    await tapVisible(tester, find.byKey(const Key('route_branch_CDN')));
-    await tapVisible(tester, find.byKey(const Key('route_more')));
-    await tapVisible(tester, find.byKey(const Key('route_choice_CDN_direct_')));
-    response.complete(true);
-    await render('second',submitted!);
-    expect(find.text('Save & apply (1)'), findsOneWidget);
-    expect(find.descendant(of: find.byKey(const Key('route_branch_CDN')), matching: find.text('Local direct')), findsOneWidget);
-    await render('second', submitted!.withScene('CDN', const MyPlanSceneRoute(action: 'direct')));
-    expect(find.byKey(const Key('routing_save')),findsNothing);
-  });
-
-  testWidgets(
-    'Advanced mode allows multiple OutboundProfiles per node, adding new OutboundProfile, and clean rule outbound binding',
-    (tester) async {
-      final saved = <MyPlanRoutingTree>[];
-      var currentTree = const MyPlanRoutingTree(
-        defaultOutboundId: 'ob-jp-direct',
-        cfPolicy: MyPlanCfPolicy(
-          effectiveMode: 'opt_in',
-          globalMode: 'opt_in',
-        ),
-        outboundProfiles: [
-          MyPlanOutboundProfile(
-            id: 'ob-jp-direct',
-            name: 'JP 直连',
-            entryKind: 'managed',
-            entryId: 'edge_jp',
-            protocol: 'xhttp',
-            exitMode: 'direct',
-          ),
-          MyPlanOutboundProfile(
-            id: 'ob-jp-warp',
-            name: 'JP WARP',
-            entryKind: 'managed',
-            entryId: 'edge_jp',
-            protocol: 'mieru',
-            exitMode: 'warp',
-          ),
-        ],
-        nodeOptions: [
-          MyPlanRoutingTreeNodeOption(
-            nodeId: 'edge_jp',
-            name: 'JP Edge',
-            role: 'edge',
-            supportsWarp: true,
-          ),
-          MyPlanRoutingTreeNodeOption(
-            nodeId: 'egress_ph',
-            name: 'PH Egress',
-            role: 'egress',
-            canActAsEgress: true,
-          ),
-        ],
-      );
-      const nodes = [
-        MyPlanNodeSummary(
-          nodeId: 'edge_jp',
-          name: 'JP Edge',
-          role: 'edge',
-          healthSummary: 'good',
-        ),
-        MyPlanNodeSummary(
-          nodeId: 'egress_ph',
-          name: 'PH Egress',
-          role: 'egress',
-          healthSummary: 'good',
-        ),
-      ];
-
-      tester.view.physicalSize = const Size(420, 860);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      await tester.pumpWidget(
-        TestApp(
-          wrapInProviderScope: true,
-          locale: const Locale('zh'),
-          child: Scaffold(
-            title: 'Test',
-            body: StatefulBuilder(
-              builder: (context, setState) => ListView(
-                children: [
-                  MyPlanRoutingTreeSection(
-                    tree: currentTree,
-                    nodes: nodes,
-                    isAdvancedMode: true,
-                    onSaveTree: (next) async {
-                      saved.add(next);
-                      setState(() => currentTree = next);
-                      return true;
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('线路与分流'), findsOneWidget);
-      expect(find.byKey(const Key('routing_add_outbound_button')), findsNothing);
-      await tapVisible(tester, find.text('列表'));
-      // Folders start collapsed by default; expand them to inspect all 15 scenes.
-      for (final sceneKey in myPlanRoutingTreeSceneKeys) {
-        expect(find.byKey(Key('narrow_scene_$sceneKey')), findsNothing);
-      }
-      for (final folderId in const [
-        'basic_cn',
-        'ai_overseas',
-        'google_services',
-        'work_dev',
-        'social_media',
-      ]) {
-        await tapVisible(tester, find.byKey(Key('narrow_folder_$folderId')));
-      }
-      for (final sceneKey in myPlanRoutingTreeSceneKeys) {
-        expect(find.byKey(Key('narrow_scene_$sceneKey')), findsOneWidget);
-      }
-
-      // Saving a new route must leave pending default edits in the draft.
-      await tapVisible(tester, find.byKey(const Key('narrow_basic_scene_default')));
-      await tapVisible(tester, find.byKey(const Key('route_choice_default_custom_ob-jp-warp')));
-      expect(saved, isEmpty);
-      // Add a 3rd OutboundProfile on the same managed entry (JP -> PH Egress).
-      await tapVisible(tester, find.byKey(const Key('routing_manage_routes_button')));
-      expect(find.byKey(const Key('narrow_outbound_ob-jp-direct')), findsOneWidget);
-      expect(find.byKey(const Key('narrow_outbound_ob-jp-warp')), findsOneWidget);
-      await tapVisible(tester, find.byKey(const Key('routing_add_outbound_button')));
-      expect(find.byType(MyPlanOutboundProfileSheet), findsOneWidget);
-      await tester.enterText(
-        find.byKey(const Key('outbound_sheet_name_input')),
-        'JP -> PH 落地',
-      );
-      await tapVisible(tester, find.byKey(const Key('outbound_sheet_exit_mode')));
-      await tapVisible(tester, find.text('其他出口节点').last);
-      await tapVisible(tester, find.byKey(const Key('outbound_sheet_exit_managed_egress_ph')));
-      await tapVisible(tester, find.byTooltip(currentAppLocalizations.save));
-
-      expect(saved.last.defaultOutboundId, 'ob-jp-direct');
-      expect(find.byKey(const Key('routing_save')), findsOneWidget);
-      expect(saved.last.outboundProfiles, hasLength(3));
-      final addedOb = saved.last.outboundProfiles.last;
-      expect(addedOb.name, 'JP -> PH 落地');
-      expect(addedOb.entryId, 'edge_jp');
-      expect(addedOb.exitMode, 'egress');
-      expect(addedOb.exitId, 'egress_ph');
-
-      // Bind AI-OpenAI via MyPlanSceneRouteSheet without any inline protocol/exit controls.
-      await tapVisible(tester, find.byKey(const Key('narrow_scene_AI-OpenAI')));
-      expect(find.byType(MyPlanSceneRouteSheet), findsOneWidget);
-      expect(find.byKey(const Key('outbound_sheet_protocol')), findsNothing);
-      await tapVisible(tester, find.byKey(const Key('scene_sheet_AI-OpenAI_action_custom')));
-      await tapVisible(tester, find.byKey(Key('scene_sheet_AI-OpenAI_outbound_${addedOb.id}')));
-      await tapVisible(tester, find.byTooltip(currentAppLocalizations.save));
-
-      await tapVisible(tester, find.byKey(const Key('routing_save')));
-      expect(saved.last.defaultOutboundId, 'ob-jp-warp');
-      expect(saved.last.sceneOf('AI-OpenAI').action, 'custom');
-      expect(saved.last.sceneOf('AI-OpenAI').outboundId, addedOb.id);
-    },
-  );
 
   testWidgets('client chain keeps a legacy SS plan on an authorized edge', (tester) async {
     const entry = MyPlanNodePlanOption(
@@ -1183,7 +824,7 @@ void main() {
   });
 
   testWidgets(
-    'Highlights AI-Anthropic auto-block with error styling & reason on both canvas and sheet, and supports outbound backup ordering & cloud rule CRUD',
+    'Highlights AI-Anthropic auto-block with error styling & reason in the scene editor, and supports outbound backup ordering & cloud rule CRUD',
     (tester) async {
       final saved = <MyPlanRoutingTree>[];
       var currentTree = const MyPlanRoutingTree(
@@ -1268,7 +909,7 @@ void main() {
               builder: (context, setState) => ListView(
                 children: [
                   MyPlanRoutingTreeSection(
-                    tree: currentTree,
+                    tree: withFavorites(currentTree),
                     nodes: const [],
                     isAdvancedMode: true,
                     onSaveTree: (next) async {
@@ -1285,30 +926,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Folders start collapsed by default; expand ai_overseas to inspect AI-Anthropic.
-      expect(find.byKey(const Key('canvas_folder_ai_overseas')), findsOneWidget);
-      expect(find.byKey(const Key('canvas_scene_AI-Anthropic')), findsNothing);
-      await tapVisible(tester, find.byKey(const Key('canvas_folder_ai_overseas')));
-
-      // Auto-blocked AI-Anthropic highlights with badge + reason on desktop canvas.
-      expect(find.byKey(const Key('canvas_scene_AI-Anthropic')), findsOneWidget);
-      expect(find.text('已自动拦截'), findsOneWidget);
-      expect(
-        find.text('所选出站开启了故障转移，已自动阻止 Claude 出海'),
-        findsOneWidget,
-      );
-
-      // Opening AI-Anthropic shows MyPlanAnthropicBlockedCallout inside MyPlanSceneRouteSheet.
-      await tapVisible(tester, find.byKey(const Key('canvas_scene_AI-Anthropic')));
-      expect(
-        find.byKey(const Key('scene_sheet_AI-Anthropic_blocked_callout')),
-        findsOneWidget,
-      );
-      expect(find.text('已自动拦截 Claude'), findsOneWidget);
-      await tapVisible(tester, find.byTooltip(currentAppLocalizations.save));
-
-      // Edit OutboundProfile backup exits & reorder US Edge before SG Edge.
-      await tapVisible(tester, find.byKey(const Key('canvas_edit_outbound_ob-jp-ph')));
+      await tapVisible(tester, find.byKey(const Key('group_ai_overseas')));
+      await tapVisible(tester, find.byKey(const Key('scene_AI-Anthropic')));
+      expect(find.byType(MyPlanAnthropicBlockedCallout), findsOneWidget);
+      await tapVisible(tester, find.byKey(const Key('routing_manage_routes_button')));
+      await tapVisible(tester, find.byKey(const Key('narrow_outbound_ob-jp-ph')));
       expect(find.byType(MyPlanOutboundProfileSheet), findsOneWidget);
       final obScrollable = find.descendant(
         of: find.byType(FormPage),
@@ -1348,7 +970,7 @@ void main() {
             body: ListView(
               children: [
                 MyPlanCloudRuleSetsSection(
-                  tree: currentTree,
+                  tree: withFavorites(currentTree),
                   nodes: const [],
                   onSaveTree: (next) async {
                     saved.add(next);
@@ -1522,81 +1144,6 @@ void main() {
     },
   );
 
-  testWidgets(
-    'switches between narrow progressive tree-flow (<840px) and wide Mind-Map canvas (>=840px) without overflow',
-    (tester) async {
-      const nodes = [
-        MyPlanNodeSummary(
-          nodeId: 'edge_hk',
-          name: 'HK Edge',
-          role: 'edge',
-          healthSummary: 'good',
-        ),
-        MyPlanNodeSummary(
-          nodeId: 'egress_ph',
-          name: 'PH Egress',
-          role: 'egress',
-          healthSummary: 'good',
-        ),
-      ];
-      const tree = MyPlanRoutingTree(
-        defaultOutboundId: 'ob-hk',
-        outboundProfiles: [
-          MyPlanOutboundProfile(
-            id: 'ob-hk',
-            name: 'HK 主线',
-            entryId: 'edge_hk',
-          ),
-        ],
-      );
-
-      for (final isAdvanced in [false, true]) {
-        // Narrow viewport (< 840px)
-        tester.view.physicalSize = const Size(390, 844);
-        tester.view.devicePixelRatio = 1;
-        await tester.pumpWidget(
-          TestApp(
-            wrapInProviderScope: true,
-            locale: const Locale('zh'),
-            child: Scaffold(
-              title: 'Test',
-              body: ListView(
-                padding: const EdgeInsets.all(16),
-                children: [
-                  MyPlanRoutingTreeSection(
-                    tree: tree,
-                    nodes: nodes,
-                    isAdvancedMode: isAdvanced,
-                    onSaveTree: (_) async => true,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-
-        expect(find.byKey(const Key('route_map_vertical')), findsOneWidget);
-        expect(find.byKey(const Key('routing_mindmap_canvas')), findsNothing);
-        expect(tester.takeException(), isNull);
-
-        // The 16px padding on each side leaves 839px, then exactly 840px.
-        tester.view.physicalSize = const Size(871, 820);
-        await tester.pumpAndSettle();
-        expect(find.byKey(const Key('route_map_vertical')), findsOneWidget);
-        tester.view.physicalSize = const Size(872, 820);
-        await tester.pumpAndSettle();
-
-        expect(find.byKey(Key(isAdvanced ? 'routing_mindmap_canvas' : 'route_map_horizontal')), findsOneWidget);
-        expect(find.byKey(const Key('route_map_vertical')), findsNothing);
-        expect(tester.takeException(), isNull);
-      }
-
-      tester.view.resetPhysicalSize();
-      tester.view.resetDevicePixelRatio();
-    },
-  );
-
   testWidgets('ListItem.options labels stay within 16 display-unit budget to prevent ellipsis clipping', (
     tester,
   ) async {
@@ -1687,7 +1234,7 @@ void main() {
   });
 
   testWidgets(
-    'displays node ping and traffic percentage without overflow on mindmap canvas, narrow tree, and MyPlanNodesSheet',
+    'displays node ping and traffic percentage without overflow on favorites, and MyPlanNodesSheet',
     (tester) async {
       const telemetryNodes = [
         MyPlanNodeSummary(
@@ -1736,7 +1283,7 @@ void main() {
         ],
       );
 
-      // Wide desktop mindmap canvas
+      // Wide desktop route editor
       tester.view.physicalSize = const Size(1080, 820);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -1751,7 +1298,7 @@ void main() {
               padding: const EdgeInsets.all(16),
               children: [
                 MyPlanRoutingTreeSection(
-                  tree: tree,
+                  tree: withFavorites(tree),
                   nodes: telemetryNodes,
                   isAdvancedMode: true,
                   onSaveTree: (_) async => true,
@@ -1762,11 +1309,6 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-
-      expect(find.byKey(const Key('routing_mindmap_canvas')), findsOneWidget);
-      expect(find.text('延迟 42 ms / 流量 24%'), findsOneWidget);
-      expect(find.text('延迟 85 ms / 流量 50%'), findsOneWidget);
-      expect(tester.takeException(), isNull);
 
       // Narrow mobile tree view
       tester.view.physicalSize = const Size(390, 844);
@@ -1796,7 +1338,7 @@ void main() {
   );
 
   testWidgets(
-    'applies 3-tier threshold colors and protection badges on mindmap canvas, narrow tree, and MyPlanNodesSheet',
+    'applies 3-tier threshold colors and protection badges on favorites, and MyPlanNodesSheet',
     (tester) async {
       const tieredNodes = [
         MyPlanNodeSummary(
@@ -1898,7 +1440,7 @@ void main() {
         return null;
       }
 
-      // Desktop mindmap canvas
+      // Desktop route editor
       tester.view.physicalSize = const Size(1080, 820);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -1913,7 +1455,7 @@ void main() {
               padding: const EdgeInsets.all(16),
               children: [
                 MyPlanRoutingTreeSection(
-                  tree: tree,
+                  tree: withFavorites(tree),
                   nodes: tieredNodes,
                   isAdvancedMode: true,
                   onSaveTree: (_) async => true,
@@ -1925,16 +1467,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final canvasCtx = tester.element(find.byKey(const Key('routing_mindmap_canvas')));
-      final cs = canvasCtx.colorScheme;
-      expect(spanColorOf('流量 45%'), cs.onSurfaceVariant);
-      expect(spanColorOf('流量 75%'), cs.warning);
-      expect(spanColorOf('流量 95%'), cs.error);
-      expect(spanColorOf('流量 50%'), cs.error);
-      expect(find.text('熔断'), findsOneWidget);
-      expect(find.text('限速'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-
+      final cs = tester.element(find.byKey(const Key('routing_manage_routes_button'))).colorScheme;
       // Narrow mobile tree view (360px)
       tester.view.physicalSize = const Size(360, 800);
       await tester.pumpAndSettle();
@@ -1962,395 +1495,6 @@ void main() {
       expect(find.text('熔断'), findsOneWidget);
       expect(find.text('限速'), findsOneWidget);
       expect(find.byType(MyPlanNodeTelemetryText), findsNWidgets(4));
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
-    'routing folders start all-collapsed, persist across rebuilds/re-mounts via SharedPreferences, and fall back to {} on corrupt payloads',
-    (tester) async {
-      const tree = MyPlanRoutingTree(
-        defaultOutboundId: 'ob-hk',
-        outboundProfiles: [
-          MyPlanOutboundProfile(
-            id: 'ob-hk',
-            name: 'HK 主线',
-            entryId: 'edge_hk',
-          ),
-        ],
-        customRuleGroups: [
-          MyPlanCustomRuleGroup(
-            id: 'corp',
-            name: 'Corp',
-            format: 'srs',
-            behavior: 'domain',
-            url: 'https://rules.example.com/corp.srs',
-          ),
-        ],
-      );
-      const nodes = [
-        MyPlanNodeSummary(
-          nodeId: 'edge_hk',
-          name: 'HK Edge',
-          role: 'edge',
-          healthSummary: 'good',
-        ),
-      ];
-
-      tester.view.physicalSize = const Size(1080, 860);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      // 1. Fresh launch -> all 6 folders collapsed by default.
-      final container1 = ProviderContainer();
-      addTearDown(container1.dispose);
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container1,
-          child: TestApp(
-            locale: const Locale('zh'),
-            child: Scaffold(
-              title: 'Test',
-              body: ListView(
-                children: [
-                  MyPlanRoutingTreeSection(
-                    tree: tree,
-                    nodes: nodes,
-                    isAdvancedMode: true,
-                    onSaveTree: (_) async => true,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      for (final folderId in kMyPlanRoutingFolderIds) {
-        expect(find.byKey(Key('canvas_folder_$folderId')), findsOneWidget);
-      }
-      expect(find.byKey(const Key('canvas_scene_AdBlock')), findsNothing);
-      expect(find.byKey(const Key('canvas_scene_AI-OpenAI')), findsNothing);
-      expect(find.byKey(const Key('canvas_custom_rule_corp')), findsNothing);
-      expect(container1.read(myPlanRoutingExpandedGroupsProvider), isEmpty);
-
-      // 2. Toggle two groups -> updates provider + persists JSON array to SharedPreferences.
-      await tapVisible(tester, find.byKey(const Key('canvas_folder_ai_overseas')));
-      await tapVisible(tester, find.byKey(const Key('canvas_folder_custom_rules')));
-      expect(find.byKey(const Key('canvas_scene_AI-OpenAI')), findsOneWidget);
-      expect(find.byKey(const Key('canvas_custom_rule_corp')), findsOneWidget);
-      expect(
-        container1.read(myPlanRoutingExpandedGroupsProvider),
-        {'ai_overseas', 'custom_rules'},
-      );
-
-      final prefs = await SharedPreferences.getInstance();
-      final stored = prefs.getString(myPlanRoutingExpandedGroupsPrefKey);
-      expect(stored, isNotNull);
-      expect(jsonDecode(stored!), ['ai_overseas', 'custom_rules']);
-
-      // 3. Simulated tab switch (unmount & remount in same ProviderContainer) restores immediately.
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container1,
-          child: const TestApp(
-            locale: Locale('zh'),
-            child: SizedBox.shrink(),
-          ),
-        ),
-      );
-      await tester.pump();
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container1,
-          child: TestApp(
-            locale: const Locale('zh'),
-            child: Scaffold(
-              title: 'Test',
-              body: ListView(
-                children: [
-                  MyPlanRoutingTreeSection(
-                    tree: tree,
-                    nodes: nodes,
-                    isAdvancedMode: true,
-                    onSaveTree: (_) async => true,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-      // Synchronous frame 0 before settle: already restored from Riverpod mirror.
-      expect(
-        container1.read(myPlanRoutingExpandedGroupsProvider),
-        {'ai_overseas', 'custom_rules'},
-      );
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('canvas_scene_AI-OpenAI')), findsOneWidget);
-      expect(find.byKey(const Key('canvas_custom_rule_corp')), findsOneWidget);
-
-      // 4. Cold restart (fresh ProviderContainer) restores from SharedPreferences.
-      final container2 = ProviderContainer();
-      addTearDown(container2.dispose);
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container2,
-          child: TestApp(
-            locale: const Locale('zh'),
-            child: Scaffold(
-              title: 'Test',
-              body: ListView(
-                children: [
-                  MyPlanRoutingTreeSection(
-                    tree: tree,
-                    nodes: nodes,
-                    isAdvancedMode: true,
-                    onSaveTree: (_) async => true,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(
-        container2.read(myPlanRoutingExpandedGroupsProvider),
-        {'ai_overseas', 'custom_rules'},
-      );
-      expect(find.byKey(const Key('canvas_scene_AI-OpenAI')), findsOneWidget);
-
-      // 5. Corrupt / abnormal SharedPreferences payloads fall back to {} and self-heal.
-      expect(parseValidMyPlanExpandedGroups('not-json'), isNull);
-      expect(parseValidMyPlanExpandedGroups('{"a":1}'), isNull);
-      expect(parseValidMyPlanExpandedGroups('["ai_overseas","bogus"]'), isNull);
-      expect(parseValidMyPlanExpandedGroups('[123]'), isNull);
-      expect(parseValidMyPlanExpandedGroups(42), isNull);
-      expect(parseValidMyPlanExpandedGroups(const ['ai_overseas']), isNull);
-
-      SharedPreferences.setMockInitialValues({
-        myPlanRoutingExpandedGroupsPrefKey: '["ai_overseas","unknown_folder"]',
-      });
-      final containerCorrupt = ProviderContainer();
-      addTearDown(containerCorrupt.dispose);
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: containerCorrupt,
-          child: TestApp(
-            locale: const Locale('zh'),
-            child: Scaffold(
-              title: 'Test',
-              body: ListView(
-                children: [
-                  MyPlanRoutingTreeSection(
-                    tree: tree,
-                    nodes: nodes,
-                    isAdvancedMode: true,
-                    onSaveTree: (_) async => true,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(containerCorrupt.read(myPlanRoutingExpandedGroupsProvider), isEmpty);
-      expect(find.byKey(const Key('canvas_scene_AI-OpenAI')), findsNothing);
-      final healedPrefs = await SharedPreferences.getInstance();
-      expect(healedPrefs.getString(myPlanRoutingExpandedGroupsPrefKey), '[]');
-
-      // 6. Storage exception falls back cleanly to {}.
-      final containerError = ProviderContainer(
-        overrides: [
-          myPlanRoutingPreferencesLoaderProvider.overrideWithValue(
-            () async => throw StateError('disk failure'),
-          ),
-        ],
-      );
-      addTearDown(containerError.dispose);
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: containerError,
-          child: TestApp(
-            locale: const Locale('zh'),
-            child: Scaffold(
-              title: 'Test',
-              body: ListView(
-                children: [
-                  MyPlanRoutingTreeSection(
-                    tree: tree,
-                    nodes: nodes,
-                    isAdvancedMode: true,
-                    onSaveTree: (_) async => true,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(containerError.read(myPlanRoutingExpandedGroupsProvider), isEmpty);
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
-    'map handles empty routes and advanced canvas traces multi-hop focus',
-    (tester) async {
-      tester.view.physicalSize = const Size(1160, 880);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      // Empty routes leave inherited destinations visibly unconfigured.
-      await tester.pumpWidget(
-        TestApp(
-          wrapInProviderScope: true,
-          locale: const Locale('zh'),
-          child: Scaffold(
-            title: 'Test',
-            body: ListView(
-              children: [
-                MyPlanRoutingTreeSection(
-                  tree: const MyPlanRoutingTree(),
-                  nodes: const [],
-                  isAdvancedMode: false,
-                  onSaveTree: (_) async => true,
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.byKey(const Key('route_map_horizontal')),findsOneWidget);
-      expect(find.byKey(const Key('route_branch_default')),findsOneWidget);
-      expect(find.text('暂无线路'),findsWidgets);
-      expect(find.text('拦截'),findsOneWidget);
-      expect(find.byKey(const Key('narrow_admin_managed_summary')),findsOneWidget);
-      expect(tester.takeException(),isNull);
-
-      double opacityOfCard(Key key) {
-        final animated = tester.widget<AnimatedOpacity>(
-          find
-              .ancestor(
-                of: find.byKey(key),
-                matching: find.byType(AnimatedOpacity),
-              )
-              .first,
-        );
-        return animated.opacity;
-      }
-
-      // 2. Advanced mode with multiple outbounds & exits -> column headers + click-to-focus multi-hop tracing.
-      const advancedTree = MyPlanRoutingTree(
-        defaultOutboundId: 'ob-hk',
-        outboundProfiles: [
-          MyPlanOutboundProfile(
-            id: 'ob-hk',
-            name: 'HK 主线',
-            entryId: 'edge_hk',
-            exitMode: 'warp',
-          ),
-          MyPlanOutboundProfile(
-            id: 'ob-jp',
-            name: 'JP 落地',
-            entryId: 'edge_jp',
-            exitMode: 'egress',
-            exitKind: 'managed',
-            exitId: 'egress_ph',
-          ),
-        ],
-        scenes: {
-          'AI-OpenAI': MyPlanSceneRoute(action: 'custom', outboundId: 'ob-jp'),
-        },
-        nodeOptions: [
-          MyPlanRoutingTreeNodeOption(
-            nodeId: 'edge_hk',
-            name: 'HK Edge',
-            role: 'edge',
-            supportsWarp: true,
-          ),
-          MyPlanRoutingTreeNodeOption(
-            nodeId: 'edge_jp',
-            name: 'JP Edge',
-            role: 'edge',
-          ),
-          MyPlanRoutingTreeNodeOption(
-            nodeId: 'egress_ph',
-            name: 'PH Egress',
-            role: 'egress',
-            canActAsEgress: true,
-          ),
-        ],
-      );
-
-      await tester.pumpWidget(
-        TestApp(
-          wrapInProviderScope: true,
-          locale: const Locale('zh'),
-          child: Scaffold(
-            title: 'Test',
-            body: ListView(
-              children: [
-                MyPlanRoutingTreeSection(
-                  tree: advancedTree,
-                  nodes: const [],
-                  isAdvancedMode: true,
-                  onSaveTree: (_) async => true,
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('场景分组'), findsOneWidget);
-      expect(find.text('线路与去向'), findsOneWidget);
-      expect(find.text('出口去向'), findsOneWidget);
-
-      // Expand all groups and tap PH Egress target card to pin multi-hop focus.
-      await tapVisible(tester, find.byKey(const Key('routing_expand_all')));
-      await tapVisible(tester, find.byKey(const Key('canvas_target_managed_egress_ph')));
-
-      // Multi-hop path: AI-OpenAI -> ob-jp -> PH Egress are all 1.0; ob-hk, WARP, and YouTube dim to 0.35.
-      expect(opacityOfCard(const Key('canvas_target_managed_egress_ph')), 1.0);
-      expect(opacityOfCard(const Key('canvas_outbound_ob-jp')), 1.0);
-      expect(opacityOfCard(const Key('canvas_scene_AI-OpenAI')), 1.0);
-      expect(opacityOfCard(const Key('canvas_outbound_ob-hk')), closeTo(0.35, 0.01));
-      expect(opacityOfCard(const Key('canvas_target_warp')), closeTo(0.35, 0.01));
-      expect(opacityOfCard(const Key('canvas_scene_YouTube')), closeTo(0.35, 0.01));
-
-      // Tapping the same pinned exit card clears focus.
-      await tapVisible(tester, find.byKey(const Key('canvas_target_managed_egress_ph')));
-      expect(opacityOfCard(const Key('canvas_outbound_ob-hk')), 1.0);
-      expect(opacityOfCard(const Key('canvas_target_warp')), 1.0);
-
-      // 3. Dynamic barycenter layout moves connected downstream cards down when folders expand,
-      // and window resize cleanly re-measures anchors without overflow.
-      final obJpYExpanded = tester.getCenter(find.byKey(const Key('canvas_outbound_ob-jp'))).dy;
-      final egressPhYExpanded = tester.getCenter(find.byKey(const Key('canvas_target_managed_egress_ph'))).dy;
-      // With all folders expanded and AI-OpenAI inside ai_overseas bound to ob-jp -> egress_ph,
-      // ob-jp & egress_ph align dynamically below ob-hk / WARP instead of sitting statically at y=0.
-      expect(
-        obJpYExpanded,
-        greaterThan(tester.getCenter(find.byKey(const Key('canvas_outbound_ob-hk'))).dy),
-      );
-      expect(
-        egressPhYExpanded,
-        greaterThan(tester.getCenter(find.byKey(const Key('canvas_target_warp'))).dy),
-      );
-
-      tester.view.physicalSize = const Size(900, 760);
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('routing_mindmap_canvas')), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -2427,134 +1571,6 @@ void main() {
       for (final footer in footers) {
         expect(footer.last, isTrue);
       }
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
-    'mindmap hides Cloudflare WARP when no node supports WARP and shows it when a node supports WARP',
-    (tester) async {
-      tester.view.physicalSize = const Size(1160, 880);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      // 1. Zero nodes -> Cloudflare WARP MUST NOT render.
-      await tester.pumpWidget(
-        TestApp(
-          wrapInProviderScope: true,
-          locale: const Locale('zh'),
-          child: Scaffold(
-            title: 'Test',
-            body: ListView(
-              children: [
-                MyPlanRoutingTreeSection(
-                  tree: const MyPlanRoutingTree(),
-                  nodes: const [],
-                  isAdvancedMode: true,
-                  onSaveTree: (_) async => true,
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.byKey(const Key('canvas_target_direct')), findsOneWidget);
-      expect(find.byKey(const Key('canvas_target_warp')), findsNothing);
-      expect(find.text('Cloudflare WARP'), findsNothing);
-
-      // 2. Only non-WARP managed nodes & external nodes -> Cloudflare WARP MUST NOT render.
-      const nonWarpTree = MyPlanRoutingTree(
-        defaultOutboundId: 'ob-jp',
-        outboundProfiles: [
-          MyPlanOutboundProfile(
-            id: 'ob-jp',
-            name: 'JP 直连',
-            entryId: 'edge_jp',
-            exitMode: 'direct',
-          ),
-        ],
-        nodeOptions: [
-          MyPlanRoutingTreeNodeOption(
-            nodeId: 'edge_jp',
-            name: 'JP Edge',
-            role: 'edge',
-            supportsWarp: false,
-          ),
-        ],
-        externalNodes: [
-          MyPlanExternalNode(
-            id: 'ext_sg',
-            name: 'SG Custom',
-            protocol: 'vless',
-            server: 'sg.example.com',
-            port: 443,
-            canActAsEgress: true,
-          ),
-        ],
-      );
-      await tester.pumpWidget(
-        TestApp(
-          wrapInProviderScope: true,
-          locale: const Locale('zh'),
-          child: Scaffold(
-            title: 'Test',
-            body: ListView(
-              children: [
-                MyPlanRoutingTreeSection(
-                  tree: nonWarpTree,
-                  nodes: const [],
-                  isAdvancedMode: true,
-                  onSaveTree: (_) async => true,
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.byKey(const Key('canvas_target_direct')), findsOneWidget);
-      expect(find.byKey(const Key('canvas_target_external_ext_sg')), findsOneWidget);
-      expect(find.byKey(const Key('canvas_target_warp')), findsNothing);
-      expect(find.text('Cloudflare WARP'), findsNothing);
-
-      // 3. Managed node with supportsWarp: true -> Cloudflare WARP IS rendered.
-      const warpTree = MyPlanRoutingTree(
-        nodeOptions: [
-          MyPlanRoutingTreeNodeOption(
-            nodeId: 'edge_jp',
-            name: 'JP Edge',
-            role: 'edge',
-            supportsWarp: true,
-          ),
-        ],
-      );
-      await tester.pumpWidget(
-        TestApp(
-          wrapInProviderScope: true,
-          locale: const Locale('zh'),
-          child: Scaffold(
-            title: 'Test',
-            body: ListView(
-              children: [
-                MyPlanRoutingTreeSection(
-                  tree: warpTree,
-                  nodes: const [],
-                  isAdvancedMode: true,
-                  onSaveTree: (_) async => true,
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.byKey(const Key('canvas_target_warp')), findsOneWidget);
-      expect(find.text('Cloudflare WARP'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

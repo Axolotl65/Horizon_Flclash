@@ -112,10 +112,7 @@ void main() {
       expect(reparsed, tree);
       expect(reparsed.hashCode, tree.hashCode);
 
-      final putJson = tree.toPutJson();
-      expect(putJson.containsKey('node_options'), isFalse);
-      final encodedProfile =
-          (putJson['outbound_profiles'] as List).single as Map;
+      final encodedProfile = tree.outboundProfiles.single.toJson();
       expect(encodedProfile['xhttp_transport'], {
         'preset': 'custom',
         'split': true,

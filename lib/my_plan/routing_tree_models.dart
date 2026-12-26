@@ -2058,7 +2058,7 @@ class MyPlanRoutingTree {
     );
   }
 
-  Map<String, Object?> toPutJson() => {
+  Map<String, Object?> toJson() => {
     'default_outbound_id': defaultOutboundId,
     'cf_policy': cfPolicy.toJson(),
     'outbound_profiles': [for (final ob in outboundProfiles) ob.toJson()],
@@ -2067,10 +2067,6 @@ class MyPlanRoutingTree {
       'custom_rule_groups': [
         for (final group in customRuleGroups) group.toJson(),
       ],
-  };
-
-  Map<String, Object?> toJson() => {
-    ...toPutJson(),
     if (preferences != null) 'preferences': preferences!.json,
     if (routingSource != null) 'routing_source': routingSource,
     if (effectiveDefaultProtocol != null)
@@ -2121,89 +2117,6 @@ class MyPlanRoutingTree {
       anthropicGuard: anthropicGuard ?? this.anthropicGuard,
       updatedAt: updatedAt ?? this.updatedAt,
     );
-  }
-
-  MyPlanRoutingTree withDefaultOutbound(String outboundId) {
-    return copyWith(defaultOutboundId: outboundId.trim());
-  }
-
-  MyPlanRoutingTree withOutboundProfile(
-    MyPlanOutboundProfile profile, {
-    bool setAsDefault = false,
-  }) {
-    final next = List<MyPlanOutboundProfile>.from(outboundProfiles);
-    final idx = next.indexWhere((item) => item.id == profile.id);
-    if (idx >= 0) {
-      next[idx] = profile;
-    } else {
-      next.add(profile);
-    }
-    final nextDefault = setAsDefault || defaultOutboundId.trim().isEmpty
-        ? profile.id
-        : defaultOutboundId;
-    return copyWith(defaultOutboundId: nextDefault, outboundProfiles: next);
-  }
-
-  MyPlanRoutingTree withoutOutboundProfile(String outboundId) {
-    final target = outboundId.trim();
-    final nextOutbounds = [
-      for (final ob in outboundProfiles)
-        if (ob.id != target) ob,
-    ];
-    var nextDefault = defaultOutboundId;
-    if (nextDefault == target) {
-      nextDefault = nextOutbounds.isNotEmpty ? nextOutbounds.first.id : '';
-    }
-    final nextScenes = <String, MyPlanSceneRoute>{};
-    for (final key in orderedSceneKeys) {
-      final route = sceneOf(key);
-      if (route.action == 'custom' && route.outboundId == target) {
-        nextScenes[key] = const MyPlanSceneRoute(action: 'inherit');
-      } else {
-        nextScenes[key] = route;
-      }
-    }
-    final nextGroups = [
-      for (final group in customRuleGroups)
-        if (group.action == 'custom' && group.outboundId == target)
-          group.copyWith(action: 'inherit', outboundId: '')
-        else
-          group,
-    ];
-    return copyWith(
-      defaultOutboundId: nextDefault,
-      outboundProfiles: nextOutbounds,
-      scenes: nextScenes,
-      customRuleGroups: nextGroups,
-    );
-  }
-
-  MyPlanRoutingTree withScene(String sceneKey, MyPlanSceneRoute route) {
-    final nextScenes = <String, MyPlanSceneRoute>{
-      for (final key in orderedSceneKeys) key: sceneOf(key),
-      sceneKey: route,
-    };
-    return copyWith(scenes: nextScenes);
-  }
-
-  MyPlanRoutingTree withNormalScenesSimpleUpdate(
-    Iterable<String> targetSceneKeys, {
-    required String action,
-    String? outboundId,
-  }) {
-    final nextAction = MyPlanSceneRoute.normalizeAction(action);
-    final nextScenes = <String, MyPlanSceneRoute>{
-      for (final key in orderedSceneKeys) key: sceneOf(key),
-    };
-    for (final sceneKey in targetSceneKeys) {
-      nextScenes[sceneKey] = nextAction == 'custom'
-          ? MyPlanSceneRoute(
-              action: 'custom',
-              outboundId: (outboundId ?? '').trim(),
-            )
-          : MyPlanSceneRoute(action: nextAction);
-    }
-    return copyWith(scenes: nextScenes);
   }
 
   MyPlanRoutingTree withCustomRuleGroup(MyPlanCustomRuleGroup group) {

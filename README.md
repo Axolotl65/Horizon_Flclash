@@ -8,7 +8,7 @@
 
 全部 Horizon 业务能力与测试集中收口在以下目录及独立测试文件中：
 
-- `lib/my_plan/`：Horizon 账户会话与引导（`bootstrap.dart`）、设备信任与自动清理（`device_trust.dart`）、配置完整度校验（`profile_integrity.dart`）、动态自动排版分流思维导图（`routing_tree_view.dart`、`routing_mindmap_canvas.dart`）、出站与外部节点管理（`routing_outbound_sheets.dart`）、低流量 Cloudflare 优选（`cf_optimizer.dart`、`cf_optimizer_sheet.dart`）、本机端口与叠加编译（`ports.dart`、`port_state.dart`、`profile_overlay.dart`）、STUN/DNS 隐私自检（`privacy_probe.dart`）、Horizon 更新桥接（`update_bridge.dart`）及独立本地化文案（`l10n.dart`、`routing_strings.dart`、`profile_strings.dart`）
+- `lib/my_plan/`：Horizon 账户会话与引导（`bootstrap.dart`）、设备信任与自动清理（`device_trust.dart`）、配置完整度校验（`profile_integrity.dart`）、线路偏好与分流导图、列表（`routing_tree_view.dart`、`route_composer.dart`、`route_map.dart`）、出站与外部节点管理（`routing_outbound_sheets.dart`）、低流量 Cloudflare 优选（`cf_optimizer.dart`、`cf_optimizer_sheet.dart`）、本机端口与叠加编译（`ports.dart`、`port_state.dart`、`profile_overlay.dart`）、STUN/DNS 隐私自检（`privacy_probe.dart`）、Horizon 更新桥接（`update_bridge.dart`）及独立本地化文案（`l10n.dart`、`routing_strings.dart`、`profile_strings.dart`）
 - `test/my_plan/`：对应的单元测试与组件测试套件
 - `core/my_plan_profile_base_test.go`：Go Core 层配置叠加、CF 优选覆盖与私有网段防环路保护的独立单元测试
 
@@ -98,9 +98,9 @@
 
 默认分支 `horizon` 从独立源码快照开始，维护定制功能和发布。`main` 保留原有历史供参考。后续按需移植源码，不同步上游 Git 历史。开发前用 `git submodule update --init --recursive` 准备固定依赖。涉及内核布局变更的上游版本需单独评估。
 
-当前定制版本为 `0.9.5-horizon.11`。在 Actions 的 build 工作流选择 `horizon`，使用与 pubspec.yaml 对应的未占用标签 `v0.9.5-horizon.11`。标签由工作流创建。常规推送不会发版。
+当前定制版本为 `0.9.5-horizon.12`。在 Actions 的 build 工作流选择 `horizon`，使用与 pubspec.yaml 对应的未占用标签 `v0.9.5-horizon.12`。标签由工作流创建。常规推送不会发版。
 
-使用 Horizon 配置时，首页集中展示线路、分流和订阅状态，配置页按来源分组。普通模式可指定出口，进阶模式可组合入口、接入方式和出口。支持逐段偏好的服务端可使用 `route_composer.dart` 与 `route_map.dart` 提供的导图和列表，两种视图共用 `route_preferences.dart` 草稿。旧版服务端保留原有编辑流程。
+使用 Horizon 配置时，首页集中展示线路、分流和订阅状态，配置页按来源分组。普通模式可指定出口，进阶模式可组合入口、接入方式和出口。导图和列表共用 `route_preferences.dart` 草稿。个人线路编辑要求服务端返回已解析的逐段偏好，保存时通过 PATCH 提交带版本的变更。服务端缺少偏好时，线路页提示加载失败并提供重试。普通订阅继续使用上游流程。
 
 | 平台 | 默认安装包 |
 |---|---|
@@ -109,7 +109,9 @@
 | Linux amd64 | AppImage |
 | macOS arm64 | DMG |
 
-四端资产汇入同一份草稿，经清单与校验和核对后发布。失败时先检查草稿和已有资产。Android 构建要求在仓库 Secrets 配置 KEYSTORE、KEY_ALIAS、STORE_PASSWORD 和 KEY_PASSWORD，从 `v0.9.5-horizon.6` 开始使用独立的长期签名，密钥库为 PKCS12 格式。发布前核对证书和每份 APK 的签名指纹。从使用旧签名的版本更新时，请先备份配置，卸载旧应用后再安装新版。macOS 临时签名包未公证。Codemagic 只导出手动构建的备用安装包，不上传至 GitHub。Android 构建号随工作流运行序号递增。
+选择 `platform=all` 并开启 `local_macos_draft` 时，工作流只将 Android、Windows 和 Linux 安装包及分平台清单上传到草稿。使用同一提交、标签和构建号在本机打包 macOS，补齐 DMG 与分平台清单，再用 `tool/merge_release_manifest.py finalize` 汇总核验，确认后手动发布。
+
+默认情况下，四端资产汇入同一份草稿，经清单与校验和核对后发布。失败时先检查草稿和已有资产。Android 构建要求在仓库 Secrets 配置 KEYSTORE、KEY_ALIAS、STORE_PASSWORD 和 KEY_PASSWORD，从 `v0.9.5-horizon.6` 开始使用独立的长期签名，密钥库为 PKCS12 格式。发布前核对证书和每份 APK 的签名指纹。从使用旧签名的版本更新时，请先备份配置，卸载旧应用后再安装新版。macOS 临时签名包未公证。Codemagic 只导出手动构建的备用安装包，不上传至 GitHub。Android 构建号随工作流运行序号递增。
 
 ## 上游致谢与协议
 
