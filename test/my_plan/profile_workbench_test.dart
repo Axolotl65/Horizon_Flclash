@@ -446,6 +446,12 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> chooseProfileAction(WidgetTester tester, String label) async {
+    await tapVisible(tester, find.byKey(const ValueKey('my_plan_profile_menu')));
+    await tester.tap(find.text(label).last);
+    await tester.pumpAndSettle();
+  }
+
   testWidgets('basic mode hides workbench and guide card, then unlocks advanced profile workbench via settings confirmation dialog', (tester) async {
     final repo = _FakeMainRepository(
       workspaceMode: 'basic',
@@ -620,6 +626,8 @@ void main() {
       ),
     );
 
+    expect(find.text('2 条规则 · 已同步'), findsOneWidget);
+    expect(find.text('复制 JSON'), findsNothing);
     // 切换 Profile 胶囊：从默认切到办公，再切回默认
     await tapVisible(tester, find.byKey(const ValueKey('my_plan_profile_pill_work')));
     expect(
@@ -696,12 +704,12 @@ void main() {
     expect(profileRepo.updatedProfiles, hasLength(1));
 
     // 复制 JSON 分享
-    await tapVisible(tester, find.byKey(const ValueKey('my_plan_profile_share_btn')));
+    await chooseProfileAction(tester, '复制 JSON');
     expect(clipboardText, contains('"slug": "default"'));
     expect(clipboardText, contains('"ssh"'));
 
     // 导入 JSON（先验证错误提示，再导入成功）
-    await tapVisible(tester, find.byKey(const ValueKey('my_plan_profile_import_btn')));
+    await chooseProfileAction(tester, '导入 JSON');
     await tester.enterText(
       find.byKey(const ValueKey('my_plan_import_json_input')),
       '{bad',
@@ -844,7 +852,7 @@ void main() {
     }
 
     // 1) 新建 Profile 表单：超过 64 字符的 name 必须在客户端本地直接拦下；随后后端返回 409 时必须暴露错误且不能降级为本地创建
-    await tapVisible(tester, find.byKey(const ValueKey('my_plan_profile_new_btn')));
+    await chooseProfileAction(tester, '新建');
     await tester.enterText(
       find.byKey(const ValueKey('my_plan_create_profile_name')),
       List.filled(65, '测').join(),
@@ -895,7 +903,7 @@ void main() {
   ]
 }
 ''';
-    await tapVisible(tester, find.byKey(const ValueKey('my_plan_profile_import_btn')));
+    await chooseProfileAction(tester, '导入 JSON');
     await tester.enterText(
       find.byKey(const ValueKey('my_plan_import_json_input')),
       missingIdImport,
@@ -913,7 +921,7 @@ void main() {
 
     // 3) 同一份缺 id 的 JSON 在服务端恢复后可成功导入并自动生成 local-no-id-import 与 rule-1
     profileRepo.importErrorBuilder = null;
-    await tapVisible(tester, find.byKey(const ValueKey('my_plan_profile_import_btn')));
+    await chooseProfileAction(tester, '导入 JSON');
     await tester.enterText(
       find.byKey(const ValueKey('my_plan_import_json_input')),
       missingIdImport,
@@ -934,7 +942,7 @@ void main() {
       'error': 'routing_profile_conflict',
       'message': '当前 Profile 正在被引用，无法删除',
     });
-    await tapVisible(tester, find.byKey(const ValueKey('my_plan_profile_delete_btn')));
+    await chooseProfileAction(tester, '删除');
     await tester.tap(find.text('删除').last);
     await tester.pumpAndSettle();
 
@@ -945,7 +953,7 @@ void main() {
       'error': 'invalid_user_token',
       'message': '登录凭证无效',
     });
-    await tapVisible(tester, find.byKey(const ValueKey('my_plan_profile_delete_btn')));
+    await chooseProfileAction(tester, '删除');
     await tester.tap(find.text('删除').last);
     await tester.pumpAndSettle();
     expect(find.text(MyPlanL10n.current.sessionExpired), findsOneWidget);
@@ -955,7 +963,7 @@ void main() {
       requestOptions: RequestOptions(path: '/api/v1/user/routing-profiles'),
       type: DioExceptionType.connectionError,
     );
-    await tapVisible(tester, find.byKey(const ValueKey('my_plan_profile_new_btn')));
+    await chooseProfileAction(tester, '新建');
     await tester.enterText(
       find.byKey(const ValueKey('my_plan_create_profile_name')),
       '离线新建',
@@ -969,7 +977,7 @@ void main() {
 
     expect(find.text('已在本地创建（待云端恢复后同步）'), findsOneWidget);
     expect(find.byKey(const ValueKey('my_plan_profile_pill_offline-created')), findsOneWidget);
-    expect(find.text('离线缓存'), findsOneWidget);
+    expect(find.textContaining('离线缓存'), findsOneWidget);
 
     // 5.1) 云端同步遇到 400 校验错误时暴露后端 message；导入遇到 503 服务端故障时安全降级本地缓存
     profileRepo.updateErrorBuilder = (_, _) => httpError(400, {
@@ -992,7 +1000,7 @@ void main() {
   "rules": []
 }
 ''';
-    await tapVisible(tester, find.byKey(const ValueKey('my_plan_profile_import_btn')));
+    await chooseProfileAction(tester, '导入 JSON');
     await tester.enterText(
       find.byKey(const ValueKey('my_plan_import_json_input')),
       offline503Import,

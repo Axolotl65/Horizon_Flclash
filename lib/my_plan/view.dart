@@ -21,6 +21,7 @@ import 'cf_optimizer.dart';
 import 'cf_selection.dart';
 import 'deployment_trial.dart';
 import 'deployment_trial_widget.dart';
+import 'device_nodes.dart';
 import 'device_trust.dart';
 import 'forms.dart';
 import 'l10n.dart';
@@ -28,7 +29,7 @@ import 'models.dart';
 import 'plan_sections.dart';
 import 'port_state.dart';
 import 'ports.dart';
-import 'privacy_probe.dart';
+import 'privacy_schedule.dart';
 import 'profile_api.dart';
 import 'profile_integrity.dart';
 import 'profile_models.dart';
@@ -84,9 +85,6 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
   var _externalNodesMutated = false;
   var _loginAttempt = 0;
   String? _hydratedProfilesSessionKey;
-  Timer? _backgroundProbeTimer;
-  String? _backgroundProbeSignature;
-  var _backgroundProbeRunning = false;
   CancelToken? _loginCancelToken;
 
   @override
@@ -177,8 +175,6 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _backgroundProbeTimer?.cancel();
-    _backgroundProbeTimer = null;
     _loginAttempt++;
     _loginCancelToken?.cancel();
     _passwordController.clear();
@@ -421,12 +417,6 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     });
   }
 
-  void _clearBackgroundProbeSchedule() {
-    _backgroundProbeTimer?.cancel();
-    _backgroundProbeTimer = null;
-    _backgroundProbeSignature = null;
-  }
-
   Future<void> _exitPreviousTrial(ProviderContainer container) async {
     try {
       final active = await container.read(activeTrialProvider.future);
@@ -458,7 +448,6 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     final hadSession = ref.read(myPlanSessionProvider) != null;
     final shouldWipeUntrusted = !_trustDevice && hadSession;
     final container = ProviderScope.containerOf(context, listen: false);
-    _clearBackgroundProbeSchedule();
     _loginAttempt++;
     _loginCancelToken?.cancel();
     _loginCancelToken = null;
@@ -754,9 +743,6 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
   ) async {
     if (_isSyncing) return;
     ref.read(myPlanLocalWorkspaceModeProvider.notifier).setMode(mode);
-    if (mode != 'advanced') {
-      _clearBackgroundProbeSchedule();
-    }
     setState(() {
       if (mode != 'advanced' &&
           (_activeTab == MyPlanTab.rules || _activeTab == MyPlanTab.privacy)) {
@@ -1091,7 +1077,6 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         }
       }
       if (next == null && previous != null) {
-        _clearBackgroundProbeSchedule();
         _hydratedProfilesSessionKey = null;
       }
       if (next != null && next != previous) {
@@ -1238,14 +1223,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     );
   }
 
-  String _chainSubtitle(
-    MyPlanL10n myPlanL10n,
-    MyPlanClientChain? chain,
-    List<MyPlanNodePlans> nodes,
-  ) {
-    if (chain == null || !chain.enabled) {
-      return myPlanL10n.clientChainDisabled;
-    }
+  String _chainSubtitle(MyPlanClientChain chain, List<MyPlanNodePlans> nodes) {
     String nameOf(String id) {
       for (final node in nodes) {
         if (node.nodeId == id) return node.nodeName;
@@ -1302,102 +1280,6 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     });
   }
 
-  void _scheduleBackgroundProbeIfNeeded(
-    MyPlanSession session,
-    MyPlanSmartRouting routing,
-  ) {
-    if (!ref.read(myPlanPrivacyProbeAutoStartProvider)) {
-      return;
-    }
-    final scope = '${session.server.host}_${session.username}';
-    final sig =
-        '$scope|${routing.privacyCheckIntervalHours}|${routing.stunPolicy}|${routing.clientIpv6Enabled}';
-    if (_backgroundProbeSignature == sig) {
-      return;
-    }
-    _backgroundProbeSignature = sig;
-    _backgroundProbeTimer?.cancel();
-    _backgroundProbeTimer = null;
-
-    unawaited(() async {
-      final cached = await MyPlanPrivacyProbeCache.instance.load(scope);
-      if (!mounted ||
-          _backgroundProbeSignature != sig ||
-          ref.read(myPlanSessionProvider) != session) {
-        return;
-      }
-      final delay = PrivacyProbeScheduler.nextDelay(
-        intervalHours: routing.privacyCheckIntervalHours,
-        lastCheckedAt: cached?.checkedAt,
-      );
-      if (delay == null) {
-        return;
-      }
-      if (delay == Duration.zero) {
-        await _runBackgroundPrivacyProbe(session, routing, sig);
-        return;
-      }
-      _backgroundProbeTimer = Timer(delay, () {
-        if (mounted && _backgroundProbeSignature == sig) {
-          unawaited(_runBackgroundPrivacyProbe(session, routing, sig));
-        }
-      });
-    }());
-  }
-
-  Future<void> _runBackgroundPrivacyProbe(
-    MyPlanSession session,
-    MyPlanSmartRouting routing,
-    String expectedSig,
-  ) async {
-    if (_backgroundProbeRunning || !mounted) {
-      return;
-    }
-    _backgroundProbeRunning = true;
-    final scope = '${session.server.host}_${session.username}';
-    try {
-      final runner = ref.read(myPlanPrivacyProbeRunnerProvider);
-      final repo = ref.read(myPlanRepositoryProvider);
-      final result = await runner.runProbe(
-        stunPolicy: routing.stunPolicy,
-        clientIpv6Enabled: routing.clientIpv6Enabled,
-        runServerAudit: () async {
-          try {
-            return await repo.runPrivacyAudit(session);
-          } catch (_) {
-            return null;
-          }
-        },
-      );
-      if (!mounted || ref.read(myPlanSessionProvider) != session) {
-        return;
-      }
-      await MyPlanPrivacyProbeCache.instance.save(scope, result);
-      if (!mounted || _backgroundProbeSignature != expectedSig) {
-        return;
-      }
-      ref.invalidate(myPlanPrivacyAuditProvider(session));
-      final delay = PrivacyProbeScheduler.nextDelay(
-        intervalHours: routing.privacyCheckIntervalHours,
-        lastCheckedAt: result.checkedAt,
-      );
-      if (delay != null && delay > Duration.zero) {
-        _backgroundProbeTimer?.cancel();
-        _backgroundProbeTimer = Timer(delay, () {
-          if (mounted && _backgroundProbeSignature == expectedSig) {
-            unawaited(
-              _runBackgroundPrivacyProbe(session, routing, expectedSig),
-            );
-          }
-        });
-      }
-    } catch (_) {
-      // 后台自动巡检失败静默跳过，手动检测可展示具体结果
-    } finally {
-      _backgroundProbeRunning = false;
-    }
-  }
-
   Widget _buildPlan(MyPlanSession session, MyPlanDashboard dashboard) {
     final myPlanL10n = context.myPlanL10n;
     final trialActive = ref.watch(activeTrialProvider).value != null;
@@ -1410,7 +1292,8 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     final effectiveWorkspaceMode =
         localWorkspaceMode ?? preference?.workspaceMode ?? 'basic';
     final isAdvancedMode = effectiveWorkspaceMode == 'advanced';
-    final smartRouting = ref.watch(myPlanSmartRoutingProvider(session)).value;
+    final routingSettings = ref.watch(myPlanSmartRoutingProvider(session));
+    final smartRouting = routingSettings.value;
     if (isAdvancedMode) {
       final profilesAsync = ref.watch(myPlanRoutingProfilesProvider(session));
       final sessionKey = '${session.server}|${session.username}';
@@ -1424,7 +1307,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         }
       }
       if (smartRouting != null) {
-        _scheduleBackgroundProbeIfNeeded(session, smartRouting);
+        ref.watch(privacyScheduleFor(session, smartRouting).notifier);
       }
     }
     final effectiveTab =
@@ -1498,6 +1381,11 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         if (node.role == 'edge' && node.canActAsEntry) node,
     ];
 
+    final tabs = MyPlanSegmentedTabBar(
+      activeTab: effectiveTab,
+      isAdvancedMode: isAdvancedMode,
+      onSelectTab: (tab) => setState(() => _activeTab = tab),
+    );
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1120),
@@ -1521,6 +1409,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
                       integrityReport?.hasIssue == true
                   ? null
                   : MyPlanSubscriptionStatus(
+                      inline: true,
                       session: session,
                       profile: matchedProfile,
                       report: integrityReport,
@@ -1626,15 +1515,16 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
             ],
             if (!trialActive) ...[
               const SizedBox(height: 10),
-              MyPlanSegmentedTabBar(
-                activeTab: effectiveTab,
-                isAdvancedMode: isAdvancedMode,
-                onSelectTab: (tab) => setState(() => _activeTab = tab),
-              ),
-              const SizedBox(height: 10),
+              if (effectiveTab != MyPlanTab.routing ||
+                  needsCheck ||
+                  routingTree == null) ...[
+                tabs,
+                const SizedBox(height: 10),
+              ],
               switch (effectiveTab) {
                 MyPlanTab.routing when needsCheck => const SizedBox.shrink(),
                 MyPlanTab.routing => _buildRoutingTab(
+                  tabs: tabs,
                   session: session,
                   dashboard: dashboard,
                   routingTreeAsync: routingTreeAsync,
@@ -1648,9 +1538,21 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
                   routingTreeAsync: routingTreeAsync,
                   matchedProfile: matchedProfile,
                 ),
+                MyPlanTab.privacy when smartRouting == null =>
+                  _centeredSingleColumn(
+                    routingSettings.hasError
+                        ? TonalButton(
+                            size: TonalButtonSize.compact,
+                            label: context.appLocalizations.retry,
+                            onPressed: () => ref.invalidate(
+                              myPlanSmartRoutingProvider(session),
+                            ),
+                          )
+                        : const LinearProgressIndicator(),
+                  ),
                 MyPlanTab.privacy => _buildPrivacyTab(
                   session: session,
-                  smartRouting: smartRouting,
+                  smartRouting: smartRouting!,
                   latestAudit: latestAudit,
                   matchedProfile: matchedProfile,
                 ),
@@ -1685,6 +1587,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
   }
 
   Widget _buildRoutingTab({
+    required Widget tabs,
     required MyPlanSession session,
     required MyPlanDashboard dashboard,
     required AsyncValue<MyPlanRoutingTree> routingTreeAsync,
@@ -1702,6 +1605,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
           : tree.externalNodes;
       return MyPlanRoutingTreeSection(
         key: ObjectKey(_routingDraft),
+        navigation: tabs,
         draft: _routingDraft,
         tree: tree,
         nodes: dashboard.nodes,
@@ -1766,9 +1670,12 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     );
   }
 
-  Widget _centeredSingleColumn(Widget child) {
-    return child;
-  }
+  Widget _centeredSingleColumn(Widget child) => Center(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 760),
+      child: SizedBox(width: double.infinity, child: child),
+    ),
+  );
 
   Widget _buildRulesTab({
     required MyPlanSession session,
@@ -1784,7 +1691,9 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
           if (tree != null &&
               _routingSync.result != MyPlanRoutingResult.unknown) ...[
             MyPlanCloudRuleSetsSection(
-              tree: tree.copyWith(outboundProfiles: tree.preferences!.favorites),
+              tree: tree.copyWith(
+                outboundProfiles: tree.preferences!.favorites,
+              ),
               nodes: dashboard.nodes,
               onSaveTree: (nextTree) => _saveRoutingTree(session, nextTree),
             ),
@@ -1806,14 +1715,15 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
 
   Widget _buildPrivacyTab({
     required MyPlanSession session,
-    required MyPlanSmartRouting? smartRouting,
+    required MyPlanSmartRouting smartRouting,
     required MyPlanPrivacyAuditReport? latestAudit,
     required Profile? matchedProfile,
   }) {
     return _centeredSingleColumn(
       MyPlanAdvancedPrivacySection(
+        key: ValueKey(session),
         session: session,
-        routing: smartRouting ?? const MyPlanSmartRouting(),
+        routing: smartRouting,
         latestAudit: latestAudit,
         onSaveRouting: (nextRouting) =>
             _saveSmartRoutingInline(session, nextRouting, matchedProfile),
@@ -1903,7 +1813,8 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     required bool isAdvancedMode,
   }) {
     final connectionSection = generateSection(
-      title: routingStrings.isZh ? '连接策略' : myPlanL10n.clientChain,
+      title: routingStrings.isZh ? '连接策略' : 'Connection',
+      atTop: true,
       items: [
         if (isAdvancedMode && ref.watch(horizonAdvancedProvider))
           ListItem<Mode>.options(
@@ -1917,7 +1828,13 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         ListItem(
           leading: const GlyphIcon(AppGlyphs.swap),
           title: Text(myPlanL10n.clientChain),
-          subtitle: Text(_chainSubtitle(myPlanL10n, chain, nodePlans)),
+          subtitle: chain == null
+              ? null
+              : Text(
+                  chain.enabled
+                      ? _chainSubtitle(chain, nodePlans)
+                      : myPlanL10n.clientChainDisabled,
+                ),
           trailing: const GlyphIcon(AppGlyphs.chevronForward),
           onTap: () => unawaited(
             _openClientChainSheet(
@@ -2108,88 +2025,13 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           connectionSection,
-          if (isAdvancedMode &&
-              nodePlans.any(
-                (node) => node.canActAsEntry && node.plans.isNotEmpty,
-              ))
-            generateSection(
-              title: routingStrings.isZh ? '节点方案' : 'Connection plans',
-              items: [
-                for (final node in nodePlans)
-                  if (node.canActAsEntry && node.plans.isNotEmpty)
-                    MyPlanConnectionPlanRow(
-                      node: node,
-                      onChanged: (id) => _saveConnectionPlan(
-                        session,
-                        node.nodeId,
-                        id,
-                        matchedProfile,
-                      ),
-                    ),
-              ],
-            ),
-          if (isAdvancedMode && edgeNodes.isNotEmpty)
-            Builder(
-              builder: (context) {
-                final ipv6Master = ref.watch(
-                  patchClashConfigProvider.select((c) => c.ipv6),
-                );
-                final overrides = ports.nodeIpVersionOverrides;
-                return generateSection(
-                  title: routingStrings.isZh ? '节点 IP 版本' : 'Node IP versions',
-                  items: [
-                    ListItem.toggle(
-                      key: const Key('my_plan_ipv6_master_toggle'),
-                      title: Text(
-                        routingStrings.isZh ? '本机 IPv6' : 'IPv6 on this device',
-                      ),
-                      subtitle: Text(
-                        routingStrings.isZh
-                            ? (ipv6Master ? '可为各节点选择 IP 版本' : '所有节点仅使用 IPv4')
-                            : (ipv6Master
-                                  ? 'Choose an IP version for each node'
-                                  : 'All nodes use IPv4 only'),
-                      ),
-                      value: ipv6Master,
-                      onChanged: (enabled) {
-                        ref
-                            .read(patchClashConfigProvider.notifier)
-                            .update((state) => state.copyWith(ipv6: enabled));
-                        unawaited(
-                          ref
-                              .read(setupActionProvider.notifier)
-                              .applyProfile(silence: true),
-                        );
-                      },
-                    ),
-                    if (ipv6Master)
-                      for (final node in edgeNodes)
-                        ListItem<String>.options(
-                          key: Key('my_plan_node_ip_version_${node.nodeId}'),
-                          title: Text(node.name),
-                          value: overrides[node.nodeId] ?? '',
-                          options: const ['', ...allowedNodeIpVersions],
-                          textBuilder: (v) =>
-                              formatNodeIpVersionLabel(v.isEmpty ? null : v),
-                          onChanged: (next) {
-                            ref
-                                .read(myPlanPortSettingsProvider.notifier)
-                                .update(
-                                  (state) => state.withNodeIpVersionOverride(
-                                    node.nodeId,
-                                    next.isEmpty ? null : next,
-                                  ),
-                                );
-                            unawaited(
-                              ref
-                                  .read(setupActionProvider.notifier)
-                                  .applyProfile(silence: true),
-                            );
-                          },
-                        ),
-                  ],
-                );
-              },
+          if (isAdvancedMode)
+            MyPlanDeviceNodes(
+              key: ValueKey(session),
+              plans: nodePlans,
+              edgeNodes: edgeNodes,
+              onSelectPlan: (nodeId, id) =>
+                  _saveConnectionPlan(session, nodeId, id, matchedProfile),
             ),
           listsAndLocalSection,
           ?portsSection,

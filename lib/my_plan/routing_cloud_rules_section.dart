@@ -109,61 +109,59 @@ class _MyPlanCloudRuleSetsSectionState
         ErrorBanner(message: _error),
         generateSection(
           title: strings.cloudRuleSetsSectionTitle,
+          atTop: true,
           items: [
-            if (groups.isEmpty)
+            for (final group in groups)
               DecorationListItem(
-                key: const Key('cloud_rule_empty'),
-                title: Text(strings.cloudRuleSetsEmptyTitle),
-              )
-            else
-              for (final group in groups)
-                DecorationListItem(
-                  key: Key('cloud_rule_item_${group.id}'),
-                  onPressed: _saving
-                      ? null
-                      : () => _openEditor(existing: group),
-                  title: Text(
-                    group.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: Text(
-                    '${formatMyPlanCustomRuleFormatLabel(group.format)} / ${formatMyPlanCustomRuleBehaviorLabel(group.behavior, isZh: strings.isZh)} / ${strings.destinationLabel(widget.tree, group.action, group.outboundId)}\n${group.url}',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTextStyle.caption1.of(context).toTabular,
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        key: Key('cloud_rule_edit_${group.id}'),
-                        tooltip: strings.editCloudRuleSetTitle,
-                        icon: const GlyphIcon(AppGlyphs.edit, size: 18),
-                        onPressed: _saving
-                            ? null
-                            : () => _openEditor(existing: group),
-                      ),
-                      IconButton(
-                        key: Key('cloud_rule_delete_${group.id}'),
-                        tooltip: strings.deleteCloudRuleSetButton,
-                        icon: const GlyphIcon(AppGlyphs.delete, size: 18),
-                        onPressed: _saving ? null : () => _deleteGroup(group),
-                      ),
-                    ],
-                  ),
+                key: Key('cloud_rule_item_${group.id}'),
+                separated: false,
+                onPressed: _saving ? null : () => _openEditor(existing: group),
+                title: Text(
+                  group.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
+                subtitle: Text(
+                  '${formatMyPlanCustomRuleFormatLabel(group.format)} / ${formatMyPlanCustomRuleBehaviorLabel(group.behavior, isZh: strings.isZh)} / ${strings.destinationLabel(widget.tree, group.action, group.outboundId)}\n${group.url}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTextStyle.caption1.of(context).toTabular,
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      key: Key('cloud_rule_edit_${group.id}'),
+                      tooltip: strings.editCloudRuleSetTitle,
+                      icon: const GlyphIcon(AppGlyphs.edit, size: 18),
+                      onPressed: _saving
+                          ? null
+                          : () => _openEditor(existing: group),
+                    ),
+                    IconButton(
+                      key: Key('cloud_rule_delete_${group.id}'),
+                      tooltip: strings.deleteCloudRuleSetButton,
+                      icon: const GlyphIcon(AppGlyphs.delete, size: 18),
+                      onPressed: _saving ? null : () => _deleteGroup(group),
+                    ),
+                  ],
+                ),
+              ),
+            DecorationListItem(
+              key: const Key('cloud_rule_add_button'),
+              leading: GlyphIcon(
+                AppGlyphs.addCircle,
+                color: context.colorScheme.primary,
+              ),
+              title: Text(
+                strings.addCloudRuleSetButton,
+                style: AppTextStyle.subheadline
+                    .of(context, emphasized: true)
+                    .copyWith(color: context.colorScheme.primary),
+              ),
+              onPressed: _saving ? null : () => _openEditor(),
+            ),
           ],
-        ),
-        const SizedBox(height: 12),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TonalButton(
-            key: const Key('cloud_rule_add_button'),
-            glyph: AppGlyphs.addCircle,
-            label: strings.addCloudRuleSetButton,
-            onPressed: _saving ? null : () => _openEditor(),
-          ),
         ),
       ],
     );

@@ -415,6 +415,14 @@ class MyPlanRoutingStrings {
     _ => policy,
   };
 
+  String stunPolicyDescription(String policy) => switch (policy) {
+    'cn_direct_else_proxy' =>
+      isZh ? '国内直连，海外代理' : 'Direct in China, proxy elsewhere',
+    'cn_direct_else_reject' =>
+      isZh ? '国内直连，海外拦截' : 'Direct in China, block elsewhere',
+    _ => stunPolicyLabel(policy),
+  };
+
   String get cnGeoipModeTitle => isZh ? '国内 GeoIP 匹配' : 'CN GeoIP Match';
 
   String get cnGeoipModeHelper =>

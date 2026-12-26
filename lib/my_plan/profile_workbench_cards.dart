@@ -60,13 +60,6 @@ class MyPlanProfileCapsule extends StatelessWidget {
                 color: colorScheme.surface,
                 foregroundColor: colorScheme.primary,
               ),
-            TonalChip(
-              label: '${profile.rules.length}',
-              color: selected
-                  ? colorScheme.primary.withValues(alpha: 0.2)
-                  : colorScheme.surfaceContainer,
-              foregroundColor: fg,
-            ),
           ],
         ),
       ),
@@ -122,28 +115,30 @@ class MyPlanRuleCapsuleCard extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        IconButton(
-          key: ValueKey('my_plan_rule_up_${rule.id}'),
-          padding: EdgeInsets.zero,
-          style: ButtonStyle.from(
-            fixedSize: const Size(28, 28),
-            tapTargetSize: TapTargetSize.shrinkWrap,
+        if (canMoveUp)
+          IconButton(
+            key: ValueKey('my_plan_rule_up_${rule.id}'),
+            padding: EdgeInsets.zero,
+            style: ButtonStyle.from(
+              fixedSize: const Size(28, 28),
+              tapTargetSize: TapTargetSize.shrinkWrap,
+            ),
+            tooltip: strings.isZh ? '上移优先级' : 'Move Up',
+            onPressed: onMoveUp,
+            icon: const GlyphIcon(AppGlyphs.arrowUp, size: 16),
           ),
-          tooltip: strings.isZh ? '上移优先级' : 'Move Up',
-          onPressed: canMoveUp ? onMoveUp : null,
-          icon: const GlyphIcon(AppGlyphs.arrowUp, size: 16),
-        ),
-        IconButton(
-          key: ValueKey('my_plan_rule_down_${rule.id}'),
-          padding: EdgeInsets.zero,
-          style: ButtonStyle.from(
-            fixedSize: const Size(28, 28),
-            tapTargetSize: TapTargetSize.shrinkWrap,
+        if (canMoveDown)
+          IconButton(
+            key: ValueKey('my_plan_rule_down_${rule.id}'),
+            padding: EdgeInsets.zero,
+            style: ButtonStyle.from(
+              fixedSize: const Size(28, 28),
+              tapTargetSize: TapTargetSize.shrinkWrap,
+            ),
+            tooltip: strings.isZh ? '下移优先级' : 'Move Down',
+            onPressed: onMoveDown,
+            icon: const GlyphIcon(AppGlyphs.arrowDown, size: 16),
           ),
-          tooltip: strings.isZh ? '下移优先级' : 'Move Down',
-          onPressed: canMoveDown ? onMoveDown : null,
-          icon: const GlyphIcon(AppGlyphs.arrowDown, size: 16),
-        ),
         IconButton(
           key: ValueKey('my_plan_rule_edit_${rule.id}'),
           padding: EdgeInsets.zero,
@@ -164,11 +159,7 @@ class MyPlanRuleCapsuleCard extends StatelessWidget {
           ),
           tooltip: strings.isZh ? '删除规则' : 'Delete',
           onPressed: onDelete,
-          icon: GlyphIcon(
-            AppGlyphs.delete,
-            size: 16,
-            color: cs.error,
-          ),
+          icon: GlyphIcon(AppGlyphs.delete, size: 16, color: cs.error),
         ),
       ],
     );
@@ -186,6 +177,7 @@ class MyPlanRuleCapsuleCard extends StatelessWidget {
           final isCompact = constraints.maxWidth < 540;
           if (isCompact) {
             return DecorationListItem(
+              separated: false,
               onPressed: onEdit,
               title: Row(
                 children: [
@@ -209,36 +201,34 @@ class MyPlanRuleCapsuleCard extends StatelessWidget {
                   ),
                 ],
               ),
-              subtitle: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+              subtitle: Row(
                 children: [
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      TonalChip(
-                        label: actionText,
-                        color: actionColors.bg,
-                        foregroundColor: actionColors.fg,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: rule.comment.isNotEmpty
-                            ? Text(
-                                rule.comment,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                      _actionButtonsRow(context),
-                    ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        TonalChip(
+                          label: actionText,
+                          color: actionColors.bg,
+                          foregroundColor: actionColors.fg,
+                        ),
+                        if (rule.comment.isNotEmpty)
+                          Text(
+                            rule.comment,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                      ],
+                    ),
                   ),
+                  _actionButtonsRow(context),
                 ],
               ),
             );
           }
 
           return DecorationListItem(
+            separated: false,
             onPressed: onEdit,
             title: Row(
               children: [
@@ -255,10 +245,12 @@ class MyPlanRuleCapsuleCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
-                TonalChip(
-                  label: actionText,
-                  color: actionColors.bg,
-                  foregroundColor: actionColors.fg,
+                Flexible(
+                  child: TonalChip(
+                    label: actionText,
+                    color: actionColors.bg,
+                    foregroundColor: actionColors.fg,
+                  ),
                 ),
               ],
             ),

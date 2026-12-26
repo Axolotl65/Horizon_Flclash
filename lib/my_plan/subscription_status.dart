@@ -3,6 +3,7 @@ import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/ui.dart';
+import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -23,6 +24,7 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
     required this.report,
     required this.tree,
     required this.advanced,
+    this.inline = false,
   });
 
   final MyPlanSession session;
@@ -30,6 +32,7 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
   final MyPlanProfileIntegrityReport? report;
   final MyPlanRoutingTree? tree;
   final bool advanced;
+  final bool inline;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -104,28 +107,42 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
         zh ? '当前线路 $route' : 'Route $route',
       if (metaParts.isNotEmpty) metaParts.join(' / '),
     ];
+    final check = showRoute && group != null
+        ? _RouteCheck(
+            key: ValueKey((
+              applied,
+              group,
+              route,
+              ref.watch(routeTrackerProvider.select((s) => s.hostEpoch)),
+              ref.watch(myPlanPortSettingsProvider),
+            )),
+            group: group,
+            zh: zh,
+          )
+        : null;
+    final title = Text(showRoute && !failed ? route : label);
+    if (showRoute) detail.insert(0, failed ? route : label);
+    final subtitle = detail.isEmpty
+        ? null
+        : Text(
+            detail.join(showRoute ? ' / ' : '\n'),
+            style: AppTextStyle.footnote.of(context).toLighter.toTabular,
+          );
+    const key = ValueKey('my_plan_subscription_status');
+    if (inline) {
+      return ListRow(
+        key: key,
+        padding: EdgeInsets.zero,
+        title: title,
+        subtitle: subtitle,
+        trailing: check,
+      );
+    }
     return DecorationListItem(
-      key: const ValueKey('my_plan_subscription_status'),
-      title: Text(showRoute ? '$label / $route' : label),
-      subtitle: detail.isEmpty
-          ? null
-          : Text(
-              detail.join('\n'),
-              style: AppTextStyle.footnote.of(context).toTabular,
-            ),
-      trailing: showRoute && group != null
-          ? _RouteCheck(
-              key: ValueKey((
-                applied,
-                group,
-                route,
-                ref.watch(routeTrackerProvider.select((s) => s.hostEpoch)),
-                ref.watch(myPlanPortSettingsProvider),
-              )),
-              group: group,
-              zh: zh,
-            )
-          : null,
+      key: key,
+      title: title,
+      subtitle: subtitle,
+      trailing: check,
     );
   }
 }
@@ -172,14 +189,23 @@ class _RouteCheckState extends ConsumerState<_RouteCheck> {
   }
 
   @override
-  Widget build(BuildContext context) => TonalButton(
-    size: TonalButtonSize.compact,
-    onPressed: checking ? null : _check,
-    label: switch (delay) {
-      _ when checking => widget.zh ? '检测中' : 'Testing',
-      null => widget.zh ? '检测线路' : 'Test route',
-      <= 0 => widget.zh ? '失败，重试' : 'Retry test',
-      _ => widget.zh ? '可达 $delay ms' : 'OK $delay ms',
-    },
-  );
+  Widget build(BuildContext context) {
+    if (MediaQuery.sizeOf(context).width < 480 && delay == null && !checking) {
+      return IconButton(
+        tooltip: widget.zh ? '检测线路' : 'Test route',
+        icon: const GlyphIcon(AppGlyphs.speed),
+        onPressed: _check,
+      );
+    }
+    return TonalButton(
+      size: TonalButtonSize.compact,
+      onPressed: checking ? null : _check,
+      label: switch (delay) {
+        _ when checking => widget.zh ? '检测中' : 'Testing',
+        null => widget.zh ? '检测线路' : 'Test route',
+        <= 0 => widget.zh ? '失败，重试' : 'Retry test',
+        _ => widget.zh ? '可达 $delay ms' : 'OK $delay ms',
+      },
+    );
+  }
 }

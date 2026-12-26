@@ -637,26 +637,44 @@ class _MyPlanProfileWorkbenchState
         const <MyPlanRoutingProfile>[];
     final active = _resolveActiveProfile(profiles);
 
-    Widget? statusChip;
-    if (_fromCache) {
-      statusChip = TonalChip(
-        label: strings.offlineCacheTag,
-        color: colorScheme.warning.withValues(alpha: 0.2),
-        foregroundColor: colorScheme.warning,
-      );
-    } else if (_dirty) {
-      statusChip = TonalChip(
-        label: strings.unsavedTag,
-        color: colorScheme.tertiaryContainer,
-        foregroundColor: colorScheme.onTertiaryContainer,
-      );
-    } else if (profiles.isNotEmpty) {
-      statusChip = TonalChip(
-        label: strings.syncedTag,
-        color: colorScheme.success.withValues(alpha: 0.2),
-        foregroundColor: colorScheme.success,
-      );
-    }
+    final count = active?.rules.length;
+    final menu = PopupAnchor(
+      key: const ValueKey('my_plan_profile_menu'),
+      targetBuilder: (open) => IconButton(
+        tooltip: strings.isZh ? '方案操作' : 'Profile actions',
+        icon: const GlyphIcon(AppGlyphs.more),
+        onPressed: open,
+      ),
+      popupBuilder: (_) => PopupMenu(
+        items: [
+          PopupMenuItem(
+            glyph: AppGlyphs.addCircle,
+            label: strings.createProfile,
+            onPressed: _isBusy ? null : () => _createProfile(profiles),
+          ),
+          PopupMenuItem(
+            glyph: AppGlyphs.importFile,
+            label: strings.importJson,
+            onPressed: _isBusy ? null : () => _importJson(profiles),
+          ),
+          if (active != null)
+            PopupMenuItem(
+              glyph: AppGlyphs.copy,
+              label: strings.shareJson,
+              onPressed: () => _shareJson(active),
+            ),
+          if (active != null && !active.isDefault)
+            PopupMenuItem(
+              glyph: AppGlyphs.delete,
+              label: strings.deleteProfile,
+              danger: true,
+              onPressed: _isBusy
+                  ? null
+                  : () => _deleteProfile(active, profiles),
+            ),
+        ],
+      ),
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -686,13 +704,14 @@ class _MyPlanProfileWorkbenchState
           ),
         generateSection(
           title: strings.advancedWorkbenchTitle,
+          atTop: true,
           items: [
             if (asyncProfiles.isLoading && profiles.isEmpty)
               const DecorationListItem(title: LinearProgressIndicator()),
             if (profiles.isEmpty)
               DecorationListItem(
                 title: Text(strings.emptyProfilesTitle),
-                trailing: statusChip,
+                trailing: menu,
               )
             else
               DecorationListItem(
@@ -712,107 +731,72 @@ class _MyPlanProfileWorkbenchState
                     ],
                   ),
                 ),
-                trailing: statusChip,
+                separated: false,
+                subtitle: Text(
+                  [
+                    strings.isZh
+                        ? '$count 条规则'
+                        : '$count ${count == 1 ? "rule" : "rules"}',
+                    if (_fromCache) strings.offlineCacheTag,
+                    if (_dirty)
+                      strings.unsavedTag
+                    else if (!_fromCache)
+                      strings.syncedTag,
+                  ].join(' · '),
+                  style: AppTextStyle.caption1
+                      .of(context)
+                      .toTabular
+                      .copyWith(
+                        color: _dirty || _fromCache
+                            ? colorScheme.primary
+                            : colorScheme.onSurfaceVariant,
+                      ),
+                ),
+                trailing: menu,
               ),
+            if (active != null)
+              for (var i = 0; i < active.rules.length; i++)
+                MyPlanRuleCapsuleCard(
+                  key: ValueKey('my_plan_rule_card_${active.rules[i].id}'),
+                  rule: active.rules[i],
+                  strings: strings,
+                  nodeNameOf: _nodeNameOf,
+                  canMoveUp: i > 0,
+                  canMoveDown: i < active.rules.length - 1,
+                  onToggle: (val) => _toggleRule(active, i, val),
+                  onMoveUp: () => _moveRule(active, i, i - 1),
+                  onMoveDown: () => _moveRule(active, i, i + 1),
+                  onEdit: () => unawaited(
+                    _addOrEditRule(active, existing: active.rules[i], index: i),
+                  ),
+                  onDelete: () => _deleteRule(active, i),
+                ),
           ],
         ),
-        Padding(
-          padding: const EdgeInsets.only(top: 10),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              TonalButton(
-                key: const ValueKey('my_plan_profile_new_btn'),
-                size: TonalButtonSize.compact,
-                glyph: AppGlyphs.addCircle,
-                label: strings.createProfile,
-                onPressed: _isBusy
-                    ? null
-                    : () => unawaited(_createProfile(profiles)),
-              ),
-              if (active != null)
+        if (active != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                TonalButton(
+                  key: const ValueKey('my_plan_add_rule_btn'),
+                  size: TonalButtonSize.compact,
+                  glyph: AppGlyphs.addCircle,
+                  label: strings.addRule,
+                  onPressed: () => _addOrEditRule(active),
+                ),
                 TonalButton(
                   key: const ValueKey('my_plan_profile_sync_btn'),
                   size: TonalButtonSize.compact,
                   glyph: AppGlyphs.cloudSync,
                   label: strings.syncAndSave,
-                  onPressed: _isBusy
-                      ? null
-                      : () => unawaited(_syncProfile(active)),
+                  onPressed: _isBusy ? null : () => _syncProfile(active),
                 ),
-              if (active != null)
-                TonalButton(
-                  key: const ValueKey('my_plan_profile_share_btn'),
-                  size: TonalButtonSize.compact,
-                  glyph: AppGlyphs.copy,
-                  label: strings.shareJson,
-                  onPressed: () => unawaited(_shareJson(active)),
-                ),
-              TonalButton(
-                key: const ValueKey('my_plan_profile_import_btn'),
-                size: TonalButtonSize.compact,
-                glyph: AppGlyphs.importFile,
-                label: strings.importJson,
-                onPressed: _isBusy
-                    ? null
-                    : () => unawaited(_importJson(profiles)),
-              ),
-              if (active != null && !active.isDefault)
-                TonalButton(
-                  key: const ValueKey('my_plan_profile_delete_btn'),
-                  size: TonalButtonSize.compact,
-                  glyph: AppGlyphs.delete,
-                  label: strings.deleteProfile,
-                  onPressed: _isBusy
-                      ? null
-                      : () => unawaited(_deleteProfile(active, profiles)),
-                ),
-            ],
-          ),
-        ),
-        if (active != null) ...[
-          generateSection(
-            title: '${strings.isZh ? '规则' : 'Rules'} (${active.rules.length})',
-            items: [
-              if (active.rules.isEmpty)
-                DecorationListItem(title: Text(strings.emptyRulesTitle))
-              else
-                for (var i = 0; i < active.rules.length; i++)
-                  MyPlanRuleCapsuleCard(
-                    key: ValueKey(
-                      'my_plan_rule_card_${active.rules[i].id}',
-                    ),
-                    rule: active.rules[i],
-                    strings: strings,
-                    nodeNameOf: _nodeNameOf,
-                    canMoveUp: i > 0,
-                    canMoveDown: i < active.rules.length - 1,
-                    onToggle: (val) => _toggleRule(active, i, val),
-                    onMoveUp: () => _moveRule(active, i, i - 1),
-                    onMoveDown: () => _moveRule(active, i, i + 1),
-                    onEdit: () => unawaited(
-                      _addOrEditRule(
-                        active,
-                        existing: active.rules[i],
-                        index: i,
-                      ),
-                    ),
-                    onDelete: () => _deleteRule(active, i),
-                  ),
-            ],
-          ),
-          Padding(
-            padding: const EdgeInsets.only(top: 10),
-            child: TonalButton(
-              key: const ValueKey('my_plan_add_rule_btn'),
-              size: TonalButtonSize.bar,
-              glyph: AppGlyphs.addCircle,
-              label: strings.addRule,
-              onPressed: () => unawaited(_addOrEditRule(active)),
+              ],
             ),
           ),
-        ],
       ],
     );
   }

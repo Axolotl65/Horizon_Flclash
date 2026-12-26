@@ -6,6 +6,7 @@ import 'package:fl_clash/my_plan/api.dart';
 import 'package:fl_clash/my_plan/models.dart';
 import 'package:fl_clash/my_plan/plan_sections.dart';
 import 'package:fl_clash/my_plan/privacy_probe.dart';
+import 'package:fl_clash/my_plan/privacy_schedule.dart';
 import 'package:fl_clash/my_plan/routing_sheets.dart';
 import 'package:fl_clash/my_plan/state.dart';
 import 'package:fl_clash/ui/ui.dart';
@@ -940,6 +941,58 @@ void main() {
       plan: null,
     );
 
+    testWidgets('one timer survives tab changes and manual checks reset it', (
+      tester,
+    ) async {
+      final repo = _ProbeFakeRepo();
+      final container = ProviderContainer.test(
+        overrides: [
+          myPlanRepositoryProvider.overrideWithValue(repo),
+          myPlanPrivacyProbeAutoStartProvider.overrideWithValue(true),
+          myPlanPrivacyProbeRunnerProvider.overrideWithValue(
+            MyPlanPrivacyProbeRunner(
+              localIpv6Addresses: () async => const [],
+              dnsLookup: (_) async => const [],
+              udpExchange: (_, _, _, _) async =>
+                  throw const SocketException('offline'),
+            ),
+          ),
+        ],
+      );
+      const routing = MyPlanSmartRouting(privacyCheckIntervalHours: 6);
+      final provider = privacyScheduleFor(session, routing);
+      final workspace = container.listen(provider.notifier, (_, _) {});
+      final privacy = container.listen(
+        privacyScheduleFor(session, routing),
+        (_, _) {},
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(repo.auditCalls, 1);
+      privacy.close();
+      await tester.pump(const Duration(hours: 2));
+      final reopened = container.listen(
+        privacyScheduleFor(session, routing),
+        (_, _) {},
+      );
+      final scheduler = workspace.read();
+      await Future.wait([
+        scheduler.run(manual: true),
+        scheduler.run(manual: true),
+      ]);
+      expect(repo.auditCalls, 2);
+      expect(reopened.read().running, isFalse);
+      reopened.close();
+      await tester.pump(const Duration(hours: 4));
+      expect(repo.auditCalls, 2);
+      await tester.pump(const Duration(hours: 2));
+      expect(repo.auditCalls, 3);
+      workspace.close();
+      await tester.pump();
+      await tester.pump(const Duration(hours: 6));
+      expect(repo.auditCalls, 3);
+    });
+
     testWidgets(
       'shows shared privacy guidance, triggers auto-due & manual 立即检测 probe, and saves client_ipv6_enabled',
       (tester) async {
@@ -1020,6 +1073,8 @@ void main() {
           find.byKey(const ValueKey('my_plan_probe_overall')),
           findsOneWidget,
         );
+        await tester.tap(find.byKey(const ValueKey('my_plan_probe_details')));
+        await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey('my_plan_probe_domestic_stun')),
           findsOneWidget,

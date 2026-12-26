@@ -83,8 +83,12 @@ class _FakeRepository implements MyPlanRepository {
   static RoutePreferences _preferences() => RoutePreferences({
     'revision': 1,
     'template_revision': 1,
-    'resolved': {for (final id in ['Default', ...myPlanRoutingTreeSceneKeys]) id: {}},
-    'favorites': [{'id': 'ob-jp', 'name': 'JP 主线', 'entry_id': 'edge_jp'}],
+    'resolved': {
+      for (final id in ['Default', ...myPlanRoutingTreeSceneKeys]) id: {},
+    },
+    'favorites': [
+      {'id': 'ob-jp', 'name': 'JP 主线', 'entry_id': 'edge_jp'},
+    ],
   });
   var externalNodesValue = <MyPlanExternalNode>[];
   var privacyAuditValue = const MyPlanPrivacyAuditReport();
@@ -222,11 +226,13 @@ class _FakeRepository implements MyPlanRepository {
     String planId,
   ) => throw UnimplementedError();
 
+  List<MyPlanNodePlans> plans = const [];
+
   @override
   Future<List<MyPlanNodePlans>> connectionMethods(
     MyPlanSession session, {
     CancelToken? cancelToken,
-  }) async => const [];
+  }) async => plans;
 
   @override
   Future<MyPlanClientChain> saveClientChain(
@@ -638,7 +644,7 @@ void main() {
     await pumpView(tester, container);
     await signIn(tester, 'https://proxy.example');
 
-    await tapVisible(tester, find.text('Sync'));
+    await tapVisible(tester, find.byKey(const Key('my_plan_sync_action')));
     await tester.pumpAndSettle();
 
     expect(profilesAction.calls, 0);
@@ -1589,7 +1595,8 @@ void main() {
         find.byKey(const ValueKey('my_plan_enter_advanced_btn')),
         findsNothing,
       );
-      expect(find.text('线路与分流'), findsOneWidget);
+      expect(find.text('线路与分流'), findsNothing);
+      expect(find.byKey(const Key('routing_view_switch')), findsOneWidget);
       expect(
         find.byKey(const Key('routing_manage_routes_button')),
         findsNothing,
@@ -1633,7 +1640,10 @@ void main() {
       expect(repository.savedWorkspaceModes, ['advanced']);
       expect(find.text('进阶模式'), findsNothing);
       expect(find.byKey(const Key('route_choose_scene')), findsOneWidget);
-      expect(find.byKey(const Key('routing_manage_routes_button')), findsOneWidget);
+      expect(
+        find.byKey(const Key('routing_manage_routes_button')),
+        findsOneWidget,
+      );
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('my_plan_segmented_tabs')),
@@ -1683,6 +1693,71 @@ void main() {
     },
   );
 
+  testWidgets('node settings open one group at a time on narrow screens', (
+    tester,
+  ) async {
+    final repository =
+        _FakeRepository(
+            nodes: const [
+              MyPlanNodeSummary(
+                nodeId: 'jp',
+                name: '东京',
+                role: 'edge',
+                healthSummary: 'good',
+              ),
+            ],
+          )
+          ..preference = const MyPlanWorkspacePreference(
+            mappedUserId: 'mu_1',
+            workspaceMode: 'advanced',
+            localRouterDnsMode: 'default',
+          )
+          ..plans = const [
+            MyPlanNodePlans(
+              nodeId: 'jp',
+              nodeName: '东京',
+              hasMissingPlans: true,
+              plans: [
+                MyPlanNodePlanOption(
+                  id: 'a',
+                  label: 'Tokyo 01',
+                  enabledForUsers: true,
+                  selected: false,
+                ),
+                MyPlanNodePlanOption(
+                  id: 'b',
+                  label: 'Tokyo 02',
+                  enabledForUsers: true,
+                  selected: false,
+                ),
+              ],
+            ),
+          ];
+    final container = buildContainer(
+      tester,
+      repository: repository,
+      profileRepository: _StubProfileRepository(),
+      size: const Size(320, 800),
+    );
+    await pumpView(tester, container, locale: const Locale('zh'));
+    await signIn(tester, 'https://proxy.example');
+    await selectTab(tester, '本机');
+    container
+        .read(patchClashConfigProvider.notifier)
+        .update((state) => state.copyWith(ipv6: true));
+    await tester.pumpAndSettle();
+    expect(find.text('1 个节点需检查'), findsOneWidget);
+    expect(find.byType(MyPlanConnectionPlanRow), findsNothing);
+    await tapVisible(tester, find.byKey(const Key('device_nodes_plans')));
+    await tester.pumpAndSettle();
+    expect(find.byType(MyPlanConnectionPlanRow), findsOneWidget);
+    await tapVisible(tester, find.byKey(const Key('device_nodes_ip')));
+    await tester.pumpAndSettle();
+    expect(find.byType(MyPlanConnectionPlanRow), findsNothing);
+    expect(find.byKey(const Key('my_plan_node_ip_version_jp')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'renders desktop summary header, segmented tabs, and visual mind-map canvas without overflow at wide viewport',
     (tester) async {
@@ -1730,6 +1805,14 @@ void main() {
       await pumpView(tester, container, locale: const Locale('zh'));
       await signIn(tester, 'https://proxy.example');
 
+      final tabs = tester.getCenter(
+        find.byKey(const Key('my_plan_segmented_tabs')),
+      );
+      final modes = tester.getCenter(
+        find.byKey(const Key('routing_view_switch')),
+      );
+      expect(modes.dy, closeTo(tabs.dy, 1));
+      expect(modes.dx, greaterThan(tabs.dx));
       expect(find.byType(MyPlanSummaryHeader), findsOneWidget);
       expect(find.byType(MyPlanSegmentedTabBar), findsOneWidget);
       expect(
@@ -1775,10 +1858,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('part_entry')), findsOneWidget);
-      expect(
-        find.byKey(const Key('group_ai_overseas')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const Key('group_ai_overseas')), findsOneWidget);
       expect(find.byKey(const Key('scene_AI-OpenAI')), findsNothing);
       await tapVisible(tester, find.byKey(const Key('group_ai_overseas')));
       await tester.pumpAndSettle();
@@ -1798,8 +1878,11 @@ void main() {
         findsOneWidget,
       );
 
-      // Switch across all 4 segmented tabs cleanly without overflow.
+      // Switching to the narrower settings column must not move the tabs.
+      final tabBar = find.byKey(const Key('my_plan_segmented_tabs'));
+      final left = tester.getTopLeft(tabBar).dx;
       await selectTab(tester, '规则');
+      expect(tester.getTopLeft(tabBar).dx, closeTo(left, 1));
       expect(find.text('云端自定义规则集'), findsOneWidget);
       expect(find.text('本机规则方案'), findsOneWidget);
 

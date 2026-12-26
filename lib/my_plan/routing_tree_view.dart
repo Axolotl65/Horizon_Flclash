@@ -164,6 +164,7 @@ final myPlanRoutingExpandedGroupsProvider =
 class MyPlanRoutingTreeSection extends ConsumerStatefulWidget {
   final MyPlanRoutingTree tree;
   final RouteDraft? draft;
+  final Widget? navigation;
   final List<MyPlanNodeSummary> nodes;
   final List<MyPlanExternalNode>? externalNodes;
   final bool isAdvancedMode;
@@ -182,6 +183,7 @@ class MyPlanRoutingTreeSection extends ConsumerStatefulWidget {
     super.key,
     required this.tree,
     this.draft,
+    this.navigation,
     required this.nodes,
     this.externalNodes,
     required this.isAdvancedMode,
@@ -398,10 +400,12 @@ class _MyPlanRoutingTreeSectionState
     MyPlanRoutingStrings strings, {
     required bool isDesktop,
   }) {
-    final title = Text(
-      strings.routingTreeTitle,
-      style: AppTextStyle.title2.of(context, emphasized: true),
-    );
+    final title =
+        widget.navigation ??
+        Text(
+          strings.routingTreeTitle,
+          style: AppTextStyle.title2.of(context, emphasized: true),
+        );
     final actions = Wrap(
       spacing: 14,
       runSpacing: 8,
@@ -431,14 +435,14 @@ class _MyPlanRoutingTreeSectionState
       return Row(
         spacing: 12,
         children: [
-          title,
+          Expanded(child: title),
           Expanded(child: actions),
         ],
       );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 12,
+      spacing: 6,
       children: [title, actions],
     );
   }

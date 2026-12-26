@@ -17,7 +17,7 @@ import 'port_state.dart';
 import 'ports.dart';
 import 'privacy_probe.dart';
 import 'routing_strings.dart';
-import 'state.dart';
+import 'privacy_schedule.dart';
 
 enum MyPlanTab { routing, rules, privacy, device }
 
@@ -153,47 +153,50 @@ class MyPlanSummaryHeader extends StatelessWidget {
         ? SurfaceLevel.block.colorOf(cs)
         : (progress >= 0.9 ? cs.warning : cs.primary);
 
-    return generateSection(
-      atTop: true,
-      items: [
-        DecorationListItem(
-          key: const ValueKey('my_plan_summary_header'),
-          onPressed: onOpenTrafficBreakdown,
-          title: Row(
-            children: [
-              Expanded(
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      amount,
-                      style: AppTextStyle.headline
-                          .of(context, emphasized: true)
-                          .toTabular,
-                    ),
-                    if (progress == null)
-                      Text(
-                        quota == null
-                            ? myPlanL10n.planNotConfigured
-                            : (isZh ? '未限额' : 'No quota'),
-                        style: AppTextStyle.caption1.of(context).toLighter,
-                      ),
-                    TonalChip(
-                      label: myPlanL10n.nodeStatusSummary(
-                        onlineCount,
-                        totalNodes,
-                      ),
-                      color: nodeBg,
-                      foregroundColor: nodeTone,
-                      onPressed: onOpenNodes,
-                    ),
-                  ],
-                ),
-              ),
-              if (subscriptionUrl != null)
+    final usageLabel = progress == null
+        ? quota == null
+              ? myPlanL10n.planNotConfigured
+              : (isZh ? '未限额' : 'No quota')
+        : "${isZh ? '已用' : 'Used'} ${(progress * 100).round()}%";
+    final caption = AppTextStyle.footnote.of(context).toTabular;
+    final heading = Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(
+          amount,
+          style: AppTextStyle.headline.of(context, emphasized: true).toTabular,
+        ),
+        TonalChip(
+          label: myPlanL10n.nodeStatusSummary(onlineCount, totalNodes),
+          color: nodeBg,
+          foregroundColor: nodeTone,
+          onPressed: onOpenNodes,
+        ),
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        final wide = bounds.maxWidth >= 760;
+        final compact = bounds.maxWidth < 460;
+        final status = subscriptionStatus;
+        final actions = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (subscriptionUrl != null)
+              if (compact && hasMatchedProfile)
+                IconButton(
+                  key: const Key('my_plan_sync_action'),
+                  tooltip: isZh ? '同步' : 'Sync',
+                  icon: const GlyphIcon(AppGlyphs.sync),
+                  onPressed: isAddingProfile || isSyncing
+                      ? null
+                      : onAddOrSyncProfile,
+                )
+              else
                 TonalButton(
+                  key: const Key('my_plan_sync_action'),
                   size: TonalButtonSize.compact,
                   glyph: hasMatchedProfile
                       ? AppGlyphs.sync
@@ -201,61 +204,37 @@ class MyPlanSummaryHeader extends StatelessWidget {
                   label: hasMatchedProfile
                       ? (isZh ? '同步' : 'Sync')
                       : (isZh ? '导入订阅' : 'Import'),
-                  onPressed: isAddingProfile ? null : onAddOrSyncProfile,
+                  onPressed: isAddingProfile || isSyncing
+                      ? null
+                      : onAddOrSyncProfile,
                 ),
-              IconButton(
-                key: const ValueKey('my_plan_account_menu'),
-                tooltip: localizations.account,
-                icon: const GlyphIcon(AppGlyphs.more),
-                onPressed: () => _openAccount(context),
-              ),
-            ],
-          ),
-        ),
-        DecorationListItem(
+            IconButton(
+              key: const ValueKey('my_plan_account_menu'),
+              tooltip: localizations.account,
+              icon: const GlyphIcon(AppGlyphs.more),
+              onPressed: () => _openAccount(context),
+            ),
+          ],
+        );
+        final traffic = PressSurface(
           key: const ValueKey('my_plan_traffic_breakdown_entry'),
           onPressed: onOpenTrafficBreakdown,
-          title: Column(
+          shape: AppShape.sm,
+          fill: const Color(0x00000000),
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            spacing: 5,
             children: [
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (progress != null)
-                    Text(
-                      "${isZh ? '已用' : 'Used'} ${(progress * 100).round()}%",
-                      style: AppTextStyle.footnote
-                          .of(context)
-                          .toTabular
-                          .copyWith(color: barColor),
-                    ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    spacing: 4,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          "${isZh ? '本期至' : 'Period ends'} ${usage.periodEnd.show}",
-                          style: AppTextStyle.footnote
-                              .of(context)
-                              .toTabular
-                              .toLighter,
-                        ),
-                      ),
-                      if (onOpenTrafficBreakdown != null)
-                        GlyphIcon(
-                          AppGlyphs.chevronForward,
-                          size: 14,
-                          color: cs.onSurfaceVariant,
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
+              if (wide)
+                heading
+              else
+                Row(
+                  children: [
+                    Expanded(child: heading),
+                    actions,
+                  ],
+                ),
               ClipRRect(
                 borderRadius: BorderRadius.circular(999),
                 child: Theme(
@@ -265,16 +244,56 @@ class MyPlanSummaryHeader extends StatelessWidget {
                   child: LinearProgressIndicator(
                     key: const ValueKey('my_plan_traffic_progress_bar'),
                     value: progress ?? 0.0,
-                    minHeight: 6,
+                    minHeight: 4,
                     backgroundColor: SurfaceLevel.block.colorOf(cs),
                   ),
                 ),
               ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 2,
+                alignment: WrapAlignment.spaceBetween,
+                children: [
+                  Text(
+                    usageLabel,
+                    style: progress != null && progress >= .9
+                        ? caption.copyWith(color: cs.warning)
+                        : caption.toLighter,
+                  ),
+                  Text(
+                    "${isZh ? '本期至' : 'Period ends'} ${usage.periodEnd.show}",
+                    style: caption.toLighter,
+                  ),
+                ],
+              ),
             ],
           ),
-        ),
-        ?subscriptionStatus,
-      ],
+        );
+
+        return generateGroup([
+          DecorationListItem(
+            key: const ValueKey('my_plan_summary_header'),
+            separated: false,
+            title: wide
+                ? Row(
+                    spacing: 20,
+                    children: [
+                      SizedBox(width: bounds.maxWidth * .32, child: traffic),
+                      if (status != null)
+                        Expanded(child: status)
+                      else
+                        const Spacer(),
+                      actions,
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 6,
+                    children: [traffic, ?status],
+                  ),
+          ),
+        ]);
+      },
     );
   }
 }
@@ -909,98 +928,9 @@ class MyPlanAdvancedPrivacySection extends ConsumerStatefulWidget {
 
 class _MyPlanAdvancedPrivacySectionState
     extends ConsumerState<MyPlanAdvancedPrivacySection> {
-  Timer? _scheduleTimer;
-  LocalPrivacyProbeReport? _report;
-  bool _cacheLoaded = false;
-  bool _probing = false;
+  bool _showDetails = false;
   bool _savingSetting = false;
   String? _error;
-
-  String get _cacheScope =>
-      '${widget.session.server.host}_${widget.session.username}';
-
-  @override
-  void initState() {
-    super.initState();
-    final memoryHit = MyPlanPrivacyProbeCache.instance.getMemory(_cacheScope);
-    _report = memoryHit;
-    _cacheLoaded = memoryHit != null;
-    unawaited(_initLoadAndSchedule());
-  }
-
-  @override
-  void didUpdateWidget(covariant MyPlanAdvancedPrivacySection oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.session != widget.session) {
-      final memoryHit = MyPlanPrivacyProbeCache.instance.getMemory(_cacheScope);
-      _report = memoryHit;
-      _cacheLoaded = memoryHit != null;
-      _scheduleTimer?.cancel();
-      _scheduleTimer = null;
-      unawaited(_initLoadAndSchedule());
-    } else if (oldWidget.routing.privacyCheckIntervalHours !=
-            widget.routing.privacyCheckIntervalHours ||
-        oldWidget.routing.stunPolicy != widget.routing.stunPolicy ||
-        oldWidget.routing.clientIpv6Enabled !=
-            widget.routing.clientIpv6Enabled) {
-      _rescheduleTimer();
-    }
-  }
-
-  @override
-  void dispose() {
-    _scheduleTimer?.cancel();
-    _scheduleTimer = null;
-    super.dispose();
-  }
-
-  Future<void> _initLoadAndSchedule() async {
-    final activeScope = _cacheScope;
-    final cached = await MyPlanPrivacyProbeCache.instance.load(activeScope);
-    if (!mounted || _cacheScope != activeScope) {
-      return;
-    }
-    setState(() {
-      _cacheLoaded = true;
-      if (cached != null && _report == null) {
-        _report = cached;
-      }
-    });
-    _rescheduleTimer();
-  }
-
-  void _rescheduleTimer({bool allowImmediate = true}) {
-    _scheduleTimer?.cancel();
-    _scheduleTimer = null;
-    if (!_cacheLoaded || !ref.read(myPlanPrivacyProbeAutoStartProvider)) {
-      return;
-    }
-    final intervalHours = widget.routing.privacyCheckIntervalHours;
-    final delay = PrivacyProbeScheduler.nextDelay(
-      intervalHours: intervalHours,
-      lastCheckedAt: _report?.checkedAt,
-    );
-    if (delay == null) {
-      return;
-    }
-    if (delay == Duration.zero) {
-      if (allowImmediate) {
-        unawaited(_runProbeNow());
-        return;
-      }
-      _scheduleTimer = Timer(Duration(hours: intervalHours), () {
-        if (mounted) {
-          unawaited(_runProbeNow());
-        }
-      });
-      return;
-    }
-    _scheduleTimer = Timer(delay, () {
-      if (mounted) {
-        unawaited(_runProbeNow());
-      }
-    });
-  }
 
   Future<void> _updateRouting(MyPlanSmartRouting nextRouting) async {
     if (_savingSetting) {
@@ -1022,51 +952,6 @@ class _MyPlanAdvancedPrivacySectionState
     });
   }
 
-  Future<void> _runProbeNow() async {
-    if (_probing) {
-      return;
-    }
-    final activeSession = widget.session;
-    final activeScope = _cacheScope;
-    setState(() {
-      _probing = true;
-      _error = null;
-    });
-    try {
-      final runner = ref.read(myPlanPrivacyProbeRunnerProvider);
-      final repo = ref.read(myPlanRepositoryProvider);
-      final result = await runner.runProbe(
-        stunPolicy: widget.routing.stunPolicy,
-        clientIpv6Enabled: widget.routing.clientIpv6Enabled,
-        runServerAudit: () async {
-          try {
-            return await repo.runPrivacyAudit(activeSession);
-          } catch (_) {
-            return null;
-          }
-        },
-      );
-      await MyPlanPrivacyProbeCache.instance.save(activeScope, result);
-      if (!mounted || _cacheScope != activeScope) {
-        return;
-      }
-      setState(() {
-        _report = result;
-        _probing = false;
-      });
-      ref.invalidate(myPlanPrivacyAuditProvider(activeSession));
-      _rescheduleTimer(allowImmediate: false);
-    } catch (_) {
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _probing = false;
-        _error = context.myPlanL10n.syncChangesFailed;
-      });
-    }
-  }
-
   Color _statusColor(BuildContext context, String status) {
     final cs = context.colorScheme;
     return switch (status) {
@@ -1084,45 +969,169 @@ class _MyPlanAdvancedPrivacySectionState
         '${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
   }
 
-  String _overallSummary(
-    MyPlanRoutingStrings strings,
-    LocalPrivacyProbeReport report,
-  ) {
-    if (report.status != PrivacyProbeStatus.pass &&
-        (report.summary == report.overseasStun.summary ||
-            report.summary == report.overseasIpv6Stun?.summary)) {
-      return strings.isZh ? '隐私检测异常' : 'Privacy issue detected';
-    }
-    return report.summary;
-  }
-
-  String _dnsSubtitleText(DnsLeakCheckResult dns) {
-    final lines = <String>[
-      if (dns.ipv4Summary.isNotEmpty) dns.ipv4Summary,
-      if (dns.ipv6Summary.isNotEmpty) dns.ipv6Summary,
-      if (dns.dnsLeakApi != null && dns.dnsLeakApi!.summary.isNotEmpty)
-        dns.dnsLeakApi!.summary,
-    ];
-    if (lines.isNotEmpty) {
-      return lines.join('\n');
-    }
-    return dns.summary;
-  }
-
   @override
   Widget build(BuildContext context) {
     final strings = myPlanRoutingStrings(context);
+    final zh = strings.isZh;
     final cs = context.colorScheme;
     final routing = widget.routing;
-    final report = _report;
-    final effectiveAudit = report?.serverAudit ?? widget.latestAudit;
+    final schedule = privacyScheduleFor(widget.session, routing);
+    final probe = ref.watch(schedule);
+    final report = probe.report;
+    final audit = report?.serverAudit ?? widget.latestAudit;
+    final auditTime = DateTime.tryParse(audit?.checkedAt ?? '');
+    final footnote = AppTextStyle.footnote
+        .of(context)
+        .toTabular
+        .copyWith(color: cs.onSurfaceVariant);
+    final stale =
+        report != null &&
+        (report.stunPolicy != routing.stunPolicy ||
+            report.clientIpv6Enabled != routing.clientIpv6Enabled ||
+            PrivacyProbeScheduler.isDue(
+              intervalHours: routing.privacyCheckIntervalHours,
+              lastCheckedAt: report.checkedAt,
+            ));
+    final auditFromHistory =
+        report?.serverAudit == null && audit?.hasReport == true;
+    final auditDue =
+        audit != null &&
+        audit.hasReport &&
+        PrivacyProbeScheduler.isDue(
+          intervalHours: audit.intervalHours,
+          lastCheckedAt: auditTime,
+        );
+
+    Widget observation(
+      String key,
+      String title,
+      String status,
+      String detail, {
+      String? notice,
+    }) {
+      return DecorationListItem(
+        key: ValueKey('my_plan_probe_$key'),
+        separated: false,
+        title: Text(title, style: AppTextStyle.subheadline.of(context)),
+        subtitle: _showDetails && detail.isNotEmpty || notice != null
+            ? Text(
+                [
+                  ?notice,
+                  if (_showDetails && detail.isNotEmpty) detail,
+                ].join('\n'),
+                style: footnote,
+              )
+            : null,
+        trailing: Text(
+          strings.privacyStatusLabel(status),
+          style: AppTextStyle.subheadline
+              .of(context)
+              .copyWith(color: _statusColor(context, status)),
+        ),
+      );
+    }
+
+    final dns = report?.dnsLeakCheck;
+    final upstream = dns?.dnsLeakApi;
+    final incomplete =
+        report?.status == PrivacyProbeStatus.pass &&
+        (report?.overseasIpv6Stun == null ||
+            report?.serverAudit?.hasReport != true ||
+            audit?.overallStatus != 'pass' ||
+            auditDue ||
+            upstream?.status != PrivacyProbeStatus.pass);
+    final checks = <Widget>[
+      if (report != null) ...[
+        if (_showDetails ||
+            report.domesticStun.status != PrivacyProbeStatus.pass)
+          observation(
+            'domestic_stun',
+            strings.privacyProbeDomesticStunTitle,
+            report.domesticStun.status.wireName,
+            report.domesticStun.summary,
+          ),
+        if (_showDetails ||
+            report.overseasStun.status != PrivacyProbeStatus.pass)
+          observation(
+            'overseas_stun',
+            strings.privacyProbeOverseasStunTitle,
+            report.overseasStun.status.wireName,
+            report.overseasStun.summary,
+          ),
+        if (_showDetails ||
+            report.overseasIpv6Stun?.status != PrivacyProbeStatus.pass)
+          observation(
+            'overseas_ipv6_stun',
+            strings.privacyProbeOverseasIpv6StunTitle,
+            report.overseasIpv6Stun?.status.wireName ?? 'none',
+            report.overseasIpv6Stun?.summary ?? '',
+          ),
+      ],
+      if (dns != null &&
+          (_showDetails || dns.status != PrivacyProbeStatus.pass))
+        observation(
+          'dns_check',
+          strings.privacyProbeDnsTitle,
+          dns.status.wireName,
+          dns.ipv4Summary.isEmpty && dns.ipv6Summary.isEmpty
+              ? dns.summary
+              : [
+                  if (dns.ipv4Summary.isNotEmpty) dns.ipv4Summary,
+                  if (dns.ipv6Summary.isNotEmpty) dns.ipv6Summary,
+                ].join('\n'),
+        ),
+      if (report != null &&
+          (_showDetails || upstream?.status != PrivacyProbeStatus.pass))
+        observation(
+          'upstream_dns',
+          zh ? '上游 DNS' : 'Upstream DNS',
+          upstream?.status.wireName ?? 'none',
+          upstream?.summary ?? '',
+        ),
+      if (audit != null && audit.hasReport) ...[
+        if (_showDetails ||
+            audit.overallStatus != 'pass' ||
+            auditFromHistory ||
+            auditDue)
+          observation(
+            'server_audit',
+            strings.privacyProbeServerAuditTitle,
+            audit.overallStatus,
+            zh
+                ? '${audit.checks.length} 项 / ${audit.nodeCount} 个节点'
+                : '${audit.checks.length} checks / ${audit.nodeCount} nodes',
+            notice: auditFromHistory || auditDue
+                ? [
+                    zh ? '上次审计' : 'Last audit',
+                    if (auditTime != null) _formatTimestamp(auditTime),
+                    if (auditDue && auditTime != null)
+                      zh ? '已过期' : 'Out of date',
+                    if (auditTime == null) zh ? '时间未知' : 'Time unknown',
+                  ].join(' ')
+                : null,
+          ),
+      ] else if (report != null)
+        observation(
+          'server_audit',
+          strings.privacyProbeServerAuditTitle,
+          'none',
+          '',
+        ),
+    ];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ErrorBanner(message: _error),
+        ErrorBanner(
+          message:
+              _error ??
+              (probe.manualFailed
+                  ? (zh ? '检测失败，请重试' : 'Check failed. Try again.')
+                  : null),
+        ),
         generateSection(
           title: strings.privacyProbeSectionTitle,
+          atTop: true,
           items: [
             if (report == null)
               DecorationListItem(
@@ -1130,139 +1139,69 @@ class _MyPlanAdvancedPrivacySectionState
                 leading: const GlyphIcon(AppGlyphs.info),
                 title: Text(strings.privacyProbeNeverRun),
               )
-            else ...[
+            else
               DecorationListItem(
                 key: const ValueKey('my_plan_probe_overall'),
+                separated: false,
                 leading: GlyphIcon(
-                  report.status == PrivacyProbeStatus.pass
+                  stale || incomplete
+                      ? AppGlyphs.info
+                      : report.status == PrivacyProbeStatus.pass
                       ? AppGlyphs.checkCircle
                       : AppGlyphs.warning,
-                  color: _statusColor(context, report.status.wireName),
+                  color: stale || incomplete
+                      ? cs.warning
+                      : _statusColor(context, report.status.wireName),
                 ),
                 title: Text(
-                  strings.privacyStatusLabel(report.status.wireName),
-                  style: TextStyle(
-                    color: _statusColor(context, report.status.wireName),
-                  ),
+                  [
+                    if (incomplete)
+                      zh ? '检测结果不完整' : 'Incomplete check'
+                    else
+                      strings.privacyStatusLabel(report.status.wireName),
+                    if (stale) zh ? '结果已过期' : 'Out of date',
+                  ].join(' / '),
+                  style: AppTextStyle.headline.of(context),
                 ),
-                subtitle: Text(_overallSummary(strings, report)),
-                trailing: Text(
-                  _formatTimestamp(report.checkedAt),
-                  style: AppTextStyle.footnote
-                      .of(context)
-                      .toTabular
-                      .copyWith(color: cs.onSurfaceVariant),
-                ),
-              ),
-              DecorationListItem(
-                key: const ValueKey('my_plan_probe_domestic_stun'),
-                title: Text(strings.privacyProbeDomesticStunTitle),
                 subtitle: Text(
-                  report.domesticStun.summary,
-                  style: AppTextStyle.footnote.of(context).toTabular,
-                ),
-                trailing: Text(
-                  strings.privacyStatusLabel(
-                    report.domesticStun.status.wireName,
-                  ),
-                  style: TextStyle(
-                    color: _statusColor(
-                      context,
-                      report.domesticStun.status.wireName,
-                    ),
-                  ),
+                  '${strings.privacyProbeLastCheckedTitle}  ${_formatTimestamp(report.checkedAt)}',
+                  style: footnote,
                 ),
               ),
+            if (report != null || auditFromHistory)
               DecorationListItem(
-                key: const ValueKey('my_plan_probe_overseas_stun'),
-                title: Text(strings.privacyProbeOverseasStunTitle),
-                subtitle: Text(
-                  report.overseasStun.summary,
-                  style: AppTextStyle.footnote.of(context).toTabular,
+                key: const ValueKey('my_plan_probe_details'),
+                separated: false,
+                title: Text(zh ? '检测详情' : 'Check details'),
+                subtitle: _showDetails && report != null
+                    ? Text(
+                        zh
+                            ? 'STUN 标注探测目标，返回地址可能使用不同的 IP 版本。'
+                            : 'STUN labels identify the target. The returned address may use a different IP version.',
+                        style: footnote,
+                      )
+                    : null,
+                trailing: GlyphIcon(
+                  _showDetails ? AppGlyphs.chevronUp : AppGlyphs.chevronDown,
                 ),
-                trailing: Text(
-                  strings.privacyStatusLabel(
-                    report.overseasStun.status.wireName,
-                  ),
-                  style: TextStyle(
-                    color: _statusColor(
-                      context,
-                      report.overseasStun.status.wireName,
-                    ),
-                  ),
-                ),
+                onPressed: () => setState(() => _showDetails = !_showDetails),
               ),
-              DecorationListItem(
-                key: const ValueKey('my_plan_probe_overseas_ipv6_stun'),
-                title: Text(strings.privacyProbeOverseasIpv6StunTitle),
-                subtitle: Text(
-                  report.overseasIpv6Stun?.summary ??
-                      (strings.isZh
-                          ? '尚未执行 IPv6 STUN 检测'
-                          : 'IPv6 STUN not probed yet'),
-                  style: AppTextStyle.footnote.of(context).toTabular,
-                ),
-                trailing: Text(
-                  strings.privacyStatusLabel(
-                    report.overseasIpv6Stun?.status.wireName ?? 'none',
-                  ),
-                  style: TextStyle(
-                    color: _statusColor(
-                      context,
-                      report.overseasIpv6Stun?.status.wireName ?? 'none',
-                    ),
-                  ),
-                ),
-              ),
-              DecorationListItem(
-                key: const ValueKey('my_plan_probe_dns_check'),
-                title: Text(strings.privacyProbeDnsTitle),
-                subtitle: Text(
-                  _dnsSubtitleText(report.dnsLeakCheck),
-                  style: AppTextStyle.footnote.of(context).toTabular,
-                ),
-                trailing: Text(
-                  strings.privacyStatusLabel(
-                    report.dnsLeakCheck.status.wireName,
-                  ),
-                  style: TextStyle(
-                    color: _statusColor(
-                      context,
-                      report.dnsLeakCheck.status.wireName,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-            if (effectiveAudit != null && effectiveAudit.hasReport)
-              DecorationListItem(
-                key: const ValueKey('my_plan_probe_server_audit'),
-                title: Text(strings.privacyProbeServerAuditTitle),
-                subtitle: Text(
-                  strings.isZh
-                      ? '${effectiveAudit.checks.length} 项 / ${effectiveAudit.nodeCount} 个节点'
-                      : '${effectiveAudit.checks.length} checks / ${effectiveAudit.nodeCount} nodes',
-                  style: AppTextStyle.footnote.of(context).toTabular,
-                ),
-                trailing: Text(
-                  strings.privacyStatusLabel(effectiveAudit.overallStatus),
-                  style: TextStyle(
-                    color: _statusColor(context, effectiveAudit.overallStatus),
-                  ),
-                ),
-              ),
+            ...checks,
           ],
         ),
         Padding(
-          padding: const EdgeInsets.only(top: 10),
+          padding: const EdgeInsets.only(top: 12),
           child: TonalButton(
             key: const ValueKey('my_plan_privacy_probe_btn'),
             size: TonalButtonSize.bar,
             glyph: AppGlyphs.sync,
-            label: _probing
+            label: probe.running
                 ? strings.privacyProbeRunningLabel
                 : strings.privacyProbeRunNowButton,
-            onPressed: _probing ? null : () => unawaited(_runProbeNow()),
+            onPressed: probe.running
+                ? null
+                : () =>
+                      unawaited(ref.read(schedule.notifier).run(manual: true)),
           ),
         ),
         generateSection(
@@ -1270,14 +1209,28 @@ class _MyPlanAdvancedPrivacySectionState
           footer: strings.privacyPolicyFooter,
           last: true,
           items: [
-            ListItem<String>.options(
-              key: const ValueKey('my_plan_adv_stun_policy'),
-              title: Text(strings.stunPolicyTitle),
-              options: myPlanStunPolicies,
-              value: routing.stunPolicy,
-              textBuilder: strings.stunPolicyLabel,
-              onChanged: (policy) => unawaited(
-                _updateRouting(routing.copyWith(stunPolicy: policy)),
+            PopupAnchor(
+              targetBuilder: (open) => DecorationListItem(
+                key: const ValueKey('my_plan_adv_stun_policy'),
+                separated: false,
+                title: Text(strings.stunPolicyTitle),
+                subtitle: Text(
+                  strings.stunPolicyDescription(routing.stunPolicy),
+                ),
+                trailing: const GlyphIcon(AppGlyphs.chevronDown),
+                onPressed: open,
+              ),
+              popupBuilder: (_) => PopupMenu(
+                items: [
+                  for (final policy in myPlanStunPolicies)
+                    PopupMenuItem(
+                      label: strings.stunPolicyDescription(policy),
+                      checked: policy == routing.stunPolicy,
+                      onPressed: () => unawaited(
+                        _updateRouting(routing.copyWith(stunPolicy: policy)),
+                      ),
+                    ),
+                ],
               ),
             ),
             ListItem<String>.options(
