@@ -391,15 +391,38 @@ class _MyPlanRoutingTreeSectionState
       final entry = _effectiveNodes
           .where((n) => n.nodeId == profile.entryId)
           .firstOrNull;
-      if (entry != null && entry.hasTelemetry) {
+      final opt = _tree.nodeOptions
+          .where((n) => n.nodeId == profile.entryId)
+          .firstOrNull;
+      final qualityLine = formatMyPlanNodeQualityLine(opt, isZh: strings.isZh);
+      final style = AppTextStyle.caption1
+          .of(context)
+          .toTabular
+          .copyWith(color: cs.onSurfaceVariant);
+      final hasTelemetry = entry != null && entry.hasTelemetry;
+      if (hasTelemetry && qualityLine != null) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            MyPlanNodeTelemetryText(
+              node: entry,
+              isZh: strings.isZh,
+              style: style,
+            ),
+            Text(qualityLine, style: style),
+          ],
+        );
+      }
+      if (hasTelemetry) {
         return MyPlanNodeTelemetryText(
           node: entry,
           isZh: strings.isZh,
-          style: AppTextStyle.caption1
-              .of(context)
-              .toTabular
-              .copyWith(color: cs.onSurfaceVariant),
+          style: style,
         );
+      }
+      if (qualityLine != null) {
+        return Text(qualityLine, style: style);
       }
       return null;
     }

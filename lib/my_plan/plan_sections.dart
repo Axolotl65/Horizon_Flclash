@@ -1114,8 +1114,14 @@ class _MyPlanAdvancedPrivacySectionState
   }
 
   String _dnsSubtitleText(DnsLeakCheckResult dns) {
-    if (dns.ipv4Summary.isNotEmpty && dns.ipv6Summary.isNotEmpty) {
-      return '${dns.ipv4Summary}\n${dns.ipv6Summary}';
+    final lines = <String>[
+      if (dns.ipv4Summary.isNotEmpty) dns.ipv4Summary,
+      if (dns.ipv6Summary.isNotEmpty) dns.ipv6Summary,
+      if (dns.dnsLeakApi != null && dns.dnsLeakApi!.summary.isNotEmpty)
+        dns.dnsLeakApi!.summary,
+    ];
+    if (lines.isNotEmpty) {
+      return lines.join('\n');
     }
     return dns.summary;
   }
@@ -1330,6 +1336,16 @@ class _MyPlanAdvancedPrivacySectionState
                 _updateRouting(
                   routing.copyWith(privacyCheckIntervalHours: hours),
                 ),
+              ),
+            ),
+            ListItem<String>.options(
+              key: const ValueKey('my_plan_adv_isp_preference'),
+              title: Text(strings.ispPreferenceTitle),
+              options: myPlanIspPreferences,
+              value: routing.ispPreference,
+              textBuilder: strings.ispPreferenceLabel,
+              onChanged: (isp) => unawaited(
+                _updateRouting(routing.copyWith(ispPreference: isp)),
               ),
             ),
           ],

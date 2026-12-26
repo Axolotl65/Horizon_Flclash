@@ -9,10 +9,25 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
 
+class StunServerEndpoint {
+  final String host;
+  final int port;
+
+  const StunServerEndpoint(this.host, this.port);
+}
+
 const defaultDomesticStunHost = 'stun.miwifi.com';
 const defaultDomesticStunFallbackHosts = <String>['stun.chat.bilibili.com'];
 const defaultOverseasStunHost = 'stun.cloudflare.com';
 const defaultStunPort = 3478;
+const defaultOverseasIpv4StunEndpoints = <StunServerEndpoint>[
+  StunServerEndpoint('162.159.207.0', 3478),
+  StunServerEndpoint('74.125.250.129', 19302),
+];
+const defaultOverseasIpv6StunEndpoints = <StunServerEndpoint>[
+  StunServerEndpoint('2606:4700:49::', 3478),
+  StunServerEndpoint('2001:4860:4864:5:8000::1', 19302),
+];
 const defaultDnsCheckDomains = <String>[
   'www.google.com',
   'api.openai.com',
@@ -358,6 +373,96 @@ class StunProbeResult {
   );
 }
 
+class DnsLeakResolverInfo {
+  final String ip;
+  final String country;
+  final String countryName;
+  final String asn;
+  final String org;
+
+  const DnsLeakResolverInfo({
+    required this.ip,
+    this.country = '',
+    this.countryName = '',
+    this.asn = '',
+    this.org = '',
+  });
+
+  bool get isChinaMainland => country.trim().toLowerCase() == 'cn';
+
+  Map<String, Object?> toJson() => {
+    'ip': ip,
+    if (country.isNotEmpty) 'country': country,
+    if (countryName.isNotEmpty) 'country_name': countryName,
+    if (asn.isNotEmpty) 'asn': asn,
+    if (org.isNotEmpty) 'org': org,
+  };
+
+  factory DnsLeakResolverInfo.fromJson(Map<String, Object?> json) {
+    return DnsLeakResolverInfo(
+      ip: json['ip'] is String ? (json['ip'] as String).trim() : '',
+      country: json['country'] is String
+          ? (json['country'] as String).trim()
+          : '',
+      countryName: json['country_name'] is String
+          ? (json['country_name'] as String).trim()
+          : '',
+      asn: json['asn'] is String ? (json['asn'] as String).trim() : '',
+      org: json['org'] is String ? (json['org'] as String).trim() : '',
+    );
+  }
+}
+
+class DnsLeakApiCheckResult {
+  final String provider;
+  final PrivacyProbeStatus status;
+  final String? exitIp;
+  final String? exitCountry;
+  final List<DnsLeakResolverInfo> resolvers;
+  final bool cnResolverDetected;
+  final String summary;
+
+  const DnsLeakApiCheckResult({
+    required this.provider,
+    required this.status,
+    this.exitIp,
+    this.exitCountry,
+    this.resolvers = const [],
+    this.cnResolverDetected = false,
+    required this.summary,
+  });
+
+  Map<String, Object?> toJson() => {
+    'provider': provider,
+    'status': status.wireName,
+    if (exitIp != null && exitIp!.isNotEmpty) 'exit_ip': exitIp,
+    if (exitCountry != null && exitCountry!.isNotEmpty)
+      'exit_country': exitCountry,
+    'resolvers': [for (final r in resolvers) r.toJson()],
+    'cn_resolver_detected': cnResolverDetected,
+    'summary': summary,
+  };
+
+  factory DnsLeakApiCheckResult.fromJson(Map<String, Object?> json) {
+    final rawResolvers = json['resolvers'];
+    return DnsLeakApiCheckResult(
+      provider: json['provider'] is String ? json['provider'] as String : '',
+      status: PrivacyProbeStatus.parse(json['status']),
+      exitIp: json['exit_ip'] as String?,
+      exitCountry: json['exit_country'] as String?,
+      resolvers: rawResolvers is List
+          ? List.unmodifiable([
+              for (final item in rawResolvers)
+                if (item is Map)
+                  DnsLeakResolverInfo.fromJson(Map<String, Object?>.from(item)),
+            ])
+          : const [],
+      cnResolverDetected: json['cn_resolver_detected'] == true,
+      summary: json['summary'] is String ? json['summary'] as String : '',
+    );
+  }
+}
+
 class DnsLeakCheckResult {
   final PrivacyProbeStatus status;
   final List<String> domainsChecked;
@@ -370,6 +475,7 @@ class DnsLeakCheckResult {
   final bool realPublicIpv6Detected;
   final String ipv4Summary;
   final String ipv6Summary;
+  final DnsLeakApiCheckResult? dnsLeakApi;
   final String summary;
 
   const DnsLeakCheckResult({
@@ -384,6 +490,7 @@ class DnsLeakCheckResult {
     this.realPublicIpv6Detected = false,
     this.ipv4Summary = '',
     this.ipv6Summary = '',
+    this.dnsLeakApi,
     required this.summary,
   });
 
@@ -399,6 +506,7 @@ class DnsLeakCheckResult {
     'real_public_ipv6_detected': realPublicIpv6Detected,
     if (ipv4Summary.isNotEmpty) 'ipv4_summary': ipv4Summary,
     if (ipv6Summary.isNotEmpty) 'ipv6_summary': ipv6Summary,
+    if (dnsLeakApi != null) 'dns_leak_api': dnsLeakApi!.toJson(),
     'summary': summary,
   };
 
@@ -416,6 +524,7 @@ class DnsLeakCheckResult {
         }
       }
     }
+    final rawApi = json['dns_leak_api'];
     final ipv4Fake = json['ipv4_fake_ip_detected'] == true;
     final ipv6Fake = json['ipv6_fake_ip_detected'] == true;
     return DnsLeakCheckResult(
@@ -439,6 +548,9 @@ class DnsLeakCheckResult {
       ipv6Summary: json['ipv6_summary'] is String
           ? json['ipv6_summary'] as String
           : '',
+      dnsLeakApi: rawApi is Map
+          ? DnsLeakApiCheckResult.fromJson(Map<String, Object?>.from(rawApi))
+          : null,
       summary: json['summary'] is String ? json['summary'] as String : '',
     );
   }
@@ -575,6 +687,168 @@ typedef MyPlanUdpStunExchangeFn =
     );
 typedef MyPlanServerPrivacyAuditFn =
     Future<MyPlanPrivacyAuditReport?> Function();
+typedef MyPlanDnsLeakApiCheckFn =
+    Future<DnsLeakApiCheckResult?> Function(Duration timeout);
+
+/// Parses `https://bash.ws/dnsleak/test/<id>?json` response rows into a
+/// structured [DnsLeakApiCheckResult].
+DnsLeakApiCheckResult parseBashWsDnsLeakJson(
+  String rawJson, {
+  String provider = 'bash.ws',
+}) {
+  final decoded = jsonDecode(rawJson);
+  if (decoded is! List) {
+    return DnsLeakApiCheckResult(
+      provider: provider,
+      status: PrivacyProbeStatus.warn,
+      summary: '上游 DNS 校验响应格式无效',
+    );
+  }
+  String? exitIp;
+  String? exitCountry;
+  final seenIps = <String>{};
+  final resolvers = <DnsLeakResolverInfo>[];
+  for (final item in decoded) {
+    if (item is! Map) {
+      continue;
+    }
+    final map = Map<String, Object?>.from(item);
+    final type = (map['type']?.toString() ?? '').trim().toLowerCase();
+    if (type == 'ip') {
+      final ip = (map['ip']?.toString() ?? '').trim();
+      final country = (map['country']?.toString() ?? '').trim().toLowerCase();
+      if (ip.isNotEmpty) {
+        exitIp = ip;
+        if (country.isNotEmpty) {
+          exitCountry = country.toUpperCase();
+        }
+      }
+    } else if (type == 'dns') {
+      final info = DnsLeakResolverInfo.fromJson(map);
+      if (info.ip.isNotEmpty && seenIps.add(info.ip)) {
+        resolvers.add(info);
+      }
+    }
+  }
+
+  final cnResolvers = [
+    for (final r in resolvers)
+      if (r.isChinaMainland) r,
+  ];
+  if (cnResolvers.isNotEmpty) {
+    final desc = cnResolvers
+        .take(2)
+        .map((r) => r.org.isNotEmpty ? '${r.ip} (${r.org})' : r.ip)
+        .join(', ');
+    return DnsLeakApiCheckResult(
+      provider: provider,
+      status: PrivacyProbeStatus.fail,
+      exitIp: exitIp,
+      exitCountry: exitCountry,
+      resolvers: List.unmodifiable(resolvers),
+      cnResolverDetected: true,
+      summary: '上游 DNS 校验：检测到国内解析器泄漏（$desc）',
+    );
+  }
+  if (resolvers.isEmpty) {
+    return DnsLeakApiCheckResult(
+      provider: provider,
+      status: PrivacyProbeStatus.warn,
+      exitIp: exitIp,
+      exitCountry: exitCountry,
+      summary: '上游 DNS 校验：未观测到解析器记录（$provider）',
+    );
+  }
+  final orgs = <String>[];
+  for (final r in resolvers) {
+    final label = r.org.isNotEmpty
+        ? r.org
+        : (r.country.isNotEmpty ? r.country.toUpperCase() : r.ip);
+    if (label.isNotEmpty && !orgs.contains(label)) {
+      orgs.add(label);
+    }
+  }
+  final countries = <String>{
+    for (final r in resolvers)
+      if (r.country.isNotEmpty) r.country.toUpperCase(),
+  };
+  final orgText = orgs.take(2).join(' / ');
+  final countryText = countries.isNotEmpty
+      ? ' · ${countries.take(3).join('/')}'
+      : '';
+  return DnsLeakApiCheckResult(
+    provider: provider,
+    status: PrivacyProbeStatus.pass,
+    exitIp: exitIp,
+    exitCountry: exitCountry,
+    resolvers: List.unmodifiable(resolvers),
+    cnResolverDetected: false,
+    summary:
+        '上游 DNS 校验：${resolvers.length} 个均为海外解析器（$orgText$countryText，无 CN 泄漏）',
+  );
+}
+
+Future<DnsLeakApiCheckResult?> defaultMyPlanBashWsDnsLeakCheck(
+  Duration timeout,
+) async {
+  final effectiveTimeout = timeout < const Duration(seconds: 4)
+      ? const Duration(seconds: 4)
+      : timeout;
+  final rng = Random.secure();
+  final rid = (1000000 + rng.nextInt(8999999)).toString();
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+  try {
+    // Trigger 3 unique subdomains via both DNS lookup (catches local ISP DNS
+    // bypass) and lightweight HTTPS connect (triggers upstream proxy DNS when
+    // Fake-IP is active).
+    await Future.wait([
+      for (var i = 1; i <= 3; i++)
+        () async {
+          final host = '$i.$rid.bash.ws';
+          try {
+            await InternetAddress.lookup(
+              host,
+            ).timeout(const Duration(seconds: 2));
+          } catch (_) {}
+          try {
+            final req = await client
+                .getUrl(Uri.https(host, '/'))
+                .timeout(const Duration(seconds: 3));
+            req.headers.set(HttpHeaders.userAgentHeader, 'FlClash/privacy');
+            final resp = await req.close().timeout(const Duration(seconds: 3));
+            await resp.drain<void>().timeout(const Duration(seconds: 1));
+          } catch (_) {}
+        }(),
+    ]);
+
+    final resultReq = await client
+        .getUrl(Uri.https('bash.ws', '/dnsleak/test/$rid', {'json': ''}))
+        .timeout(effectiveTimeout);
+    resultReq.headers.set(HttpHeaders.acceptHeader, 'application/json');
+    resultReq.headers.set(HttpHeaders.userAgentHeader, 'FlClash/privacy');
+    final resp = await resultReq.close().timeout(effectiveTimeout);
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      return DnsLeakApiCheckResult(
+        provider: 'bash.ws',
+        status: PrivacyProbeStatus.warn,
+        summary: '上游 DNS 校验不可达（HTTP ${resp.statusCode}）',
+      );
+    }
+    final body = await utf8.decoder
+        .bind(resp)
+        .join()
+        .timeout(effectiveTimeout);
+    return parseBashWsDnsLeakJson(body);
+  } catch (_) {
+    return const DnsLeakApiCheckResult(
+      provider: 'bash.ws',
+      status: PrivacyProbeStatus.warn,
+      summary: '上游 DNS 校验暂时不可达（已回退本地 Fake-IP 检测）',
+    );
+  } finally {
+    client.close(force: true);
+  }
+}
 
 Future<List<InternetAddress>> defaultMyPlanDnsLookup(String host) {
   return InternetAddress.lookup(host).timeout(const Duration(seconds: 3));
@@ -770,12 +1044,15 @@ class MyPlanPrivacyProbeRunner {
   final MyPlanDnsLookupByTypeFn? dnsLookupByType;
   final MyPlanLocalIpv6AddressesFn localIpv6Addresses;
   final MyPlanUdpStunExchangeFn udpExchange;
+  final MyPlanDnsLeakApiCheckFn? dnsLeakApiCheck;
   final DateTime Function() now;
   final Uint8List Function() transactionIdGenerator;
   final Duration timeout;
   final String domesticStunHost;
   final List<String> domesticStunFallbackHosts;
   final String overseasStunHost;
+  final List<StunServerEndpoint>? overseasIpv4Endpoints;
+  final List<StunServerEndpoint>? overseasIpv6Endpoints;
   final int stunPort;
   final List<String> dnsCheckDomains;
 
@@ -784,17 +1061,30 @@ class MyPlanPrivacyProbeRunner {
     this.dnsLookupByType,
     this.localIpv6Addresses = defaultMyPlanLocalIpv6Addresses,
     this.udpExchange = defaultMyPlanUdpStunExchange,
+    this.dnsLeakApiCheck,
     this.now = _defaultNowUtc,
     this.transactionIdGenerator = generateStunTransactionId,
     this.timeout = const Duration(seconds: 3),
     this.domesticStunHost = defaultDomesticStunHost,
     this.domesticStunFallbackHosts = defaultDomesticStunFallbackHosts,
     this.overseasStunHost = defaultOverseasStunHost,
+    this.overseasIpv4Endpoints,
+    this.overseasIpv6Endpoints,
     this.stunPort = defaultStunPort,
     this.dnsCheckDomains = defaultDnsCheckDomains,
   });
 
   static DateTime _defaultNowUtc() => DateTime.now().toUtc();
+
+  bool get _isRealNetworkRuntime =>
+      identical(dnsLookup, defaultMyPlanDnsLookup) &&
+      dnsLookupByType == null &&
+      identical(udpExchange, defaultMyPlanUdpStunExchange);
+
+  bool get _useLiteralOverseasDefaults =>
+      identical(dnsLookup, defaultMyPlanDnsLookup) &&
+      dnsLookupByType == null &&
+      overseasStunHost == defaultOverseasStunHost;
 
   List<String> get _domesticHostCandidates {
     final hosts = <String>[domesticStunHost];
@@ -837,19 +1127,31 @@ class MyPlanPrivacyProbeRunner {
     final localIpv6Future = clientIpv6Enabled
         ? localIpv6Addresses().catchError((_) => const <InternetAddress>[])
         : Future<List<InternetAddress>>.value(const []);
-    final overseasFuture = _probeSingleStun(
+    final overseasFuture = _probeOverseasStunByFamily(
       label: 'overseas',
-      host: overseasStunHost,
-      port: stunPort,
       addressType: InternetAddressType.IPv4,
+      literalEndpoints:
+          overseasIpv4Endpoints ??
+          (_useLiteralOverseasDefaults
+              ? defaultOverseasIpv4StunEndpoints
+              : null),
     );
-    final overseasIpv6Future = _probeSingleStun(
+    final overseasIpv6Future = _probeOverseasStunByFamily(
       label: 'overseas_ipv6',
-      host: overseasStunHost,
-      port: stunPort,
       addressType: InternetAddressType.IPv6,
+      literalEndpoints:
+          overseasIpv6Endpoints ??
+          (_useLiteralOverseasDefaults
+              ? defaultOverseasIpv6StunEndpoints
+              : null),
     );
     final dnsFuture = checkOverseasDns(clientIpv6Enabled: clientIpv6Enabled);
+    final effectiveDnsLeakApi =
+        dnsLeakApiCheck ??
+        (_isRealNetworkRuntime ? defaultMyPlanBashWsDnsLeakCheck : null);
+    final dnsLeakApiFuture = effectiveDnsLeakApi != null
+        ? effectiveDnsLeakApi(timeout).catchError((_) => null)
+        : Future<DnsLeakApiCheckResult?>.value(null);
     final serverAuditFuture = runServerAudit != null
         ? runServerAudit().catchError((_) => null)
         : Future<MyPlanPrivacyAuditReport?>.value(null);
@@ -859,7 +1161,9 @@ class MyPlanPrivacyProbeRunner {
     final localInterfaceIpv6s = await localIpv6Future;
     final overseasRaw = await overseasFuture;
     final overseasIpv6Raw = await overseasIpv6Future;
-    final dnsLeakCheck = await dnsFuture;
+    final localDnsCheck = await dnsFuture;
+    final dnsLeakApi = await dnsLeakApiFuture;
+    final dnsLeakCheck = _mergeDnsLeakApiResult(localDnsCheck, dnsLeakApi);
     final serverAudit = await serverAuditFuture;
 
     final localGlobalIpv6s = _mergeGlobalIpv6Baselines(
@@ -976,26 +1280,88 @@ class MyPlanPrivacyProbeRunner {
     return out;
   }
 
+  Future<StunProbeResult> _probeOverseasStunByFamily({
+    required String label,
+    required InternetAddressType addressType,
+    List<StunServerEndpoint>? literalEndpoints,
+  }) async {
+    if (literalEndpoints != null && literalEndpoints.isNotEmpty) {
+      StunProbeResult? lastResult;
+      for (final endpoint in literalEndpoints) {
+        final result = await _probeSingleStun(
+          label: label,
+          host: endpoint.host,
+          port: endpoint.port,
+          addressType: addressType,
+        );
+        if (result.outcome == StunEndpointOutcome.reachable) {
+          return result;
+        }
+        lastResult = result;
+      }
+      return lastResult!;
+    }
+    return _probeSingleStun(
+      label: label,
+      host: overseasStunHost,
+      port: stunPort,
+      addressType: addressType,
+    );
+  }
+
+  DnsLeakCheckResult _mergeDnsLeakApiResult(
+    DnsLeakCheckResult local,
+    DnsLeakApiCheckResult? api,
+  ) {
+    if (api == null) {
+      return local;
+    }
+    final nextStatus = api.cnResolverDetected
+        ? PrivacyProbeStatus.fail
+        : local.status;
+    final nextSummary = api.cnResolverDetected ? api.summary : local.summary;
+    return DnsLeakCheckResult(
+      status: nextStatus,
+      domainsChecked: local.domainsChecked,
+      resolvedIpsByDomain: local.resolvedIpsByDomain,
+      fakeIpDetected: local.fakeIpDetected,
+      ipv4FakeIpDetected: local.ipv4FakeIpDetected,
+      ipv6FakeIpDetected: local.ipv6FakeIpDetected,
+      unexpectedIpv6Detected: local.unexpectedIpv6Detected,
+      realPublicIpv4Detected: local.realPublicIpv4Detected,
+      realPublicIpv6Detected: local.realPublicIpv6Detected,
+      ipv4Summary: local.ipv4Summary,
+      ipv6Summary: local.ipv6Summary,
+      dnsLeakApi: api,
+      summary: nextSummary,
+    );
+  }
+
   Future<StunProbeResult> _probeSingleStun({
     required String label,
     required String host,
     required int port,
     required InternetAddressType addressType,
   }) async {
-    List<InternetAddress> addresses;
-    try {
-      addresses = await _lookupByFamily(host, addressType);
-    } catch (_) {
-      return StunProbeResult(
-        label: label,
-        host: host,
-        port: port,
-        outcome: StunEndpointOutcome.dnsFailed,
-        status: PrivacyProbeStatus.warn,
-        summary: addressType == InternetAddressType.IPv6
-            ? 'IPv6 DNS 解析失败'
-            : 'DNS 解析失败',
-      );
+    final literalAddr = InternetAddress.tryParse(host);
+    late final List<InternetAddress> addresses;
+    if (literalAddr != null && literalAddr.type == addressType) {
+      addresses = [literalAddr];
+    } else {
+      try {
+        addresses = await _lookupByFamily(host, addressType);
+      } catch (_) {
+        return StunProbeResult(
+          label: label,
+          host: host,
+          port: port,
+          outcome: StunEndpointOutcome.dnsFailed,
+          status: PrivacyProbeStatus.warn,
+          summary: addressType == InternetAddressType.IPv6
+              ? 'IPv6 DNS 解析失败'
+              : 'DNS 解析失败',
+        );
+      }
     }
     if (addresses.isEmpty) {
       return StunProbeResult(
@@ -1047,6 +1413,23 @@ class MyPlanPrivacyProbeRunner {
         status: PrivacyProbeStatus.warn,
         latencyMs: sw.elapsedMilliseconds,
         summary: 'STUN 响应格式无效',
+      );
+    }
+    if (endpoint.family != addressType) {
+      final expectedName = addressType == InternetAddressType.IPv6
+          ? 'IPv6'
+          : 'IPv4';
+      return StunProbeResult(
+        label: label,
+        host: host,
+        port: port,
+        resolvedIps: resolvedIps,
+        outcome: StunEndpointOutcome.error,
+        status: PrivacyProbeStatus.warn,
+        mappedIp: endpoint.ip,
+        mappedPort: endpoint.port,
+        latencyMs: sw.elapsedMilliseconds,
+        summary: 'STUN 响应地址族不匹配（期望 $expectedName，实际返回 ${endpoint.ip}）',
       );
     }
     return StunProbeResult(
@@ -1194,8 +1577,8 @@ class MyPlanPrivacyProbeRunner {
         status: PrivacyProbeStatus.pass,
         latencyMs: raw.latencyMs,
         summary: stunPolicy == 'cn_direct_else_reject'
-            ? '海外 STUN 已被策略拦截，未发生 IP 泄漏'
-            : '海外 STUN 请求已隔离阻断，未发现真实 IP 泄漏',
+            ? '海外 IPv4 STUN 已被策略拦截，未发生 IP 泄漏'
+            : '海外 IPv4 STUN 未收到回包（未发现直连泄漏，当前节点可能未转发 IPv4 UDP）',
       );
     }
 
@@ -1386,7 +1769,9 @@ class MyPlanPrivacyProbeRunner {
         latencyMs: raw.latencyMs,
         summary: stunPolicy == 'cn_direct_else_reject'
             ? '海外 IPv6 STUN 已被策略拦截，未发生 IPv6 泄漏'
-            : '海外 IPv6 STUN 已隔离阻断，未发现真实 IPv6 泄漏',
+            : (!clientIpv6Enabled
+                  ? '客户端 IPv6 已关闭，海外 IPv6 STUN 已阻断，未发现 IPv6 泄漏'
+                  : '海外 IPv6 STUN 未收到回包（未发现直连泄漏，当前节点可能未转发 IPv6 UDP）'),
       );
     }
 

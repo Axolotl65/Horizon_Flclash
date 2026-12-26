@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import 'outbound_transport.dart';
 import 'routing_sync.dart';
+import 'routing_tree_models.dart';
 
 String formatMyPlanSceneLabel(String sceneKey) {
   return switch (sceneKey) {
@@ -131,6 +132,82 @@ String formatMyPlanXhttpTransportSummary(
       formatEndpoint(down, isUplink: false),
   ];
   return parts.isEmpty ? (isZh ? '自定义' : 'Custom') : parts.join(' · ');
+}
+
+String formatMyPlanIspPreferenceLabel(String value, {bool isZh = true}) {
+  return switch (value.trim().toLowerCase()) {
+    'ct' => isZh ? '中国电信' : 'China Telecom',
+    'cu' => isZh ? '中国联通' : 'China Unicom',
+    'cm' => isZh ? '中国移动' : 'China Mobile',
+    _ => isZh ? '自动（三网综合）' : 'Auto (All ISPs)',
+  };
+}
+
+String? formatMyPlanNodeQualityLine(
+  MyPlanRoutingTreeNodeOption? option, {
+  bool isZh = true,
+}) {
+  if (option == null) {
+    return null;
+  }
+  final quality = option.komariQuality;
+  final decision = option.autoDecision;
+  if (quality == null && decision == null) {
+    return null;
+  }
+
+  final parts = <String>[];
+  if (option.routeClass == 'cn2_gia') {
+    parts.add('CN2 GIA');
+  }
+
+  if (quality != null) {
+    final preferV6 = decision?.selectedIpFamily.toLowerCase() == 'ipv6';
+    final useV6 =
+        (preferV6 && quality.ipv6 != null) ||
+        (quality.ipv4 == null && quality.ipv6 != null);
+    final stack = useV6 ? quality.ipv6 : quality.ipv4;
+    if (stack != null) {
+      final ispShort = switch (quality.isp.trim().toLowerCase()) {
+        'ct' => isZh ? '电信' : 'CT',
+        'cu' => isZh ? '联通' : 'CU',
+        'cm' => isZh ? '移动' : 'CM',
+        _ => '',
+      };
+      final familyTag = useV6 ? 'v6' : '';
+      final prefix = [
+        if (ispShort.isNotEmpty) ispShort,
+        if (familyTag.isNotEmpty) familyTag,
+      ].join(' ');
+      final rttText = '${stack.avgRttMs.round()}ms';
+      final lossText = stack.lossPct == stack.lossPct.roundToDouble()
+          ? '${stack.lossPct.round()}%'
+          : '${stack.lossPct.toStringAsFixed(1)}%';
+      parts.add(
+        prefix.isNotEmpty
+            ? '$prefix $rttText / $lossText'
+            : '$rttText / $lossText',
+      );
+    }
+  }
+
+  final channel = decision?.selectedChannel.trim().toLowerCase() ?? '';
+  if (channel.isNotEmpty) {
+    final channelLabel = switch (channel) {
+      'direct_reality' || 'direct_tls' || 'direct' =>
+        isZh ? '推荐直连' : 'Direct',
+      'cf' || 'cf_cdn' || 'xhttp-cf' => isZh ? '推荐 CF' : 'CF',
+      'relay' || 'relay_node' => isZh ? '推荐中转' : 'Relay',
+      'h3' || 'xhttp-h3' => isZh ? '推荐 H3' : 'H3',
+      _ => isZh ? '推荐 ${decision!.selectedChannel}' : decision!.selectedChannel,
+    };
+    parts.add(channelLabel);
+  }
+
+  if (parts.isEmpty) {
+    return null;
+  }
+  return parts.join(' · ');
 }
 
 String formatMyPlanExitModeLabel(String exitMode) {
@@ -376,6 +453,15 @@ class MyPlanRoutingStrings {
     24 => isZh ? '每 24 小时' : 'Every 24h',
     168 => isZh ? '每 7 天' : 'Every 7d',
     _ => isZh ? '每 $hours 小时' : 'Every ${hours}h',
+  };
+
+  String get ispPreferenceTitle => isZh ? '宽带运营商偏好' : 'ISP Preference';
+
+  String ispPreferenceLabel(String isp) => switch (isp.trim().toLowerCase()) {
+    'ct' => isZh ? '电信' : 'CT',
+    'cu' => isZh ? '联通' : 'CU',
+    'cm' => isZh ? '移动' : 'CM',
+    _ => isZh ? '自动' : 'Auto',
   };
 
   String get privacyProbeSectionTitle =>

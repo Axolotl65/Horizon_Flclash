@@ -1126,4 +1126,300 @@ void main() {
       },
     );
   });
+
+  group('Literal STUN endpoints, family guard, and bash.ws DNS Leak API', () {
+    test(
+      'literal overseas STUN endpoints bypass DNS, fall back on timeout, and guard address family',
+      () async {
+        final txnId = Uint8List.fromList(List.generate(12, (i) => i + 31));
+        final dnsQueriedHosts = <String>[];
+        final contacted = <String>[];
+
+        final runner = MyPlanPrivacyProbeRunner(
+          transactionIdGenerator: () => txnId,
+          overseasIpv4Endpoints: const [
+            StunServerEndpoint('162.159.207.0', 3478),
+            StunServerEndpoint('74.125.250.129', 19302),
+          ],
+          overseasIpv6Endpoints: const [
+            StunServerEndpoint('2606:4700:49::', 3478),
+          ],
+          dnsLookupByType: (host, type) async {
+            dnsQueriedHosts.add(host);
+            if (host == defaultDomesticStunHost &&
+                type == InternetAddressType.IPv4) {
+              return [InternetAddress('120.92.1.1')];
+            }
+            if (defaultDnsCheckDomains.contains(host)) {
+              return [
+                type == InternetAddressType.IPv6
+                    ? InternetAddress('fdfe:dcba:9876::10')
+                    : InternetAddress('198.18.0.10'),
+              ];
+            }
+            return const [];
+          },
+          localIpv6Addresses: () async => [
+            InternetAddress('2408:8200:1111:2222::10'),
+          ],
+          udpExchange: (addr, port, req, timeout) async {
+            contacted.add('${addr.address}:$port');
+            if (addr.address == '120.92.1.1') {
+              return _buildStunResponse(
+                txnId: txnId,
+                attributes: [
+                  (
+                    type: stunAttrXorMappedAddress,
+                    value: _encodeXorMappedIpv4(
+                      InternetAddress('112.109.10.20'),
+                      40001,
+                    ),
+                  ),
+                ],
+              );
+            }
+            // Primary literal IPv4 STUN times out; fallback succeeds with pure IPv4.
+            if (addr.address == '162.159.207.0') {
+              return null;
+            }
+            if (addr.address == '74.125.250.129') {
+              return _buildStunResponse(
+                txnId: txnId,
+                attributes: [
+                  (
+                    type: stunAttrXorMappedAddress,
+                    value: _encodeXorMappedIpv4(
+                      InternetAddress('198.51.100.77'),
+                      40002,
+                    ),
+                  ),
+                ],
+              );
+            }
+            if (addr.address == '2606:4700:49::') {
+              return _buildStunResponse(
+                txnId: txnId,
+                attributes: [
+                  (
+                    type: stunAttrXorMappedAddress,
+                    value: _encodeXorMappedIpv6(
+                      InternetAddress('2001:db8:9999:1::55'),
+                      40003,
+                      txnId,
+                    ),
+                  ),
+                ],
+              );
+            }
+            return null;
+          },
+        );
+
+        final report = await runner.runProbe(
+          stunPolicy: 'cn_direct_else_proxy',
+          clientIpv6Enabled: true,
+        );
+
+        expect(dnsQueriedHosts, isNot(contains('162.159.207.0')));
+        expect(dnsQueriedHosts, isNot(contains('74.125.250.129')));
+        expect(dnsQueriedHosts, isNot(contains('2606:4700:49::')));
+        expect(
+          contacted,
+          containsAll(<String>[
+            '162.159.207.0:3478',
+            '74.125.250.129:19302',
+            '2606:4700:49:::3478',
+          ]),
+        );
+        expect(report.overseasStun.status, PrivacyProbeStatus.pass);
+        expect(report.overseasStun.mappedIp, '198.51.100.77');
+        expect(report.overseasIpv6Stun?.status, PrivacyProbeStatus.pass);
+        expect(report.overseasIpv6Stun?.mappedIp, '2001:db8:9999:1::55');
+
+        // Family guard: IPv4 probe receiving an IPv6 XOR-MAPPED-ADDRESS must NOT pass.
+        final mismatchRunner = MyPlanPrivacyProbeRunner(
+          transactionIdGenerator: () => txnId,
+          overseasIpv4Endpoints: const [
+            StunServerEndpoint('162.159.207.0', 3478),
+          ],
+          dnsLookupByType: (host, type) async {
+            if (host == defaultDomesticStunHost &&
+                type == InternetAddressType.IPv4) {
+              return [InternetAddress('120.92.1.1')];
+            }
+            if (defaultDnsCheckDomains.contains(host) &&
+                type == InternetAddressType.IPv4) {
+              return [InternetAddress('198.18.0.10')];
+            }
+            return const [];
+          },
+          udpExchange: (addr, port, req, timeout) async {
+            if (addr.address == '120.92.1.1') {
+              return _buildStunResponse(
+                txnId: txnId,
+                attributes: [
+                  (
+                    type: stunAttrXorMappedAddress,
+                    value: _encodeXorMappedIpv4(
+                      InternetAddress('112.109.10.20'),
+                      40001,
+                    ),
+                  ),
+                ],
+              );
+            }
+            if (addr.address == '162.159.207.0') {
+              return _buildStunResponse(
+                txnId: txnId,
+                attributes: [
+                  (
+                    type: stunAttrXorMappedAddress,
+                    value: _encodeXorMappedIpv6(
+                      InternetAddress('2001:db8:9999:1::55'),
+                      40004,
+                      txnId,
+                    ),
+                  ),
+                ],
+              );
+            }
+            return null;
+          },
+        );
+
+        final mismatchReport = await mismatchRunner.runProbe(
+          stunPolicy: 'cn_direct_else_proxy',
+          clientIpv6Enabled: false,
+        );
+        expect(mismatchReport.overseasStun.outcome, StunEndpointOutcome.error);
+        expect(mismatchReport.overseasStun.status, PrivacyProbeStatus.warn);
+        expect(mismatchReport.overseasStun.mappedIp, isNull);
+      },
+    );
+
+    test(
+      'parseBashWsDnsLeakJson distinguishes clean overseas resolvers from CN leak',
+      () {
+        const cleanJson = '''
+[
+  {"type":"ip","ip":"198.51.100.10","country":"us","country_name":"United States","asn":"Cloudflare"},
+  {"type":"dns","ip":"172.71.1.1","country":"us","country_name":"United States","asn":"CloudFlare"},
+  {"type":"dns","ip":"172.71.1.2","country":"sg","country_name":"Singapore","asn":"Google LLC"},
+  {"type":"conclusion","ip":"DNS is not leaking."}
+]
+''';
+        final clean = parseBashWsDnsLeakJson(cleanJson);
+        expect(clean.status, PrivacyProbeStatus.pass);
+        expect(clean.cnResolverDetected, isFalse);
+        expect(clean.exitIp, '198.51.100.10');
+        expect(clean.exitCountry, 'US');
+        expect(clean.resolvers, hasLength(2));
+        expect(clean.summary, contains('无 CN 泄漏'));
+
+        const leakedJson = '''
+[
+  {"type":"ip","ip":"198.51.100.10","country":"us","country_name":"United States","asn":"Cloudflare"},
+  {"type":"dns","ip":"223.5.5.5","country":"cn","country_name":"China","asn":"Alibaba"},
+  {"type":"dns","ip":"172.71.1.1","country":"us","country_name":"United States","asn":"CloudFlare"},
+  {"type":"conclusion","ip":"DNS may be leaking."}
+]
+''';
+        final leaked = parseBashWsDnsLeakJson(leakedJson);
+        expect(leaked.status, PrivacyProbeStatus.fail);
+        expect(leaked.cnResolverDetected, isTrue);
+        expect(leaked.resolvers, hasLength(2));
+        expect(leaked.summary, contains('国内解析器泄漏'));
+        expect(leaked.summary, contains('223.5.5.5'));
+      },
+    );
+
+    test(
+      'runner upgrades DNS and overall status to fail when DNS Leak API detects CN resolver',
+      () async {
+        final txnId = Uint8List.fromList(List.generate(12, (i) => i + 51));
+        final runner = MyPlanPrivacyProbeRunner(
+          transactionIdGenerator: () => txnId,
+          overseasIpv4Endpoints: const [
+            StunServerEndpoint('162.159.207.0', 3478),
+          ],
+          dnsLookupByType: (host, type) async {
+            if (host == defaultDomesticStunHost &&
+                type == InternetAddressType.IPv4) {
+              return [InternetAddress('120.92.1.1')];
+            }
+            if (defaultDnsCheckDomains.contains(host) &&
+                type == InternetAddressType.IPv4) {
+              return [InternetAddress('198.18.0.21')];
+            }
+            return const [];
+          },
+          udpExchange: (addr, port, req, timeout) async {
+            if (addr.address == '120.92.1.1') {
+              return _buildStunResponse(
+                txnId: txnId,
+                attributes: [
+                  (
+                    type: stunAttrXorMappedAddress,
+                    value: _encodeXorMappedIpv4(
+                      InternetAddress('112.109.10.20'),
+                      40001,
+                    ),
+                  ),
+                ],
+              );
+            }
+            if (addr.address == '162.159.207.0') {
+              return _buildStunResponse(
+                txnId: txnId,
+                attributes: [
+                  (
+                    type: stunAttrXorMappedAddress,
+                    value: _encodeXorMappedIpv4(
+                      InternetAddress('198.51.100.77'),
+                      40002,
+                    ),
+                  ),
+                ],
+              );
+            }
+            return null;
+          },
+          dnsLeakApiCheck: (timeout) async => const DnsLeakApiCheckResult(
+            provider: 'bash.ws',
+            status: PrivacyProbeStatus.fail,
+            exitIp: '198.51.100.77',
+            exitCountry: 'us',
+            resolvers: [
+              DnsLeakResolverInfo(
+                ip: '223.5.5.5',
+                country: 'cn',
+                countryName: 'China',
+                org: 'Alibaba',
+              ),
+            ],
+            cnResolverDetected: true,
+            summary: 'bash.ws 实测命中中国大陆解析器（223.5.5.5），存在 DNS 泄露风险',
+          ),
+        );
+
+        final report = await runner.runProbe(
+          stunPolicy: 'cn_direct_else_proxy',
+          clientIpv6Enabled: false,
+        );
+        expect(report.dnsLeakCheck.ipv4FakeIpDetected, isTrue);
+        expect(report.dnsLeakCheck.dnsLeakApi?.cnResolverDetected, isTrue);
+        expect(report.dnsLeakCheck.status, PrivacyProbeStatus.fail);
+        expect(report.status, PrivacyProbeStatus.fail);
+
+        // JSON serialization round-trip preserves dns_leak_api payload.
+        final roundTripped = LocalPrivacyProbeReport.fromJson(report.toJson());
+        expect(roundTripped.dnsLeakCheck.dnsLeakApi?.provider, 'bash.ws');
+        expect(roundTripped.dnsLeakCheck.dnsLeakApi?.cnResolverDetected, isTrue);
+        expect(
+          roundTripped.dnsLeakCheck.dnsLeakApi?.resolvers.single.ip,
+          '223.5.5.5',
+        );
+      },
+    );
+  });
 }

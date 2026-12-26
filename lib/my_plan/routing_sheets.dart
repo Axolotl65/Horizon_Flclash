@@ -84,6 +84,7 @@ class _MyPlanGlobalSmartRoutingSheetState
   late String _cnGeoipMode;
   late bool _clientIpv6Enabled;
   late int _privacyCheckIntervalHours;
+  late String _ispPreference;
   late Map<String, String> _aiRoutes;
   var _loading = false;
   var _saving = false;
@@ -107,6 +108,7 @@ class _MyPlanGlobalSmartRoutingSheetState
     _cnGeoipMode = initial.cnGeoipMode;
     _clientIpv6Enabled = initial.clientIpv6Enabled;
     _privacyCheckIntervalHours = initial.privacyCheckIntervalHours;
+    _ispPreference = initial.ispPreference;
     _aiRoutes = {
       for (final slot in myPlanAiSlotKeys) slot: initial.aiRouteOf(slot),
     };
@@ -147,6 +149,7 @@ class _MyPlanGlobalSmartRoutingSheetState
         _cnGeoipMode = fetched.cnGeoipMode;
         _clientIpv6Enabled = fetched.clientIpv6Enabled;
         _privacyCheckIntervalHours = fetched.privacyCheckIntervalHours;
+        _ispPreference = fetched.ispPreference;
         _aiRoutes = {
           for (final slot in myPlanAiSlotKeys) slot: fetched.aiRouteOf(slot),
         };
@@ -223,6 +226,7 @@ class _MyPlanGlobalSmartRoutingSheetState
         cnGeoipMode: _cnGeoipMode,
         clientIpv6Enabled: _clientIpv6Enabled,
         privacyCheckIntervalHours: _privacyCheckIntervalHours,
+        ispPreference: _ispPreference,
         aiRoutes: Map.unmodifiable(_aiRoutes),
       );
       await ref
@@ -371,6 +375,14 @@ class _MyPlanGlobalSmartRoutingSheetState
               textBuilder: strings.privacyCheckIntervalLabel,
               onChanged: (hours) =>
                   setState(() => _privacyCheckIntervalHours = hours),
+            ),
+            ListItem<String>.options(
+              key: const ValueKey('my_plan_global_isp_preference'),
+              title: Text(strings.ispPreferenceTitle),
+              options: myPlanIspPreferences,
+              value: _ispPreference,
+              textBuilder: strings.ispPreferenceLabel,
+              onChanged: (isp) => setState(() => _ispPreference = isp),
             ),
           ],
         ),

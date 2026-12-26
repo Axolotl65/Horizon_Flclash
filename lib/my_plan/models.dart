@@ -766,6 +766,8 @@ const myPlanCnGeoipModes = <String>[
 
 const myPlanPrivacyCheckIntervals = <int>[0, 6, 24, 168];
 
+const myPlanIspPreferences = <String>['auto', 'ct', 'cu', 'cm'];
+
 const _smartListEq = ListEquality<String>();
 const _smartMapEq = MapEquality<String, String>();
 const _auditCheckListEq = ListEquality<MyPlanPrivacyAuditCheck>();
@@ -786,6 +788,7 @@ class MyPlanSmartRouting {
   final String cnGeoipMode;
   final bool clientIpv6Enabled;
   final int privacyCheckIntervalHours;
+  final String ispPreference;
   final Map<String, String> aiRoutes;
   final String? updatedAt;
 
@@ -798,9 +801,20 @@ class MyPlanSmartRouting {
     this.cnGeoipMode = 'standard',
     this.clientIpv6Enabled = false,
     this.privacyCheckIntervalHours = 24,
+    this.ispPreference = 'auto',
     this.aiRoutes = defaultMyPlanGlobalAiRoutes,
     this.updatedAt,
   });
+
+  static String normalizeIspPreference(Object? raw) {
+    if (raw is String) {
+      final normalized = raw.trim().toLowerCase();
+      if (myPlanIspPreferences.contains(normalized)) {
+        return normalized;
+      }
+    }
+    return 'auto';
+  }
 
   static String normalizeStunPolicy(Object? raw) {
     if (raw is String && myPlanStunPolicies.contains(raw.trim())) {
@@ -866,6 +880,7 @@ class MyPlanSmartRouting {
       privacyCheckIntervalHours: normalizePrivacyCheckIntervalHours(
         value['privacy_check_interval_hours'],
       ),
+      ispPreference: normalizeIspPreference(value['isp_preference']),
       aiRoutes: Map.unmodifiable(normalizedAi),
       updatedAt: rawUpdated is String && rawUpdated.trim().isNotEmpty
           ? rawUpdated.trim()
@@ -890,6 +905,7 @@ class MyPlanSmartRouting {
     String? cnGeoipMode,
     bool? clientIpv6Enabled,
     int? privacyCheckIntervalHours,
+    String? ispPreference,
     Map<String, String>? aiRoutes,
     String? updatedAt,
   }) {
@@ -912,6 +928,9 @@ class MyPlanSmartRouting {
       privacyCheckIntervalHours: privacyCheckIntervalHours != null
           ? normalizePrivacyCheckIntervalHours(privacyCheckIntervalHours)
           : this.privacyCheckIntervalHours,
+      ispPreference: ispPreference != null
+          ? normalizeIspPreference(ispPreference)
+          : this.ispPreference,
       aiRoutes: aiRoutes != null ? Map.unmodifiable(aiRoutes) : this.aiRoutes,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -926,6 +945,7 @@ class MyPlanSmartRouting {
     'cn_geoip_mode': cnGeoipMode,
     'client_ipv6_enabled': clientIpv6Enabled,
     'privacy_check_interval_hours': privacyCheckIntervalHours,
+    'isp_preference': ispPreference,
     'ai_routes': {for (final key in myPlanAiSlotKeys) key: aiRouteOf(key)},
   };
 
@@ -945,6 +965,7 @@ class MyPlanSmartRouting {
         other.cnGeoipMode == cnGeoipMode &&
         other.clientIpv6Enabled == clientIpv6Enabled &&
         other.privacyCheckIntervalHours == privacyCheckIntervalHours &&
+        other.ispPreference == ispPreference &&
         _smartMapEq.equals(other.aiRoutes, aiRoutes) &&
         other.updatedAt == updatedAt;
   }
@@ -959,6 +980,7 @@ class MyPlanSmartRouting {
     cnGeoipMode,
     clientIpv6Enabled,
     privacyCheckIntervalHours,
+    ispPreference,
     _smartMapEq.hash(aiRoutes),
     updatedAt,
   );

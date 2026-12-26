@@ -1227,6 +1227,207 @@ class MyPlanSceneRoute {
   int get hashCode => Object.hash(action, outboundId);
 }
 
+class MyPlanKomariStackQuality {
+  final double avgRttMs;
+  final double lossPct;
+  final int samples;
+
+  const MyPlanKomariStackQuality({
+    this.avgRttMs = 0,
+    this.lossPct = 0,
+    this.samples = 0,
+  });
+
+  factory MyPlanKomariStackQuality.fromJson(Map<String, Object?> json) {
+    final rawRtt = json['avg_rtt_ms'];
+    final rawLoss = json['loss_pct'];
+    final rawSamples = json['samples'];
+    return MyPlanKomariStackQuality(
+      avgRttMs: rawRtt is num ? rawRtt.toDouble() : 0,
+      lossPct: rawLoss is num ? rawLoss.toDouble() : 0,
+      samples: rawSamples is num ? rawSamples.toInt() : 0,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'avg_rtt_ms': avgRttMs,
+    'loss_pct': lossPct,
+    'samples': samples,
+  };
+
+  @override
+  bool operator ==(Object other) {
+    return other is MyPlanKomariStackQuality &&
+        other.avgRttMs == avgRttMs &&
+        other.lossPct == lossPct &&
+        other.samples == samples;
+  }
+
+  @override
+  int get hashCode => Object.hash(avgRttMs, lossPct, samples);
+}
+
+class MyPlanKomariNodeQuality {
+  final int windowMinutes;
+  final String sampledAt;
+  final String isp;
+  final MyPlanKomariStackQuality? ipv4;
+  final MyPlanKomariStackQuality? ipv6;
+
+  const MyPlanKomariNodeQuality({
+    this.windowMinutes = 0,
+    this.sampledAt = '',
+    this.isp = '',
+    this.ipv4,
+    this.ipv6,
+  });
+
+  factory MyPlanKomariNodeQuality.fromJson(Map<String, Object?> json) {
+    final rawWindow = json['window_minutes'];
+    final rawSampledAt = json['sampled_at'];
+    final rawIsp = json['isp'];
+    final rawV4 = json['ipv4'];
+    final rawV6 = json['ipv6'];
+    return MyPlanKomariNodeQuality(
+      windowMinutes: rawWindow is num ? rawWindow.toInt() : 0,
+      sampledAt: rawSampledAt is String ? rawSampledAt.trim() : '',
+      isp: rawIsp is String ? rawIsp.trim().toLowerCase() : '',
+      ipv4: rawV4 is Map
+          ? MyPlanKomariStackQuality.fromJson(Map<String, Object?>.from(rawV4))
+          : null,
+      ipv6: rawV6 is Map
+          ? MyPlanKomariStackQuality.fromJson(Map<String, Object?>.from(rawV6))
+          : null,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'window_minutes': windowMinutes,
+    if (sampledAt.isNotEmpty) 'sampled_at': sampledAt,
+    if (isp.isNotEmpty) 'isp': isp,
+    if (ipv4 case final v4?) 'ipv4': v4.toJson(),
+    if (ipv6 case final v6?) 'ipv6': v6.toJson(),
+  };
+
+  @override
+  bool operator ==(Object other) {
+    return other is MyPlanKomariNodeQuality &&
+        other.windowMinutes == windowMinutes &&
+        other.sampledAt == sampledAt &&
+        other.isp == isp &&
+        other.ipv4 == ipv4 &&
+        other.ipv6 == ipv6;
+  }
+
+  @override
+  int get hashCode => Object.hash(windowMinutes, sampledAt, isp, ipv4, ipv6);
+}
+
+class MyPlanAutoFallbackStep {
+  final String channel;
+  final String ipFamily;
+  final String alpn;
+
+  const MyPlanAutoFallbackStep({
+    this.channel = '',
+    this.ipFamily = '',
+    this.alpn = '',
+  });
+
+  factory MyPlanAutoFallbackStep.fromJson(Map<String, Object?> json) {
+    return MyPlanAutoFallbackStep(
+      channel: json['channel'] is String
+          ? (json['channel'] as String).trim()
+          : '',
+      ipFamily: json['ip_family'] is String
+          ? (json['ip_family'] as String).trim()
+          : '',
+      alpn: json['alpn'] is String ? (json['alpn'] as String).trim() : '',
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'channel': channel,
+    if (ipFamily.isNotEmpty) 'ip_family': ipFamily,
+    if (alpn.isNotEmpty) 'alpn': alpn,
+  };
+
+  @override
+  bool operator ==(Object other) {
+    return other is MyPlanAutoFallbackStep &&
+        other.channel == channel &&
+        other.ipFamily == ipFamily &&
+        other.alpn == alpn;
+  }
+
+  @override
+  int get hashCode => Object.hash(channel, ipFamily, alpn);
+}
+
+class MyPlanAutoDecision {
+  final String selectedIpFamily;
+  final String selectedChannel;
+  final String reason;
+  final List<MyPlanAutoFallbackStep> fallbackChain;
+
+  const MyPlanAutoDecision({
+    this.selectedIpFamily = '',
+    this.selectedChannel = '',
+    this.reason = '',
+    this.fallbackChain = const [],
+  });
+
+  factory MyPlanAutoDecision.fromJson(Map<String, Object?> json) {
+    final rawChain = json['fallback_chain'];
+    return MyPlanAutoDecision(
+      selectedIpFamily: json['selected_ip_family'] is String
+          ? (json['selected_ip_family'] as String).trim()
+          : '',
+      selectedChannel: json['selected_channel'] is String
+          ? (json['selected_channel'] as String).trim()
+          : '',
+      reason: json['reason'] is String ? (json['reason'] as String).trim() : '',
+      fallbackChain: rawChain is List
+          ? List.unmodifiable([
+              for (final item in rawChain)
+                if (item is Map)
+                  MyPlanAutoFallbackStep.fromJson(
+                    Map<String, Object?>.from(item),
+                  ),
+            ])
+          : const [],
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    if (selectedIpFamily.isNotEmpty) 'selected_ip_family': selectedIpFamily,
+    if (selectedChannel.isNotEmpty) 'selected_channel': selectedChannel,
+    if (reason.isNotEmpty) 'reason': reason,
+    if (fallbackChain.isNotEmpty)
+      'fallback_chain': [for (final step in fallbackChain) step.toJson()],
+  };
+
+  @override
+  bool operator ==(Object other) {
+    return other is MyPlanAutoDecision &&
+        other.selectedIpFamily == selectedIpFamily &&
+        other.selectedChannel == selectedChannel &&
+        other.reason == reason &&
+        const ListEquality<MyPlanAutoFallbackStep>().equals(
+          other.fallbackChain,
+          fallbackChain,
+        );
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    selectedIpFamily,
+    selectedChannel,
+    reason,
+    const ListEquality<MyPlanAutoFallbackStep>().hash(fallbackChain),
+  );
+}
+
 class MyPlanRoutingTreeNodeOption {
   final String nodeId;
   final String name;
@@ -1239,6 +1440,9 @@ class MyPlanRoutingTreeNodeOption {
   final String fixedPlanId;
   final List<MyPlanEntryPlan>? entryPlans;
   final MyPlanNodeXhttpCapabilities? xhttpCapabilities;
+  final String routeClass;
+  final MyPlanKomariNodeQuality? komariQuality;
+  final MyPlanAutoDecision? autoDecision;
 
   const MyPlanRoutingTreeNodeOption({
     required this.nodeId,
@@ -1252,7 +1456,17 @@ class MyPlanRoutingTreeNodeOption {
     this.fixedPlanId = '',
     this.entryPlans,
     this.xhttpCapabilities,
+    this.routeClass = 'standard',
+    this.komariQuality,
+    this.autoDecision,
   }) : canActAsEgress = canActAsEgress ?? role == 'egress';
+
+  static String normalizeRouteClass(Object? raw) {
+    if (raw is String && raw.trim().toLowerCase() == 'cn2_gia') {
+      return 'cn2_gia';
+    }
+    return 'standard';
+  }
 
   bool get isEgressCapable => canActAsEgress;
 
@@ -1270,6 +1484,8 @@ class MyPlanRoutingTreeNodeOption {
         ? (json['role'] as String).trim().toLowerCase()
         : '';
     final rawCaps = json['xhttp_capabilities'];
+    final rawQuality = json['komari_quality'];
+    final rawDecision = json['auto_decision'];
     return MyPlanRoutingTreeNodeOption(
       nodeId: rawId,
       name: rawName.isNotEmpty ? rawName : rawId,
@@ -1291,6 +1507,15 @@ class MyPlanRoutingTreeNodeOption {
               Map<String, Object?>.from(rawCaps),
             )
           : null,
+      routeClass: normalizeRouteClass(json['route_class']),
+      komariQuality: rawQuality is Map
+          ? MyPlanKomariNodeQuality.fromJson(
+              Map<String, Object?>.from(rawQuality),
+            )
+          : null,
+      autoDecision: rawDecision is Map
+          ? MyPlanAutoDecision.fromJson(Map<String, Object?>.from(rawDecision))
+          : null,
     );
   }
 
@@ -1307,6 +1532,9 @@ class MyPlanRoutingTreeNodeOption {
     if (entryPlans case final plans?)
       'entry_plans': plans.map(describeEntryPlan).toList(),
     if (xhttpCapabilities case final caps?) 'xhttp_capabilities': caps.toJson(),
+    if (routeClass != 'standard') 'route_class': routeClass,
+    if (komariQuality case final quality?) 'komari_quality': quality.toJson(),
+    if (autoDecision case final decision?) 'auto_decision': decision.toJson(),
   };
 
   MyPlanRoutingTreeNodeOption copyWith({
@@ -1319,6 +1547,11 @@ class MyPlanRoutingTreeNodeOption {
     bool? supportsWarp,
     MyPlanNodeXhttpCapabilities? xhttpCapabilities,
     bool clearXhttpCapabilities = false,
+    String? routeClass,
+    MyPlanKomariNodeQuality? komariQuality,
+    bool clearKomariQuality = false,
+    MyPlanAutoDecision? autoDecision,
+    bool clearAutoDecision = false,
   }) {
     return MyPlanRoutingTreeNodeOption(
       nodeId: nodeId ?? this.nodeId,
@@ -1334,6 +1567,15 @@ class MyPlanRoutingTreeNodeOption {
       xhttpCapabilities: clearXhttpCapabilities
           ? null
           : (xhttpCapabilities ?? this.xhttpCapabilities),
+      routeClass: routeClass != null
+          ? normalizeRouteClass(routeClass)
+          : this.routeClass,
+      komariQuality: clearKomariQuality
+          ? null
+          : (komariQuality ?? this.komariQuality),
+      autoDecision: clearAutoDecision
+          ? null
+          : (autoDecision ?? this.autoDecision),
     );
   }
 
@@ -1353,7 +1595,10 @@ class MyPlanRoutingTreeNodeOption {
           other.entryPlans,
           entryPlans,
         ) &&
-        other.xhttpCapabilities == xhttpCapabilities;
+        other.xhttpCapabilities == xhttpCapabilities &&
+        other.routeClass == routeClass &&
+        other.komariQuality == komariQuality &&
+        other.autoDecision == autoDecision;
   }
 
   @override
@@ -1369,6 +1614,9 @@ class MyPlanRoutingTreeNodeOption {
     fixedPlanId,
     const ListEquality<MyPlanEntryPlan>().hash(entryPlans),
     xhttpCapabilities,
+    routeClass,
+    komariQuality,
+    autoDecision,
   );
 }
 

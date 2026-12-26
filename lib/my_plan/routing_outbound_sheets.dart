@@ -546,6 +546,42 @@ class _MyPlanOutboundProfileSheetState
     );
   }
 
+  Widget? _buildManagedNodeSubtitle(
+    BuildContext context,
+    MyPlanNodeSummary node,
+    MyPlanRoutingStrings strings, {
+    String? fallbackText,
+  }) {
+    final opt = widget.tree.nodeOptions
+        .where((n) => n.nodeId == node.nodeId)
+        .firstOrNull;
+    final qualityLine = formatMyPlanNodeQualityLine(opt, isZh: strings.isZh);
+    final style = AppTextStyle.caption1.of(context).toTabular;
+    final baseText = node.hasTelemetry
+        ? node.formatTelemetrySummary(isZh: strings.isZh)
+        : fallbackText;
+    if (baseText == null && qualityLine == null) {
+      return null;
+    }
+    if (baseText != null && qualityLine != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(baseText, style: style),
+          Text(qualityLine, style: style),
+        ],
+      );
+    }
+    if (qualityLine != null) {
+      return Text(qualityLine, style: style);
+    }
+    return Text(
+      baseText!,
+      style: node.hasTelemetry ? style : null,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final strings = myPlanRoutingStrings(context);
@@ -639,14 +675,14 @@ class _MyPlanOutboundProfileSheetState
                   ListItem(
                     key: Key('outbound_sheet_managed_entry_${node.nodeId}'),
                     title: Text(node.name),
-                    subtitle: node.hasTelemetry
-                        ? Text(
-                            node.formatTelemetrySummary(isZh: strings.isZh),
-                            style: AppTextStyle.caption1.of(context).toTabular,
-                          )
-                        : (node.canActAsEgress
-                              ? Text(strings.edgeAsEgressTag)
-                              : null),
+                    subtitle: _buildManagedNodeSubtitle(
+                      context,
+                      node,
+                      strings,
+                      fallbackText: node.canActAsEgress
+                          ? strings.edgeAsEgressTag
+                          : null,
+                    ),
                     trailing: _entryId == node.nodeId
                         ? GlyphIcon(
                             AppGlyphs.checkCircle,
@@ -792,12 +828,11 @@ class _MyPlanOutboundProfileSheetState
                       isEdgeAsEgress: node.isEdgeActingAsEgress,
                     ),
                   ),
-                  subtitle: node.hasTelemetry
-                      ? Text(
-                          node.formatTelemetrySummary(isZh: strings.isZh),
-                          style: AppTextStyle.caption1.of(context).toTabular,
-                        )
-                      : null,
+                  subtitle: _buildManagedNodeSubtitle(
+                    context,
+                    node,
+                    strings,
+                  ),
                   trailing: _exitKind == 'managed' && _exitId == node.nodeId
                       ? GlyphIcon(
                           AppGlyphs.checkCircle,

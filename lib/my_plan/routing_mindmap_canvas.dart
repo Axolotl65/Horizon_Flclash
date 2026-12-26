@@ -1427,15 +1427,32 @@ class _MyPlanRoutingMindmapCanvasState
       final entryNode = effectiveNodes
           .where((n) => n.nodeId == profile.entryId)
           .firstOrNull;
+      final opt = widget.tree.nodeOptions
+          .where((n) => n.nodeId == profile.entryId)
+          .firstOrNull;
+      final qualityLine = formatMyPlanNodeQualityLine(opt, isZh: strings.isZh);
+      final style = AppTextStyle.caption1
+          .of(context)
+          .toTabular
+          .copyWith(color: colorScheme.onSurfaceVariant);
       if (entryNode != null && entryNode.hasTelemetry) {
         telemetryWidget = MyPlanNodeTelemetryText(
           node: entryNode,
           isZh: strings.isZh,
-          style: AppTextStyle.caption1
-              .of(context)
-              .toTabular
-              .copyWith(color: colorScheme.onSurfaceVariant),
+          style: style,
         );
+      }
+      if (qualityLine != null) {
+        telemetryWidget = telemetryWidget != null
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  telemetryWidget,
+                  Text(qualityLine, style: style),
+                ],
+              )
+            : Text(qualityLine, style: style);
       }
     } else {
       final extNode = widget.tree.externalNodeById(profile.entryId);
@@ -1528,31 +1545,58 @@ class _MyPlanRoutingMindmapCanvasState
           onTap: () => _togglePinnedFocus('target:warp'),
         ),
       for (final node in managedEgressNodes)
-        _buildNodeCard(
-          context,
-          anchorId: 'target:managed:${node.nodeId}',
-          widgetKey: Key('canvas_target_managed_${node.nodeId}'),
-          title: strings.formatExitNodeLabel(
-            node.name,
-            isEdgeAsEgress: node.isEdgeActingAsEgress,
-          ),
-          subtitle: node.hasTelemetry
-              ? null
-              : (strings.isZh ? '托管出口节点' : 'Managed Egress'),
-          subtitleWidget: node.hasTelemetry
-              ? MyPlanNodeTelemetryText(
+        () {
+          final opt = widget.tree.nodeOptions
+              .where((n) => n.nodeId == node.nodeId)
+              .firstOrNull;
+          final qualityLine = formatMyPlanNodeQualityLine(
+            opt,
+            isZh: strings.isZh,
+          );
+          final style = AppTextStyle.caption1
+              .of(context)
+              .toTabular
+              .copyWith(color: context.colorScheme.onSurfaceVariant);
+          Widget? subtitleWidget;
+          if (node.hasTelemetry && qualityLine != null) {
+            subtitleWidget = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                MyPlanNodeTelemetryText(
                   node: node,
                   isZh: strings.isZh,
-                  style: AppTextStyle.caption1
-                      .of(context)
-                      .toTabular
-                      .copyWith(color: context.colorScheme.onSurfaceVariant),
-                )
-              : null,
-          activeFocusNodes: activeFocusNodes,
-          hasFocus: hasFocus,
-          onTap: () => _togglePinnedFocus('target:managed:${node.nodeId}'),
-        ),
+                  style: style,
+                ),
+                Text(qualityLine, style: style),
+              ],
+            );
+          } else if (node.hasTelemetry) {
+            subtitleWidget = MyPlanNodeTelemetryText(
+              node: node,
+              isZh: strings.isZh,
+              style: style,
+            );
+          } else if (qualityLine != null) {
+            subtitleWidget = Text(qualityLine, style: style);
+          }
+          return _buildNodeCard(
+            context,
+            anchorId: 'target:managed:${node.nodeId}',
+            widgetKey: Key('canvas_target_managed_${node.nodeId}'),
+            title: strings.formatExitNodeLabel(
+              node.name,
+              isEdgeAsEgress: node.isEdgeActingAsEgress,
+            ),
+            subtitle: subtitleWidget != null
+                ? null
+                : (strings.isZh ? '托管出口节点' : 'Managed Egress'),
+            subtitleWidget: subtitleWidget,
+            activeFocusNodes: activeFocusNodes,
+            hasFocus: hasFocus,
+            onTap: () => _togglePinnedFocus('target:managed:${node.nodeId}'),
+          );
+        }(),
       for (final ext in externalEgressNodes)
         _buildNodeCard(
           context,
@@ -1591,6 +1635,7 @@ class _MyPlanRoutingMindmapCanvasState
         'scene:AdBlock',
         'scene:YouTube',
         'scene:Media',
+        'scene:CDN',
         'scene:admin_managed',
       ];
     }

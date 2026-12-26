@@ -503,6 +503,7 @@ void main() {
     expect(loaded.cnGeoipMode, 'no_resolve');
     expect(loaded.clientIpv6Enabled, isTrue);
     expect(loaded.privacyCheckIntervalHours, 6);
+    expect(loaded.ispPreference, 'auto');
     expect(loaded.aiRouteOf('anthropic'), 'node:node_jp');
     expect(loaded.aiRouteOf('openai'), 'follow_proxy');
     expect(loaded.aiRouteOf('gemini'), 'direct');
@@ -519,6 +520,7 @@ void main() {
         cnGeoipMode: 'strict_geosite_only',
         clientIpv6Enabled: false,
         privacyCheckIntervalHours: 168,
+        ispPreference: 'ct',
       ),
     );
     expect(adapter.requests.last.method, 'PUT');
@@ -532,6 +534,7 @@ void main() {
       'cn_geoip_mode': 'strict_geosite_only',
       'client_ipv6_enabled': false,
       'privacy_check_interval_hours': 168,
+      'isp_preference': 'ct',
       'ai_routes': {
         'anthropic': 'node:node_jp',
         'openai': 'follow_proxy',
@@ -543,6 +546,7 @@ void main() {
     expect(updated.proxyEntries, ['special.example:8443']);
     expect(updated.cnGeoipMode, 'strict_geosite_only');
     expect(updated.privacyCheckIntervalHours, 168);
+    expect(updated.ispPreference, 'ct');
     expect(updated.updatedAt, '2026-11-24T15:00:00Z');
   });
 
