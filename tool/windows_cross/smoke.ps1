@@ -44,17 +44,44 @@ function Get-ApplicationProcesses {
     Get-CimInstance Win32_Process -Filter "Name = 'FlClash.exe' OR Name = 'FlClashCore.exe' OR Name = 'FlClashHelperService.exe'"
 }
 
+function Test-HelperService {
+    return $null -ne (Get-CimInstance Win32_Service -Filter "Name = 'FlClashHelperService'")
+}
+
 function Get-ProxyState {
     # Compare the LAN connection settings as well as the legacy values.
-    $root = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-    $values = [ordered]@{}
-    foreach ($name in @('ProxyEnable', 'ProxyServer', 'ProxyOverride', 'AutoConfigURL')) {
-        $values[$name] = Get-ItemPropertyValue -LiteralPath $root -Name $name -ErrorAction SilentlyContinue
+    $root = 'Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+    $locations = [ordered]@{
+        $root = @('ProxyEnable', 'ProxyServer', 'ProxyOverride', 'AutoConfigURL')
+        "$root\Connections" = @('DefaultConnectionSettings', 'SavedLegacySettings')
     }
-    foreach ($name in @('DefaultConnectionSettings', 'SavedLegacySettings')) {
-        $values[$name] = Get-ItemPropertyValue -LiteralPath "$root\Connections" -Name $name -ErrorAction SilentlyContinue
+    $values = [ordered]@{}
+    foreach ($path in $locations.Keys) {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($path)
+        try {
+            foreach ($name in $locations[$path]) {
+                $values[$name] = $null
+                if ($null -ne $key) {
+                    $values[$name] = $key.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                }
+            }
+        } finally {
+            if ($null -ne $key) {
+                $key.Dispose()
+            }
+        }
     }
     return $values
+}
+
+function Get-ErrorDetails([System.Management.Automation.ErrorRecord] $ErrorRecord) {
+    $errorId = $ErrorRecord.FullyQualifiedErrorId
+    return [ordered]@{
+        line = $ErrorRecord.InvocationInfo.ScriptLineNumber
+        errorId = if ($errorId -cmatch '^[A-Za-z0-9_.:-]+(?:,[A-Za-z0-9_.:-]+)*$' -and $errorId.Length -le 160) { $errorId } else { $null }
+        category = $ErrorRecord.CategoryInfo.Category.ToString()
+        exceptionType = $ErrorRecord.Exception.GetType().Name
+    }
 }
 
 function Get-AdapterIds {
@@ -84,6 +111,7 @@ $report = [ordered]@{
     passed = $false
     stage = 'preflight'
     failure = $null
+    failureDetails = $null
     installerSha256 = $null
     installerSignature = $null
     installerExitCode = $null
@@ -104,6 +132,7 @@ $report = [ordered]@{
     networkAdaptersUnchanged = $null
     uninstallExitCode = $null
     cleanupPassed = $false
+    cleanupErrors = @()
     diagnostics = @()
 }
 $tempRoot = $null
@@ -130,7 +159,7 @@ try {
     $roamingPath = Join-Path ([Environment]::GetFolderPath('ApplicationData')) $dataSuffix
     $localPath = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) $dataSuffix
     if ($existing.Count -or (Test-Path -LiteralPath $roamingPath) -or (Test-Path -LiteralPath $localPath) -or
-        (Get-Service -Name FlClashHelperService -ErrorAction SilentlyContinue)) {
+        (Test-HelperService)) {
         throw [InvalidOperationException]::new('existing-installation-or-user-data')
     }
 
@@ -253,6 +282,7 @@ try {
     $report.survivedSeconds = 5
     $report.passed = $true
 } catch {
+    $report.failureDetails = Get-ErrorDetails $_
     if ($_.Exception -is [InvalidOperationException] -and $_.Exception.Message -cmatch '^[a-z0-9]+(?:-[a-z0-9]+)+$') {
         $report.failure = $_.Exception.Message
     } else {
@@ -299,6 +329,7 @@ try {
             $report.cleanupPassed = $true
         } catch {
             $report.diagnostics += 'cleanup-uninstall-failed'
+            $report.cleanupErrors += Get-ErrorDetails $_
         }
 
         try {
@@ -310,6 +341,7 @@ try {
         } catch {
             $report.cleanupPassed = $false
             $report.diagnostics += 'cleanup-files-failed'
+            $report.cleanupErrors += Get-ErrorDetails $_
         }
     }
 
@@ -319,10 +351,11 @@ try {
             $report.proxySettingsUnchanged = ((Get-ProxyState | ConvertTo-Json -Compress) -ceq $proxyBefore)
             $report.networkAdaptersUnchanged = ((@(Get-AdapterIds) -join '|') -ceq $adaptersBefore)
             $report.cleanupPassed = $report.cleanupPassed -and $report.processesAfter.Count -eq 0 -and
-                !(Get-Service -Name FlClashHelperService -ErrorAction SilentlyContinue)
+                !(Test-HelperService)
         } catch {
             $report.cleanupPassed = $false
             $report.diagnostics += 'cleanup-state-check-failed'
+            $report.cleanupErrors += Get-ErrorDetails $_
         }
     }
 

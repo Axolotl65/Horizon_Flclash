@@ -10,6 +10,14 @@ on:
         description: Successful Ubuntu build run ID for this tag
         required: true
         type: string
+      candidate_run:
+        description: Optional native run ID to repeat installation checks without rebuilding
+        required: false
+        type: string
+      candidate_sha256:
+        description: Required setup SHA-256 when reusing a native run
+        required: false
+        type: string
 
 permissions:
   actions: read
@@ -27,6 +35,8 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
       INPUT_RUN: ${{ inputs.input_run }}
+      CANDIDATE: ${{ inputs.candidate_run }}
+      EXPECTED: ${{ inputs.candidate_sha256 }}
       CARGO_PROFILE_RELEASE_LTO: thin
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_INCREMENTAL: '0'
@@ -45,10 +55,21 @@ jobs:
               .conclusion == "success" and .path == ".github/workflows/build.yaml"
               and .head_repository.full_name == $repo and .head_branch == "horizon"
               and .head_sha == $sha and .event == "workflow_dispatch"'
+          if [[ -n "$CANDIDATE" ]]; then
+            [[ "$CANDIDATE" =~ ^[0-9]+$ && "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE" |
+              jq -e --arg repo "$GITHUB_REPOSITORY" '
+                .status == "completed" and .path == ".github/workflows/windows.yaml"
+                and .head_repository.full_name == $repo and .head_branch == "horizon"
+                and .event == "workflow_dispatch"'
+          else
+            test -z "$EXPECTED"
+          fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           git config --global core.longpaths true
           git config --global core.autocrlf false
       - uses: actions/checkout@v4
+        if: inputs.candidate_run == ''
         with:
           ref: ${{ steps.source.outputs.sha }}
           submodules: recursive
@@ -65,15 +86,18 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.input_run }}
       - uses: actions/setup-go@v5
+        if: inputs.candidate_run == ''
         with:
           go-version: '1.27.1'
           cache-dependency-path: core/go.sum
       - uses: subosito/flutter-action@v2
+        if: inputs.candidate_run == ''
         with:
           flutter-version: '3.50.1'
           channel: stable
           cache: true
       - name: Verify build identity, Flutter engine and CA bundle
+        if: inputs.candidate_run == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -92,6 +116,7 @@ jobs:
           echo "a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505  $bundle" | sha256sum -c -
           flutter pub get --enforce-lockfile
       - name: Build Windows x64 Runner, plugins, native AOT, Core, Rust and Inno Setup
+        if: inputs.candidate_run == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -105,11 +130,36 @@ jobs:
           printf 'Windows native Core %s / Linux cross Core %s\n' "$hash" "$(sha256sum inputs/FlClashCore.exe | cut -d' ' -f1)"
           (cd dist/windows && sha256sum -c FlClash-*-SHA256SUMS)
       - name: Save build for isolated installation diagnosis
+        if: inputs.candidate_run == ''
         uses: actions/upload-artifact@v4
         with:
           name: windows-amd64-candidate
           path: dist/windows/
           if-no-files-found: error
+      - name: Restore the exact installer for a fresh installation check
+        if: inputs.candidate_run != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-amd64-candidate
+          path: dist/windows
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run }}
+      - name: Bind the restored installer to its Ubuntu inputs and requested digest
+        if: inputs.candidate_run != ''
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          (cd inputs && sha256sum -c SHA256SUMS)
+          cmp inputs/build.json dist/windows/build.json
+          jq -e --arg sha "$SOURCE_SHA" --arg tag "$TAG" '.tag==$tag and .commit==$sha' inputs/build.json
+          cd dist/windows
+          exe="FlClash-${TAG#v}-windows-amd64-setup.exe"
+          jq -e --arg sha "$SOURCE_SHA" --arg name "$exe" --arg hash "$EXPECTED" '
+            (.artifacts | length) == 1 and
+            (.artifacts[0] | .commit==$sha and .name==$name and .sha256==$hash)' manifest.json
+          echo "$EXPECTED  $exe" | sha256sum -c -
       - name: Install, launch and verify on a clean Windows host
         shell: pwsh
         run: |
