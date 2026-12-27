@@ -146,6 +146,10 @@ func applyConfig(params *SetupParams) error {
 
 	applyOptions(params.Options)
 	cfg, err := loadSetupConfig(params)
+	if errors.Is(err, errProtectedRules) {
+		// Keep the previous configuration instead of routing through the default.
+		return &MethodError{Code: "subscription_refresh_required", Message: err.Error()}
+	}
 	if err != nil {
 		// The fallback is what keeps the listeners serving while the host
 		// reports the error, but it applies a config with no proxies in it.

@@ -23,6 +23,8 @@ import (
 // so overlay sub-rules and base anti-loop prefix rules are both preserved.
 var profileBaseSections = []string{"proxies", "proxy-groups"}
 
+var errProtectedRules = errors.New("受管订阅缺少有效的保护规则，请刷新订阅后重试")
+
 const cfProxyServerOverridesKey = "cf-proxy-server-overrides"
 
 var antiLoopPrivateCidrs = map[string]struct{}{
@@ -220,7 +222,31 @@ func mergeProfileBase(base *SetupBase) (*yaml.Node, error) {
 	if subRules != nil {
 		setMappingValue(root, "sub-rules", subRules)
 	}
-	rules, err := appendRules(mappingValue(root, "rules"), mappingValue(profile, "rules"))
+	protected := 0
+	// Only the host knows which profile is managed. Read the count from the
+	// original file so a local overlay cannot shorten the protected prefix.
+	if mappingValue(root, "x-my-plan-managed") != nil {
+		removeMappingKey(root, "x-my-plan-managed")
+		marker := mappingValue(profile, "x-horizon-protected-rule-count")
+		original := mappingValue(profile, "rules")
+		if marker == nil || marker.ShortTag() != "!!int" || marker.Decode(&protected) != nil || protected < 1 ||
+			original == nil || original.Kind != yaml.SequenceNode || protected > len(original.Content) {
+			return nil, errProtectedRules
+		}
+		setMappingValue(root, "mode", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "rule"})
+		// Mixed listeners with a named sub-rule do not consult the main rule list.
+		if subRules != nil {
+			for _, name := range []string{"my-plan-global-sub", "my-plan-direct-sub"} {
+				if sub := mappingValue(subRules, name); sub != nil {
+					if sub.Kind != yaml.SequenceNode {
+						return nil, fmt.Errorf("invalid listener rules: %s", name)
+					}
+					sub.Content = append(original.Content[:protected:protected], sub.Content...)
+				}
+			}
+		}
+	}
+	rules, err := appendRules(mappingValue(root, "rules"), mappingValue(profile, "rules"), protected)
 	if err != nil {
 		return nil, err
 	}
@@ -395,7 +421,7 @@ func countAntiLoopPrefixNodes(nodes []*yaml.Node) int {
 
 // The overlay's rules sit after the profile's leading anti-loop DIRECT prefix
 // rules (managed-node IPs and private networks) and ahead of regular rules.
-func appendRules(added, profile *yaml.Node) (*yaml.Node, error) {
+func appendRules(added, profile *yaml.Node, protected int) (*yaml.Node, error) {
 	if profile == nil {
 		return nil, nil
 	}
@@ -409,7 +435,7 @@ func appendRules(added, profile *yaml.Node) (*yaml.Node, error) {
 	if added.Kind != yaml.SequenceNode || profile.Kind != yaml.SequenceNode {
 		return nil, fmt.Errorf("line %d: rules must be a list", profile.Line)
 	}
-	antiLoopCount := countAntiLoopPrefixNodes(profile.Content)
+	antiLoopCount := max(protected, countAntiLoopPrefixNodes(profile.Content))
 	prefix := profile.Content[:antiLoopCount]
 	rest := profile.Content[antiLoopCount:]
 	seenPrefix := make(map[string]struct{}, len(prefix))

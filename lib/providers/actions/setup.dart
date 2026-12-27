@@ -455,7 +455,7 @@ class SetupAction extends _$SetupAction {
         await window?.show();
         final confirmed = await dialogs.showMessage(
           title: '全局模式',
-          message: const TextSpan(text: '国内流量也将使用代理'),
+          message: const TextSpan(text: '受保护流量沿用订阅规则，其余流量使用默认线路'),
         );
         if (!ref.mounted ||
             confirmed != true ||
@@ -618,6 +618,11 @@ class SetupAction extends _$SetupAction {
     final isCustom = setupState.profileType == ProfileType.custom;
     final scriptContent = isCustom ? null : await setupState.script?.content;
     final hasScript = scriptContent?.isNotEmpty == true;
+    if (hasScript &&
+        ref.read(myPlanManagedActiveProvider) &&
+        ref.read(currentProfileIdProvider) == profileId) {
+      throw StateError('受管配置无法应用本地脚本，请先取消脚本覆写');
+    }
     final profileBase = !isCustom && !hasScript
         ? await _core.getProfileBase(profileId)
         : null;
@@ -897,6 +902,11 @@ class SetupAction extends _$SetupAction {
       return getProfile(setupState: state, patchConfig: realPatchConfig);
     }, title: 'build profile');
     final profileFailed = realProfile == null;
+    if (profileFailed && ref.read(myPlanManagedActiveProvider)) {
+      // A blocked script must not replace the running config with an empty file.
+      await subscription.complete(candidate, success: false, selection: selection);
+      return _SetupTaskResult.failed;
+    }
     final setupParams = _setupParams.copyWith(base: realProfile?.base);
     final myPlanContext = await readMyPlanSetupContext(
       ref,
@@ -964,6 +974,9 @@ class SetupAction extends _$SetupAction {
               preloadInvoke: preloadInvoke,
             );
           } on CoreMethodException catch (error) {
+            if (error.code == 'subscription_refresh_required') {
+              throw MessageException(error.message);
+            }
             if (error.code != 'config_rejected') {
               rethrow;
             }

@@ -33,7 +33,81 @@ class RoutePreferences {
           MyPlanOutboundProfile.fromJson(routeFields(row)),
       ];
 
-  bool get giaAllowed => json['gia_allowed'] == true;
+  int? get policyRevision => json['policy_revision'] as int?;
+  late final candidates = _scenes(json['candidates']);
+
+  bool editable(String scene) =>
+      policyRevision != null && candidates[scene]?['editable'] == true;
+
+  bool permits(String scene, String segment, String nodeId) =>
+      editable(scene) &&
+      (candidates[scene]?[segment] as List?)?.contains(nodeId) == true;
+
+  bool permitsPlan(String scene, String entry, String field, String plan) {
+    final plans = candidates[scene]?[field] as Map?;
+    return editable(scene) && (plans?[entry] as List?)?.contains(plan) == true;
+  }
+
+  String? deniedNode(String scene, RouteFields choice) {
+    final exit = choice['exit'];
+    for (final (segment, node) in [
+      ('entry', choice['entry']),
+      ('exit', exit),
+      for (final backup in exit?['fallbacks'] as List? ?? const [])
+        ('exit', backup),
+    ]) {
+      if (node?['kind'] == 'managed' && !permits(scene, segment, node['id'])) {
+        return node['id'] as String;
+      }
+    }
+    final access = choice['access'];
+    final entry = choice['entry'] ?? resolved[scene]?['entry'];
+    if (entry?['kind'] == 'managed' && access != null) {
+      final nodeId = entry['id'] as String;
+      final directions = access['xhttp_directions'];
+      for (final (field, plan) in [
+        ('plans', access['entry_plan_id']),
+        ('upload_plans', directions?['upload']?['plan_id']),
+        ('download_plans', directions?['download']?['plan_id']),
+      ]) {
+        if (plan is String &&
+            plan.isNotEmpty &&
+            !isEntryPlanIntent(plan) &&
+            !permitsPlan(scene, nodeId, field, plan)) {
+          return nodeId;
+        }
+      }
+    }
+    final transport = access?['xhttp_transport'];
+    for (final (segment, key) in [
+      ('upload', 'uplink'),
+      ('download', 'downlink'),
+    ]) {
+      final id = transport?[key]?['relay_node_id'] as String?;
+      if (id == null) continue;
+      if (!permits(scene, segment, id)) return id;
+      if (segment == 'upload' &&
+          (transport['split'] != true || transport['downlink'] == null) &&
+          !permits(scene, 'download', id)) {
+        return id;
+      }
+    }
+    return null;
+  }
+
+  String reason(String scene, String id) =>
+      switch (candidates[scene]?['reasons']?[id]) {
+        'node_unavailable' => '节点不可用',
+        'scene_managed' => '此场景由订阅管理',
+        'download_only' => '仅可用于下行',
+        'default_denied' => '不可设为默认线路',
+        'usage_excluded' => '此用途不可用',
+        'manual_denied' => '不允许手动选择',
+        'upload_only' => '仅可用于上行',
+        'missing_relay_evidence' => '中转尚未确认',
+        'account_revoked' => '授权已撤回',
+        _ => '当前策略不可选',
+      };
 
   RouteFields patch(
     Map<String, RouteFields> edits, {
@@ -42,6 +116,7 @@ class RoutePreferences {
   }) => {
     'base_revision': revision,
     'template_revision': templateRevision,
+    if (policyRevision != null) 'policy_revision': policyRevision,
     'changes': [
       for (final edit in edits.entries) _change(edit.key, edit.value),
     ],
@@ -75,7 +150,10 @@ class RoutePreferences {
   }
 
   bool confirms(RouteFields request) {
-    if (revision <= request['base_revision']) return false;
+    if (policyRevision != request['policy_revision'] ||
+        revision <= request['base_revision']) {
+      return false;
+    }
     const eq = DeepCollectionEquality();
     for (final change in request['changes'] as List) {
       final actual = overrides[change['scene']] ?? const {};
@@ -141,6 +219,12 @@ class RouteDraft {
       if (saved != null) return saved;
     }
     final choice = override ?? intent(prefs, id);
+    final saved = prefs.resolved[id];
+    if (saved?['source'] == 'scene' &&
+        !edits.containsKey(id) &&
+        override == null) {
+      return saved!;
+    }
     final defaults = id == 'Default'
         ? <String, dynamic>{}
         : preview(prefs, 'Default');

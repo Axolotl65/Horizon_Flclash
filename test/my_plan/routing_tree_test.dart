@@ -28,6 +28,11 @@ MyPlanRoutingTree withFavorites(MyPlanRoutingTree tree) => MyPlanRoutingTree.fro
   'preferences': {
     'revision': 1,
     'template_revision': 1,
+    'policy_revision': 1,
+    'candidates': {
+      'Default': {'editable': true},
+      'AI-Anthropic': {'editable': true},
+    },
     'resolved': {'Default': {}, 'AI-Anthropic': {}},
     'favorites': [for (final route in tree.outboundProfiles) route.toJson()],
   },

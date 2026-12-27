@@ -30,8 +30,6 @@ List<({String id, String title, List<String> scenes})> _routingGroups(
   ),
 ];
 
-const _basicScenes = ['YouTube', 'Media', 'AdBlock', 'CDN'];
-
 class _RouteScenes extends ConsumerStatefulWidget {
   const _RouteScenes({
     required this.selected,
@@ -140,7 +138,7 @@ class _RouteScenesState extends ConsumerState<_RouteScenes> {
       }
       if (results.isEmpty) results.add(const Text('没有匹配的场景'));
     } else {
-      results.add(scene('Default'));
+      if (widget.available.contains('Default')) results.add(scene('Default'));
       for (final group in groups) {
         final ids = group.scenes.where(widget.available.contains).toList();
         if (ids.isEmpty) continue;

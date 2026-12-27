@@ -166,8 +166,7 @@ class MyPlanManagedProxiesPlaceholder extends ConsumerWidget {
     final cs = context.colorScheme;
     final mode = ref.watch(effectiveOutboundModeProvider);
     final group = switch (mode) {
-      Mode.global => GroupName.GLOBAL.name,
-      Mode.rule => 'PROXY',
+      Mode.global || Mode.rule => 'PROXY',
       Mode.direct => null,
     };
     final routeName = group == null

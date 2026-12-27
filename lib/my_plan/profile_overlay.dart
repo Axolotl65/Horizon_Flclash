@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show immutable;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'cf_optimizer.dart';
+import 'managed_surface.dart';
 import 'port_state.dart';
 import 'ports.dart';
 
@@ -21,6 +22,7 @@ class MyPlanProfileOverlay {
   final String cfPolicyMode;
   final int? profileId;
   final bool ipv6MasterEnabled;
+  final bool managed;
 
   const MyPlanProfileOverlay({
     this.ports = const MyPlanPortSettings(),
@@ -29,6 +31,7 @@ class MyPlanProfileOverlay {
     this.cfPolicyMode = 'opt_in',
     this.profileId,
     this.ipv6MasterEnabled = true,
+    this.managed = false,
   });
 
   @override
@@ -39,6 +42,7 @@ class MyPlanProfileOverlay {
         _proxyMetaListEq.equals(other.proxyMeta, proxyMeta) &&
         other.cfPolicyMode == cfPolicyMode &&
         other.profileId == profileId &&
+        other.managed == managed &&
         other.ipv6MasterEnabled == ipv6MasterEnabled;
   }
 
@@ -50,6 +54,7 @@ class MyPlanProfileOverlay {
     cfPolicyMode,
     profileId,
     ipv6MasterEnabled,
+    managed,
   );
 }
 
@@ -59,23 +64,26 @@ class MyPlanSetupContext {
   final String cfPolicyMode;
   final int? profileId;
   final bool ipv6MasterEnabled;
+  final bool managed;
 
   const MyPlanSetupContext({
     this.ports = const MyPlanPortSettings(),
     this.cfPolicyMode = 'off',
     this.profileId,
     this.ipv6MasterEnabled = true,
+    this.managed = false,
   });
 
   MyPlanProfileOverlay? toOverlay({
     List<String> antiLoopRules = const [],
     List<ProfileProxyMeta> proxyMeta = const [],
   }) {
-    if (!ports.hasAnyActiveOverlay && ipv6MasterEnabled) {
+    if (!managed && !ports.hasAnyActiveOverlay && ipv6MasterEnabled) {
       return null;
     }
     return MyPlanProfileOverlay(
       ports: ports,
+      managed: managed,
       antiLoopRules: antiLoopRules,
       proxyMeta: proxyMeta,
       cfPolicyMode: cfPolicyMode,
@@ -90,12 +98,13 @@ class MyPlanSetupContext {
         other.ports == ports &&
         other.cfPolicyMode == cfPolicyMode &&
         other.profileId == profileId &&
+        other.managed == managed &&
         other.ipv6MasterEnabled == ipv6MasterEnabled;
   }
 
   @override
   int get hashCode =>
-      Object.hash(ports, cfPolicyMode, profileId, ipv6MasterEnabled);
+      Object.hash(ports, cfPolicyMode, profileId, ipv6MasterEnabled, managed);
 }
 
 Future<MyPlanSetupContext> readMyPlanSetupContext(
@@ -129,6 +138,9 @@ Future<MyPlanSetupContext> readMyPlanSetupContext(
   return MyPlanSetupContext(
     ports: ports,
     profileId: profileId,
+    managed:
+        ref.read(myPlanManagedActiveProvider) &&
+        ref.read(currentProfileIdProvider) == profileId,
     cfPolicyMode: cfMeta?.mode ?? 'off',
     ipv6MasterEnabled: ipv6MasterEnabled,
   );
@@ -140,7 +152,9 @@ Mode applyMyPlanModeCoercion(Ref ref, Mode mode) {
   }
   final ports = ref.read(myPlanPortSettingsProvider);
   final forceRuleMode =
-      ports.hasAnyEnabled || ports.localRouting.hasActiveAndroidGlobalOverride;
+      ref.read(myPlanManagedActiveProvider) ||
+      ports.hasAnyEnabled ||
+      ports.localRouting.hasActiveAndroidGlobalOverride;
   return forceRuleMode ? Mode.rule : mode;
 }
 
@@ -155,12 +169,19 @@ List<String> applyMyPlanOverlayToRawConfig({
 }) {
   if (safeMode ||
       overlay == null ||
-      (!overlay.ports.hasAnyActiveOverlay && overlay.ipv6MasterEnabled)) {
+      (!overlay.managed &&
+          !overlay.ports.hasAnyActiveOverlay &&
+          overlay.ipv6MasterEnabled)) {
     return rules;
+  }
+  if (overlay.managed) {
+    rawConfig['x-my-plan-managed'] = true;
   }
   final myPlanPorts = overlay.ports;
   var nextRules = rules;
-  final globalTarget = _resolveMyPlanGlobalTarget(defaultExitTarget, nextRules);
+  final globalTarget = overlay.managed
+      ? defaultExitTarget ?? 'REJECT'
+      : _resolveMyPlanGlobalTarget(defaultExitTarget, nextRules);
   applyNodeIpVersionOverridesToRawConfig(
     rawConfig: rawConfig,
     ipv6MasterEnabled: overlay.ipv6MasterEnabled,
@@ -184,6 +205,7 @@ List<String> applyMyPlanOverlayToRawConfig({
   if (myPlanPorts.localRouting.hasAnyActiveRule) {
     nextRules = applyMyPlanLocalRoutingOverlay(
       localRouting: myPlanPorts.localRouting,
+      separateRulePort: overlay.managed && myPlanPorts.ruleEnabled,
       baseRules: nextRules,
       globalTarget: globalTarget,
       rawConfig: rawConfig,
@@ -272,12 +294,13 @@ List<String> applyMyPlanOverlayToRawConfig({
     } else {
       rawConfig.remove('sub-rules');
     }
-
+  }
+  if (overlay.managed || myPlanPorts.hasAnyEnabled) {
     rawConfig['mode'] = Mode.rule.name;
     if (!myPlanPorts.localRouting.hasActiveAndroidGlobalOverride &&
         (realMode == Mode.global || realMode == Mode.direct)) {
       final modeRule = realMode == Mode.global
-          ? 'NOT,((IN-NAME,my-plan-rule)),GLOBAL'
+          ? 'NOT,((IN-NAME,my-plan-rule)),${overlay.managed ? globalTarget : 'GLOBAL'}'
           : 'NOT,((IN-NAME,my-plan-rule)),DIRECT';
       final antiLoopPrefix = countMyPlanAntiLoopPrefixRules(nextRules);
       nextRules = [

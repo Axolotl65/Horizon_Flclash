@@ -83,6 +83,7 @@ void registerMyPlanListeners(
     }
     final ports = container.read(myPlanPortSettingsProvider);
     final forceRuleMode =
+        container.read(myPlanManagedActiveProvider) ||
         ports.hasAnyEnabled ||
         ports.localRouting.hasActiveAndroidGlobalOverride;
     if (forceRuleMode) {

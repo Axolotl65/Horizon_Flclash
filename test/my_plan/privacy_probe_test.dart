@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -1178,6 +1179,89 @@ void main() {
     );
   });
 
+  test('retry only the result read once with the original DNS query id', () async {
+    const leak = '[{"type":"dns","ip":"192.0.2.17","country":"cn"}]';
+    for (final first in <Object>[
+      (200, '[]'),
+      (503, ''),
+      const SocketException('unreachable'),
+      TimeoutException('timeout'),
+    ]) {
+      final triggered = <String>[];
+      final reads = <Uri>[];
+      final report = await defaultMyPlanBashWsDnsLeakCheck(
+        const Duration(seconds: 3),
+        trigger: (id) async {
+          triggered.add(id);
+          return [null];
+        },
+        readResult: (url) async {
+          reads.add(url);
+          if (reads.length > 1) return (200, leak);
+          if (first is Exception) throw first;
+          return first as (int, String);
+        },
+      );
+      expect(reads, hasLength(2));
+      expect(reads.first, reads.last);
+      expect(reads.first.pathSegments.last, triggered.single);
+      expect(report?.status, PrivacyProbeStatus.fail);
+    }
+  });
+
+  test('persistent service errors stop after the second read', () async {
+    var reads = 0;
+    final report = await defaultMyPlanBashWsDnsLeakCheck(
+      const Duration(seconds: 3),
+      trigger: (_) async => [null],
+      readResult: (_) async {
+        reads++;
+        return (503, '');
+      },
+    );
+    expect(reads, 2);
+    expect(report?.status, PrivacyProbeStatus.warn);
+    expect(report?.summary, contains('HTTP 503'));
+  });
+
+  test('a resolver sighting, TLS, format or client error is final', () async {
+    const leak = '[{"type":"dns","ip":"192.0.2.17","country":"cn"}]';
+    for (final first in <Object>[
+      (200, leak),
+      (200, 'not json'),
+      (200, '{}'),
+      (429, ''),
+      const HandshakeException('TLS failed'),
+    ]) {
+      var reads = 0;
+      final report = await defaultMyPlanBashWsDnsLeakCheck(
+        const Duration(seconds: 3),
+        trigger: (_) async => [null],
+        readResult: (url) async {
+          reads++;
+          if (first is Exception) throw first;
+          return first as (int, String);
+        },
+      );
+      expect(reads, 1);
+      expect(report?.status, first == (200, leak) ? PrivacyProbeStatus.fail : PrivacyProbeStatus.warn);
+    }
+  });
+
+  test('unavailable upstream DNS keeps a local Fake-IP result inconclusive', () async {
+    final runner = MyPlanPrivacyProbeRunner(
+      dnsLookup: (host) async => [InternetAddress('198.18.0.21')],
+      udpExchange: (addr, port, packet, timeout) async => null,
+      localIpv6Addresses: () async => [],
+      dnsLeakApiCheck: (_) async => throw const FormatException('sensitive body'),
+    );
+    final report = await runner.runProbe(stunPolicy: 'cn_direct_else_proxy', clientIpv6Enabled: false);
+    expect(report.dnsLeakCheck.ipv4FakeIpDetected, isTrue);
+    expect(report.dnsLeakCheck.status, PrivacyProbeStatus.warn);
+    expect(report.dnsLeakCheck.summary, contains('响应格式无效'));
+    expect(report.dnsLeakCheck.summary, isNot(contains('sensitive')));
+  });
+
   group('Literal STUN endpoints, family guard, and bash.ws DNS Leak API', () {
     test(
       'literal overseas STUN endpoints bypass DNS, fall back on timeout, and guard address family',
@@ -1365,7 +1449,8 @@ void main() {
         expect(clean.exitIp, '198.51.100.10');
         expect(clean.exitCountry, 'US');
         expect(clean.resolvers, hasLength(2));
-        expect(clean.summary, contains('无 CN 泄漏'));
+        expect(clean.summary, contains('未观测到国内解析器'));
+        expect(parseBashWsDnsLeakJson('[{"type":"dns","ip":"192.0.2.23"}]').status, PrivacyProbeStatus.warn);
 
         const leakedJson = '''
 [
@@ -1379,7 +1464,7 @@ void main() {
         expect(leaked.status, PrivacyProbeStatus.fail);
         expect(leaked.cnResolverDetected, isTrue);
         expect(leaked.resolvers, hasLength(2));
-        expect(leaked.summary, contains('国内解析器泄漏'));
+        expect(leaked.summary, contains('观测到中国大陆解析器'));
         expect(leaked.summary, contains('223.5.5.5'));
       },
     );

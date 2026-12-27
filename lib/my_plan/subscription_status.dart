@@ -63,8 +63,7 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
     final group = !active
         ? null
         : switch (ref.watch(effectiveOutboundModeProvider)) {
-            Mode.global => 'GLOBAL',
-            Mode.rule => 'PROXY',
+            Mode.global || Mode.rule => 'PROXY',
             Mode.direct => null,
           };
     final route = group == null

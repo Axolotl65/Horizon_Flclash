@@ -789,6 +789,7 @@ List<String> extractMyPlanManagedIpAntiLoopRules(List<String> rules) {
 
 List<String> applyMyPlanLocalRoutingOverlay({
   required MyPlanLocalRouting localRouting,
+  bool separateRulePort = false,
   required List<String> baseRules,
   required String globalTarget,
   required Map<dynamic, dynamic> rawConfig,
@@ -884,6 +885,18 @@ List<String> applyMyPlanLocalRoutingOverlay({
       addOverrideRule('MATCH,DIRECT');
     }
 
+    if (separateRulePort) {
+      // Scope both exceptions and the catch-all to non-rule inbounds.
+      rawConfig['sub-rules'] = {
+        if (rawConfig['sub-rules'] case final Map existing) ...existing,
+        'my-plan-android-sub': overrideRules,
+      };
+      return [
+        ...baseRules.take(antiLoopCount),
+        'SUB-RULE,(NOT,((IN-NAME,my-plan-rule))),my-plan-android-sub',
+        ...baseRules.skip(antiLoopCount),
+      ];
+    }
     return [
       ...overrideRules,
       ...baseRules.skip(antiLoopCount),

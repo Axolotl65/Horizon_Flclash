@@ -69,8 +69,9 @@ final cfSelectionRouteProvider = Provider<CfSelectionRoute>((ref) {
   // displayed on the proxies page does not determine the traffic path.
   final group = switch (mode) {
     Mode.direct => null,
-    Mode.global => GroupName.GLOBAL.name,
-    Mode.rule => 'PROXY',
+    Mode.global when !ref.watch(myPlanManagedActiveProvider) =>
+      GroupName.GLOBAL.name,
+    Mode.global || Mode.rule => 'PROXY',
   };
   return (
     mode: mode,

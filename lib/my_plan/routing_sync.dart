@@ -14,7 +14,7 @@ enum MyPlanRoutingResult {
 }
 
 class MyPlanRoutingSync {
-  MyPlanRoutingTree? _pending;
+  ({MyPlanRoutingTree tree, bool conflict})? _pending;
   MyPlanRoutingResult? result;
 
   Future<void> save(
@@ -38,7 +38,7 @@ class MyPlanRoutingSync {
         result = MyPlanRoutingResult.rejected;
         return;
       }
-      _pending = next;
+      _pending = (tree: next, conflict: status == 409);
       await retry(read: read, accept: accept, updateLocal: updateLocal);
       return;
     }
@@ -46,7 +46,7 @@ class MyPlanRoutingSync {
     await _updateLocal(updateLocal);
   }
 
-  // 仅在写入结果未知时重读。已确认的写入只重试本机更新。
+  // 版本冲突只刷新草稿基线。只有写入结果未知时才核对是否已经保存。
   Future<void> retry({
     required Future<MyPlanRoutingTree> Function() read,
     required void Function(MyPlanRoutingTree) accept,
@@ -63,12 +63,16 @@ class MyPlanRoutingSync {
       }
       _pending = null;
       accept(current);
-      final patch = pending.preferencePatch!;
+      final patch = pending.tree.preferencePatch!;
       const eq = DeepCollectionEquality();
       final confirmed =
+          !pending.conflict &&
           current.preferences!.confirms(patch) &&
           (!patch.containsKey('custom_rule_groups') ||
-              eq.equals(current.customRuleGroups, pending.customRuleGroups));
+              eq.equals(
+                current.customRuleGroups,
+                pending.tree.customRuleGroups,
+              ));
       if (!confirmed) {
         result = MyPlanRoutingResult.different;
         return;

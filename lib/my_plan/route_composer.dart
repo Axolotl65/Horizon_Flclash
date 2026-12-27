@@ -26,12 +26,11 @@ class _RouteComposerState extends State<_RouteComposer> {
   RouteDraft get draft => widget.draft;
   MyPlanRoutingTree get tree => widget.tree;
   RoutePreferences get prefs => tree.preferences!;
-  String get scene =>
-      !widget.advanced &&
-          draft.scene != 'Default' &&
-          !_basicScenes.contains(draft.scene)
+  String get scene => prefs.editable(draft.scene)
+      ? draft.scene
+      : prefs.editable('Default')
       ? 'Default'
-      : draft.scene;
+      : prefs.resolved.keys.where(prefs.editable).firstOrNull ?? 'Default';
   RouteFields get choice => draft.preview(prefs, scene);
   RouteFields get intent => draft.intent(prefs, scene);
   bool saving = false;
@@ -45,16 +44,10 @@ class _RouteComposerState extends State<_RouteComposer> {
   bool get conflict =>
       draft.base != null &&
       (draft.base!.revision != prefs.revision ||
-          draft.base!.templateRevision != prefs.templateRevision);
+          draft.base!.templateRevision != prefs.templateRevision ||
+          draft.base!.policyRevision != prefs.policyRevision);
   bool get terminal =>
       choice['action'] == 'direct' || choice['action'] == 'reject';
-  bool get allowGia =>
-      widget.advanced &&
-      prefs.giaAllowed &&
-      (scene.startsWith('AI-') ||
-          const ['Google', 'Telegram', 'Social', 'Games'].contains(scene));
-  bool eligible(MyPlanRoutingTreeNodeOption n) =>
-      n.routeClass != 'cn2_gia' || allowGia;
   MyPlanRoutingTreeNodeOption? get entry => tree.nodeOptions
       .where(
         (n) =>
@@ -212,9 +205,9 @@ class _RouteComposerState extends State<_RouteComposer> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        sceneItem('Default'),
-        for (final id in _basicScenes)
-          if (prefs.resolved.containsKey(id)) sceneItem(id),
+        if (prefs.editable('Default')) sceneItem('Default'),
+        for (final id in prefs.resolved.keys)
+          if (id != 'Default' && prefs.editable(id)) sceneItem(id),
       ],
     );
   }
@@ -226,7 +219,8 @@ class _RouteComposerState extends State<_RouteComposer> {
         yield ('自动推荐', {'protocol': 'auto'});
       }
       for (final plan in node?.entryPlans ?? const <MyPlanEntryPlan>[]) {
-        if (node!.fixedPlanId.isNotEmpty && node.fixedPlanId != plan.id) {
+        if (!prefs.permitsPlan(scene, node!.nodeId, 'plans', plan.id) ||
+            node.fixedPlanId.isNotEmpty && node.fixedPlanId != plan.id) {
           continue;
         }
         yield (plan.label, {'protocol': 'auto', 'entry_plan_id': plan.id});
@@ -243,7 +237,7 @@ class _RouteComposerState extends State<_RouteComposer> {
       }
     }
     for (final node in tree.nodeOptions) {
-      if (!eligible(node) ||
+      if (!prefs.permits(scene, key, node.nodeId) ||
           !(exit
               ? node.canActAsEgress
               : node.canActAsEntry && node.role != 'egress')) {
@@ -332,6 +326,12 @@ class _RouteComposerState extends State<_RouteComposer> {
     MyPlanRoutingTreeNodeOption node,
     RouteFields active,
   ) async {
+    final capabilities = node.xhttpCapabilities!;
+    final filtered = capabilities.copyWith(
+      availableRelayUplinks: capabilities.availableRelayUplinks
+          .where((option) => prefs.permits(scene, 'upload', option.nodeId))
+          .toList(),
+    );
     final initial = active['xhttp_transport'];
     var transport = initial == null
         ? null
@@ -347,7 +347,7 @@ class _RouteComposerState extends State<_RouteComposer> {
             padding: EdgeInsets.fromLTRB(16, context.contentTopPadding, 16, 24),
             children: [
               OrthogonalXhttpTransportSection(
-                capabilities: node.xhttpCapabilities!,
+                capabilities: filtered,
                 advanced: true,
                 value: transport,
                 onChanged: (value) => update(() => transport = value),
@@ -355,7 +355,10 @@ class _RouteComposerState extends State<_RouteComposer> {
               const SizedBox(height: 16),
               TonalButton(
                 label: '使用此接入',
-                onPressed: transport == null
+                onPressed:
+                    transport == null ||
+                        filtered.validateXhttpTransport(transport, zh: true) !=
+                            null
                     ? null
                     : () => Navigator.pop(context, transport),
               ),
@@ -421,7 +424,10 @@ class _RouteComposerState extends State<_RouteComposer> {
   }
 
   bool get canCopy =>
-      widget.advanced && !terminal && choice['entry']?['id'] != null;
+      widget.advanced &&
+      !terminal &&
+      choice['entry']?['id'] != null &&
+      prefs.deniedNode(scene, choice) == null;
   bool get hasParts =>
       const ['entry', 'access', 'exit'].any(intent.containsKey);
 
@@ -440,7 +446,8 @@ class _RouteComposerState extends State<_RouteComposer> {
         () => source('default'),
       ),
     for (final rec in prefs.recommendations)
-      if (rec['visible'] == true)
+      if (rec['visible'] == true &&
+          prefs.deniedNode(scene, routeFields(rec['choice'])) == null)
         (
           'recommendation_${rec['id']}',
           rec['name'] as String,
@@ -449,7 +456,8 @@ class _RouteComposerState extends State<_RouteComposer> {
           () => source('recommendation', rec['id'] as String),
         ),
     for (final ob in prefs.favorites)
-      if (tree.canSelectOutbound(ob))
+      if (tree.canSelectOutbound(ob) &&
+          prefs.deniedNode(scene, favoriteChoice(ob)) == null)
         (
           'favorite_${ob.id}',
           ob.name,
@@ -484,7 +492,7 @@ class _RouteComposerState extends State<_RouteComposer> {
   Widget scenePicker({BuildContext? sheet}) => _RouteScenes(
     selected: scene,
     dirty: draft.edits.keys.toSet(),
-    available: prefs.resolved.keys.toSet(),
+    available: prefs.resolved.keys.where(prefs.editable).toSet(),
     title: title,
     onSelect: saving
         ? null
@@ -1077,11 +1085,14 @@ class _RouteComposerState extends State<_RouteComposer> {
 
   @override
   Widget build(BuildContext context) {
-    final invalid =
-        !widget.advanced &&
-        draft.edits.keys.any(
-          (key) => key != 'Default' && !_basicScenes.contains(key),
-        );
+    final invalid = draft.edits.entries
+        .where(
+          (edit) =>
+              !prefs.editable(edit.key) ||
+              prefs.deniedNode(edit.key, edit.value) != null,
+        )
+        .firstOrNull;
+    final denied = prefs.deniedNode(scene, intent);
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide =
@@ -1097,7 +1108,9 @@ class _RouteComposerState extends State<_RouteComposer> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 10,
           children: [
-            if (widget.advanced)
+            if (!prefs.editable(scene))
+              const Text('暂无可编辑线路，请刷新策略')
+            else if (widget.advanced)
               advancedEditor(wide)
             else ...[
               if (!wide && !widget.list)
@@ -1146,7 +1159,10 @@ class _RouteComposerState extends State<_RouteComposer> {
                 ...columns,
             ],
             if (error != null) ErrorBanner(message: error),
-            if (invalid) const Text('有进阶场景待确认，请切回进阶模式'),
+            if (denied != null)
+              Text('请重新选择线路 · ${prefs.reason(scene, denied)}')
+            else if (invalid != null)
+              Text('${title(invalid.key)} 的选择已失效，请重新选择或撤销'),
             if (conflict) ...[
               const Text('线路已变更，已保留草稿。请核对后再保存。'),
               TextButton(
@@ -1174,7 +1190,9 @@ class _RouteComposerState extends State<_RouteComposer> {
                   ),
                   FilledButton(
                     key: const Key('routing_save'),
-                    onPressed: saving || invalid || conflict ? null : persist,
+                    onPressed: saving || invalid != null || conflict
+                        ? null
+                        : persist,
                     child: Text('保存并应用 (${draft.edits.length})'),
                   ),
                 ],

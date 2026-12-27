@@ -83,6 +83,11 @@ class _FakeRepository implements MyPlanRepository {
   static RoutePreferences _preferences() => RoutePreferences({
     'revision': 1,
     'template_revision': 1,
+    'policy_revision': 2,
+    'candidates': {
+      for (final id in ['Default', 'YouTube', 'AdBlock', 'CDN', 'Media'])
+        id: {'editable': true, 'entry': ['edge_jp'], 'exit': ['egress_ph']},
+    },
     'resolved': {
       for (final id in ['Default', ...myPlanRoutingTreeSceneKeys]) id: {},
     },
@@ -190,6 +195,11 @@ class _FakeRepository implements MyPlanRepository {
     CancelToken? cancelToken,
   }) async {
     savedWorkspaceModes.add(workspaceMode);
+    final prefs = routingTreeValue.preferences!;
+    prefs.candidates.addAll({
+      for (final id in myPlanNormalHiddenSceneKeys)
+        id: {'editable': workspaceMode == 'advanced'},
+    });
     preference = MyPlanWorkspacePreference(
       mappedUserId: preference.mappedUserId,
       workspaceMode: workspaceMode,

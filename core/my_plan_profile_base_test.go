@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	C "github.com/metacubex/mihomo/constant"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -314,5 +315,95 @@ func TestCFOverrideDirectionMatrix(t *testing.T) {
 				t.Fatalf("wrong address or unrelated field changed: %#v", got.Proxies)
 			}
 		})
+	}
+}
+
+func TestProtectedProfileRulesPrecedeApplicationAndPortOverrides(t *testing.T) {
+	path := writeBaseProfile(t, `x-horizon-protected-rule-count: 2
+rules:
+  - GEOSITE,private,DIRECT
+  - DOMAIN,download.example.org,REJECT
+  - MATCH,DIRECT
+`)
+	merged, err := mergeProfileBase(&SetupBase{Path: path, Overlay: `x-my-plan-managed: true
+mode: global
+rules:
+  - PROCESS-NAME,example,PROXY
+sub-rules:
+  my-plan-global-sub:
+    - MATCH,PROXY
+  my-plan-direct-sub:
+    - MATCH,DIRECT
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Mode  string
+		Rules []string
+		Sub   map[string][]string `yaml:"sub-rules"`
+	}
+	if err := merged.Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Mode != "rule" || !reflect.DeepEqual(got.Rules, []string{"GEOSITE,private,DIRECT", "DOMAIN,download.example.org,REJECT", "PROCESS-NAME,example,PROXY", "MATCH,DIRECT"}) {
+		t.Fatalf("unexpected merged profile: %+v", got)
+	}
+	for _, name := range []string{"my-plan-global-sub", "my-plan-direct-sub"} {
+		if len(got.Sub[name]) != 3 || !reflect.DeepEqual(got.Sub[name][:2], got.Rules[:2]) {
+			t.Fatalf("unprotected listener %s", name)
+		}
+	}
+}
+
+func TestManagedProfileRequiresFreshProtectedPrefix(t *testing.T) {
+	for _, marker := range []string{"", "x-horizon-protected-rule-count: 0", "x-horizon-protected-rule-count: 2", "x-horizon-protected-rule-count: '1'"} {
+		path := writeBaseProfile(t, marker+"\nrules: [\"MATCH,DIRECT\"]\n")
+		if _, err := mergeProfileBase(&SetupBase{Path: path, Overlay: "x-my-plan-managed: true\nx-horizon-protected-rule-count: 1"}); err != errProtectedRules {
+			t.Fatalf("marker %q: got %v", marker, err)
+		}
+		ordinary, err := mergeProfileBase(&SetupBase{Path: path, Overlay: "mode: global"})
+		if err != nil || mappingValue(ordinary.Content[0], "mode").Value != "global" {
+			t.Fatalf("ordinary profile mode changed: %v", err)
+		}
+	}
+}
+
+func TestManagedAndroidOverrideExcludesRuleListener(t *testing.T) {
+	path := writeBaseProfile(t, `x-horizon-protected-rule-count: 1
+rules:
+  - DOMAIN,download.example.org,REJECT
+  - MATCH,DIRECT
+`)
+	cfg, err := loadConfigWithBase(&SetupBase{Path: path, Overlay: `x-my-plan-managed: true
+mode: global
+rules:
+  - SUB-RULE,(NOT,((IN-NAME,my-plan-rule))),my-plan-android-sub
+sub-rules:
+  my-plan-android-sub:
+    - PROCESS-NAME,org.example,DIRECT
+    - MATCH,REJECT
+`}, filepath.Join(t.TempDir(), "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ host, inbound, process, want string }{
+		{"download.example.org", "my-plan-rule", "org.example", "REJECT"},
+		{"download.example.org", "tun", "org.example", "REJECT"},
+		{"other.example.org", "tun", "org.example", "DIRECT"},
+		{"other.example.org", "tun", "", "REJECT"},
+		{"other.example.org", "my-plan-rule", "", "DIRECT"},
+	} {
+		meta := &C.Metadata{Host: tc.host, InName: tc.inbound, Process: tc.process}
+		got := ""
+		for _, rule := range cfg.Rules {
+			if match, target := rule.Match(meta, C.RuleMatchHelper{}); match {
+				got = target
+				break
+			}
+		}
+		if got != tc.want {
+			t.Fatalf("%+v matched %q", tc, got)
+		}
 	}
 }

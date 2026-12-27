@@ -140,7 +140,7 @@ class ManagedDashboardCard extends ConsumerWidget {
               rule
                   ? '默认线路'
                   : mode == Mode.global
-                  ? '全局 · 国内流量也走代理'
+                  ? '全局 · 保留订阅保护规则'
                   : '直连模式',
               !rule
                   ? '恢复分流'
@@ -234,11 +234,12 @@ class ManagedDashboardCard extends ConsumerWidget {
         ),
       );
     }
-    final scenes = ['YouTube', 'Media', 'CDN', 'AdBlock'].where(
-      (key) =>
-          tree?.preferences?.resolved.containsKey(key) ??
-          false,
-    );
+    final scenes = [
+      'YouTube',
+      'Media',
+      'CDN',
+      'AdBlock',
+    ].where((key) => tree?.preferences?.editable(key) ?? false);
     return DashboardCard(
       onTap: compact ? () => shortcuts.open(null) : null,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),

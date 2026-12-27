@@ -8,6 +8,62 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:yaml/yaml.dart';
 
 void main() {
+  test('managed global mode keeps rule evaluation and uses the subscription default', () {
+    final raw = <String, dynamic>{'mode': 'global'};
+    final rules = applyMyPlanOverlayToRawConfig(
+      overlay: const MyPlanProfileOverlay(
+        managed: true,
+        ports: MyPlanPortSettings(
+          localRouting: MyPlanLocalRouting(appRoutingModes: {'org.example': 'direct'}),
+        ),
+      ),
+      safeMode: false,
+      rawConfig: raw,
+      rules: [],
+      realMode: Mode.global,
+      defaultExitTarget: 'PROXY',
+      resolveRuleProviderPath: (name, url) => name,
+    );
+    expect(raw['mode'], 'rule');
+    expect(raw['x-my-plan-managed'], isTrue);
+    expect(rules, [
+      'NOT,((IN-NAME,my-plan-rule)),PROXY',
+      'PROCESS-NAME,org.example,DIRECT',
+    ]);
+  });
+
+  test('managed Android exceptions leave the rule listener independent', () {
+    final raw = <String, dynamic>{};
+    final rules = applyMyPlanOverlayToRawConfig(
+      overlay: const MyPlanProfileOverlay(
+        managed: true,
+        ports: MyPlanPortSettings(
+          ruleEnabled: true,
+          globalEnabled: true,
+          directEnabled: true,
+          localRouting: MyPlanLocalRouting(
+            androidGlobalOverride: 'global_with_exceptions',
+            appRoutingModes: {'org.example': 'direct'},
+          ),
+        ),
+      ),
+      safeMode: false,
+      rawConfig: raw,
+      rules: ['DOMAIN,local.example.org,DIRECT'],
+      realMode: Mode.rule,
+      defaultExitTarget: null,
+      resolveRuleProviderPath: (name, url) => name,
+    );
+    expect(rules, [
+      'SUB-RULE,(NOT,((IN-NAME,my-plan-rule))),my-plan-android-sub',
+      'DOMAIN,local.example.org,DIRECT',
+    ]);
+    final sub = raw['sub-rules'] as Map;
+    expect(sub['my-plan-android-sub'], contains('PROCESS-NAME,org.example,DIRECT'));
+    expect(sub['my-plan-android-sub'].last, 'MATCH,REJECT');
+    expect(sub[myPlanGlobalPortSubRuleName].last, 'MATCH,REJECT');
+    expect(sub[myPlanDirectPortSubRuleName].last, 'MATCH,DIRECT');
+  });
   group('MyPlanLocalRouting overlay & anti-loop ordering invariant', () {
     test('strictly places Tier-2 rules AFTER leading anti-loop managed-node IP / private DIRECT rules and BEFORE regular Tier-1 rules', () {
       const baseRules = <String>[

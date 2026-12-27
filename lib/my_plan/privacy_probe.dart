@@ -615,9 +615,7 @@ class LocalPrivacyProbeReport {
           ? StunProbeResult.fromJson(Map<String, Object?>.from(rawOverseasV6))
           : null,
       dnsLeakCheck: DnsLeakCheckResult.fromJson(
-        Map<String, Object?>.from(
-          (json['dns_leak_check'] as Map?) ?? const {},
-        ),
+        Map<String, Object?>.from((json['dns_leak_check'] as Map?) ?? const {}),
       ),
       serverAudit: rawServer is Map
           ? MyPlanPrivacyAuditReport.fromJson(
@@ -696,7 +694,10 @@ DnsLeakApiCheckResult parseBashWsDnsLeakJson(
   String rawJson, {
   String provider = 'bash.ws',
 }) {
-  final decoded = jsonDecode(rawJson);
+  return _parseBashWsRows(jsonDecode(rawJson), provider);
+}
+
+DnsLeakApiCheckResult _parseBashWsRows(Object? decoded, String provider) {
   if (decoded is! List) {
     return DnsLeakApiCheckResult(
       provider: provider,
@@ -708,6 +709,7 @@ DnsLeakApiCheckResult parseBashWsDnsLeakJson(
   String? exitCountry;
   final seenIps = <String>{};
   final resolvers = <DnsLeakResolverInfo>[];
+  var incomplete = false;
   for (final item in decoded) {
     if (item is! Map) {
       continue;
@@ -725,6 +727,11 @@ DnsLeakApiCheckResult parseBashWsDnsLeakJson(
       }
     } else if (type == 'dns') {
       final info = DnsLeakResolverInfo.fromJson(map);
+      if (InternetAddress.tryParse(info.ip) == null ||
+          !RegExp(r'^[A-Za-z]{2}$').hasMatch(info.country) ||
+          ['XX', 'ZZ'].contains(info.country.toUpperCase())) {
+        incomplete = true;
+      }
       if (info.ip.isNotEmpty && seenIps.add(info.ip)) {
         resolvers.add(info);
       }
@@ -747,7 +754,7 @@ DnsLeakApiCheckResult parseBashWsDnsLeakJson(
       exitCountry: exitCountry,
       resolvers: List.unmodifiable(resolvers),
       cnResolverDetected: true,
-      summary: '上游 DNS 校验：检测到国内解析器泄漏（$desc）',
+      summary: '上游 DNS 校验：观测到中国大陆解析器，请核对分流（$desc）',
     );
   }
   if (resolvers.isEmpty) {
@@ -757,6 +764,16 @@ DnsLeakApiCheckResult parseBashWsDnsLeakJson(
       exitIp: exitIp,
       exitCountry: exitCountry,
       summary: '上游 DNS 校验：未观测到解析器记录（$provider）',
+    );
+  }
+  if (incomplete) {
+    return DnsLeakApiCheckResult(
+      provider: provider,
+      status: PrivacyProbeStatus.warn,
+      resolvers: List.unmodifiable(resolvers),
+      exitIp: exitIp,
+      exitCountry: exitCountry,
+      summary: '上游 DNS 解析器地址或地区信息不完整',
     );
   }
   final orgs = <String>[];
@@ -784,67 +801,132 @@ DnsLeakApiCheckResult parseBashWsDnsLeakJson(
     resolvers: List.unmodifiable(resolvers),
     cnResolverDetected: false,
     summary:
-        '上游 DNS 校验：${resolvers.length} 个均为海外解析器（$orgText$countryText，无 CN 泄漏）',
+        '上游 DNS 校验：${resolvers.length} 个解析器（$orgText$countryText），本次未观测到国内解析器',
   );
 }
 
+DnsLeakApiCheckResult _dnsWarning(String reason) => DnsLeakApiCheckResult(
+  provider: 'bash.ws',
+  status: PrivacyProbeStatus.warn,
+  summary: '上游 DNS 校验未完成（$reason）',
+);
+
+String _dnsFailure(Object error) => switch (error) {
+  TimeoutException() => '超时',
+  TlsException() => 'TLS 握手失败',
+  SocketException() when error.address == null => '解析或连接失败',
+  SocketException() => '连接失败',
+  HttpException() => 'HTTP 通信失败',
+  FormatException() => '响应格式无效',
+  _ => '检测失败',
+};
+
 Future<DnsLeakApiCheckResult?> defaultMyPlanBashWsDnsLeakCheck(
-  Duration timeout,
-) async {
-  final effectiveTimeout = timeout < const Duration(seconds: 4)
+  Duration timeout, {
+  Future<List<String?>> Function(String id)? trigger,
+  Future<(int, String)> Function(Uri url)? readResult,
+}) async {
+  final budget = timeout < const Duration(seconds: 4)
       ? const Duration(seconds: 4)
       : timeout;
-  final rng = Random.secure();
-  final rid = (1000000 + rng.nextInt(8999999)).toString();
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
-  try {
-    // Trigger 3 unique subdomains via both DNS lookup (catches local ISP DNS
-    // bypass) and lightweight HTTPS connect (triggers upstream proxy DNS when
-    // Fake-IP is active).
-    await Future.wait([
+  final rid = (1000000 + Random.secure().nextInt(8999999)).toString();
+  final client = HttpClient()..connectionTimeout = budget;
+  final elapsed = Stopwatch()..start();
+  var stage = '触发查询';
+  Future<List<String?>> triggerQueries(String rid) async {
+    // Local resolution may only return a Fake-IP. Open HTTPS as well to
+    // trigger resolution at the proxy, even when the local lookup fails.
+    return Future.wait([
       for (var i = 1; i <= 3; i++)
         () async {
           final host = '$i.$rid.bash.ws';
-          try {
-            await InternetAddress.lookup(
-              host,
-            ).timeout(const Duration(seconds: 2));
-          } catch (_) {}
+          final lookup = InternetAddress.lookup(host)
+              .timeout(const Duration(seconds: 2))
+              .then((ips) => ips.isNotEmpty, onError: (_) => false);
           try {
             final req = await client
                 .getUrl(Uri.https(host, '/'))
-                .timeout(const Duration(seconds: 3));
+                .timeout(budget);
+            req.followRedirects = false;
             req.headers.set(HttpHeaders.userAgentHeader, 'FlClash/privacy');
-            final resp = await req.close().timeout(const Duration(seconds: 3));
-            await resp.drain<void>().timeout(const Duration(seconds: 1));
-          } catch (_) {}
+            final response = await req.close().timeout(budget);
+            await response.drain<void>().timeout(const Duration(seconds: 1));
+            await lookup;
+            return null;
+          } on Exception catch (error) {
+            return await lookup ? _dnsFailure(error) : '本地解析和连接失败';
+          }
         }(),
     ]);
+  }
 
-    final resultReq = await client
-        .getUrl(Uri.https('bash.ws', '/dnsleak/test/$rid', {'json': ''}))
-        .timeout(effectiveTimeout);
-    resultReq.headers.set(HttpHeaders.acceptHeader, 'application/json');
-    resultReq.headers.set(HttpHeaders.userAgentHeader, 'FlClash/privacy');
-    final resp = await resultReq.close().timeout(effectiveTimeout);
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      return DnsLeakApiCheckResult(
-        provider: 'bash.ws',
-        status: PrivacyProbeStatus.warn,
-        summary: '上游 DNS 校验不可达（HTTP ${resp.statusCode}）',
-      );
+  Future<(int, String)> fetch(Uri url) async {
+    stage = '连接结果服务';
+    final req = await client.getUrl(url).timeout(budget);
+    req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+    req.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+    req.headers.set(HttpHeaders.userAgentHeader, 'FlClash/privacy');
+    stage = '等待结果';
+    final response = await req.close().timeout(budget);
+    final status = response.statusCode;
+    if (status < 200 || status >= 300) {
+      await response.listen(null).cancel();
+      return (status, '');
     }
-    final body = await utf8.decoder
-        .bind(resp)
-        .join()
-        .timeout(effectiveTimeout);
-    return parseBashWsDnsLeakJson(body);
-  } catch (_) {
-    return const DnsLeakApiCheckResult(
-      provider: 'bash.ws',
-      status: PrivacyProbeStatus.warn,
-      summary: '上游 DNS 校验暂时不可达（已回退本地 Fake-IP 检测）',
-    );
+    stage = '读取结果';
+    return (status, await utf8.decoder.bind(response).join().timeout(budget));
+  }
+
+  Future<DnsLeakApiCheckResult> check() async {
+    final attempts = await (trigger ?? triggerQueries)(rid);
+    final url = Uri.parse('https://bash.ws/dnsleak/test/$rid?json');
+    const delay = Duration(milliseconds: 300);
+    for (var attempt = 0; ; attempt++) {
+      bool canRetry() => attempt == 0 && elapsed.elapsed + delay < budget * 3;
+      try {
+        stage = '读取结果';
+        final (status, body) = await (readResult ?? fetch)(url);
+        if (status < 200 || status >= 300) {
+          if (status < 500 || status >= 600 || !canRetry()) {
+            return _dnsWarning('HTTP $status');
+          }
+        } else {
+          stage = '解析结果';
+          final rows = jsonDecode(body);
+          final result = _parseBashWsRows(rows, 'bash.ws');
+          // Only an empty observation can be delayed. Never replace a
+          // resolver sighting or a malformed response with a later sample.
+          if (result.resolvers.isNotEmpty ||
+              rows is! List ||
+              rows.any(
+                (row) =>
+                    row is! Map ||
+                    !const ['ip', 'conclusion'].contains(row['type']),
+              )) {
+            return result;
+          }
+          if (!canRetry()) {
+            if (attempts.isNotEmpty && !attempts.contains(null)) {
+              return _dnsWarning('未观测到解析器，触发查询时${attempts.first}');
+            }
+            return result;
+          }
+        }
+      } on Exception catch (error) {
+        if (!canRetry() ||
+            error is TlsException ||
+            error is! SocketException && error is! TimeoutException) {
+          rethrow;
+        }
+      }
+      await Future<void>.delayed(delay);
+    }
+  }
+
+  try {
+    return await check().timeout(budget * 3);
+  } on Exception catch (error) {
+    return _dnsWarning('$stage · ${_dnsFailure(error)}');
   } finally {
     client.close(force: true);
   }
@@ -1150,7 +1232,10 @@ class MyPlanPrivacyProbeRunner {
         dnsLeakApiCheck ??
         (_isRealNetworkRuntime ? defaultMyPlanBashWsDnsLeakCheck : null);
     final dnsLeakApiFuture = effectiveDnsLeakApi != null
-        ? effectiveDnsLeakApi(timeout).catchError((_) => null)
+        ? Future.sync(() => effectiveDnsLeakApi(timeout)).then(
+            (result) => result ?? _dnsWarning('未返回结果'),
+            onError: (Object error) => _dnsWarning(_dnsFailure(error)),
+          )
         : Future<DnsLeakApiCheckResult?>.value(null);
     final serverAuditFuture = runServerAudit != null
         ? runServerAudit().catchError((_) => null)
@@ -1316,10 +1401,12 @@ class MyPlanPrivacyProbeRunner {
     if (api == null) {
       return local;
     }
-    final nextStatus = api.cnResolverDetected
-        ? PrivacyProbeStatus.fail
-        : local.status;
-    final nextSummary = api.cnResolverDetected ? api.summary : local.summary;
+    final nextStatus = PrivacyProbeStatus.worst([local.status, api.status]);
+    final nextSummary =
+        api.status != PrivacyProbeStatus.pass &&
+            local.status != PrivacyProbeStatus.fail
+        ? api.summary
+        : local.summary;
     return DnsLeakCheckResult(
       status: nextStatus,
       domainsChecked: local.domainsChecked,
@@ -1954,7 +2041,7 @@ class MyPlanPrivacyProbeRunner {
     if (unexpectedIpv6) {
       return makeResult(
         PrivacyProbeStatus.fail,
-        '检测到海外域名返回公网 AAAA IPv6 地址，存在 IPv6 DNS 泄漏',
+        '已关闭 IPv6，海外域名仍返回公网 AAAA 地址',
       );
     }
     if (clientIpv6Enabled && realPublicIpv6) {
@@ -1987,7 +2074,7 @@ class MyPlanPrivacyProbeRunner {
         v4ResolvedDomains == dnsCheckDomains.length) {
       return makeResult(
         PrivacyProbeStatus.pass,
-        'IPv4 命中 Fake-IP、IPv6 命中 Fake-IPv6（fc00::/7），未走本地直连 DNS',
+        'IPv4 命中 Fake-IP、IPv6 命中 Fake-IPv6（fc00::/7）',
       );
     }
     if (clientIpv6Enabled &&
@@ -1997,7 +2084,7 @@ class MyPlanPrivacyProbeRunner {
         allFailedDomains == 0) {
       return makeResult(
         PrivacyProbeStatus.pass,
-        '海外域名 AAAA 均命中 Fake-IPv6（fc00::/7），未走本地直连 DNS',
+        '海外域名 AAAA 均命中 Fake-IPv6（fc00::/7）',
       );
     }
     if (ipv4FakeIpSeen &&
@@ -2007,13 +2094,10 @@ class MyPlanPrivacyProbeRunner {
         PrivacyProbeStatus.pass,
         clientIpv6Enabled
             ? 'IPv4 命中 Fake-IP（198.18.0.0/15），未返回真实公网 AAAA'
-            : '海外域名均命中 Fake-IP 接管（198.18.0.0/15），未走本地直连 DNS',
+            : '海外域名均命中 Fake-IP 接管（198.18.0.0/15）',
       );
     }
-    return makeResult(
-      PrivacyProbeStatus.warn,
-      '部分海外域名解析未完成，建议核对服务端防泄漏审计',
-    );
+    return makeResult(PrivacyProbeStatus.warn, '部分海外域名解析未完成，建议核对服务端防泄漏审计');
   }
 
   String _buildDnsIpv4Summary({
@@ -2050,7 +2134,7 @@ class MyPlanPrivacyProbeRunner {
   }) {
     if (!clientIpv6Enabled) {
       if (unexpectedIpv6Detected) {
-        return 'IPv6 AAAA：返回公网 IPv6（存在 DNS 泄漏）';
+        return 'IPv6 AAAA：已关闭 IPv6，仍返回公网地址';
       }
       if (v6Loopback) {
         return 'IPv6 AAAA：返回回环地址';

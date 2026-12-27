@@ -76,6 +76,26 @@ final tree = MyPlanRoutingTree.fromJson({
   'preferences': {
     'revision': 12,
     'template_revision': 5,
+    'policy_revision': 9,
+    'candidates': {
+      for (final scene in ['Default', ...myPlanRoutingTreeSceneKeys])
+        scene: {
+          'editable': true,
+          'entry': ['entry', if (scene == 'Default') 'reserve'],
+          'exit': ['home', 'sg', 'ph'],
+          'plans': {
+            'entry': ['direct'],
+          },
+          'upload_plans': {
+            'entry': ['relay-up'],
+          },
+          'download_plans': {
+            'entry': ['direct'],
+          },
+          'upload': ['relay'],
+          'download': [],
+        },
+    },
     'resolved': {
       'Default': route,
       for (final scene in myPlanRoutingTreeSceneKeys)
@@ -110,6 +130,46 @@ Future<void> capture(WidgetTester tester, String name) async {
 }
 
 void main() {
+  test('scene, direction and policy revision determine eligibility', () {
+    final prefs = tree.preferences!;
+    expect(prefs.permits('Default', 'entry', 'reserve'), isTrue);
+    expect(prefs.permits('Media', 'entry', 'reserve'), isFalse);
+    expect(prefs.permits('Media', 'upload', 'relay'), isTrue);
+    expect(prefs.permits('Media', 'download', 'relay'), isFalse);
+    expect(prefs.permitsPlan('Media', 'entry', 'plans', 'direct'), isTrue);
+    expect(prefs.permitsPlan('Unknown', 'entry', 'plans', 'direct'), isFalse);
+    expect(
+      prefs.deniedNode('Media', {
+        'access': {
+          'xhttp_directions': {
+            'upload': {'plan_id': 'relay-up'},
+            'download': {'plan_id': 'relay-up'},
+          },
+        },
+      }),
+      'entry',
+    );
+    expect(
+      prefs.deniedNode('Media', {
+        'exit': {
+          'kind': 'managed',
+          'id': 'home',
+          'fallbacks': [
+            {'kind': 'managed', 'id': 'reserve'},
+          ],
+        },
+      }),
+      'reserve',
+    );
+    expect(
+      prefs.confirms({
+        'base_revision': 11,
+        'policy_revision': 8,
+        'changes': [],
+      }),
+      isFalse,
+    );
+  });
   setUpAll(() async {
     if (fontPath.isEmpty) return;
     final font = FontLoader('Preview')
@@ -488,6 +548,7 @@ void main() {
     expect(saved!.preferencePatch, {
       'base_revision': 12,
       'template_revision': 5,
+      'policy_revision': 9,
       'changes': [
         {
           'scene': 'Media',

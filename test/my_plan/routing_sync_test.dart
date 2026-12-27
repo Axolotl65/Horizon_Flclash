@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:fl_clash/my_plan/routing_sync.dart';
 import 'package:fl_clash/my_plan/routing_tree_models.dart';
 import 'package:test/test.dart';
@@ -79,6 +80,26 @@ void main() {
       );
       expect(sync.result, MyPlanRoutingResult.importNeeded);
       expect(calls, ['write', 'offline', 'read', 'accept v2']);
+    },
+  );
+
+  test(
+    'a conflict refreshes the tree even when the other writer chose the same values',
+    () async {
+      final request = RequestOptions(path: '/api/v1/user/routing-tree');
+      await sync.save(
+        draft,
+        write: () async => throw DioException.badResponse(
+          statusCode: 409,
+          requestOptions: request,
+          response: Response(requestOptions: request, statusCode: 409),
+        ),
+        read: read,
+        accept: accept,
+        updateLocal: update,
+      );
+      expect(sync.result, MyPlanRoutingResult.different);
+      expect(calls, ['read', 'accept v2']);
     },
   );
 
