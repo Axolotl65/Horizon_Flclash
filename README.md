@@ -2,6 +2,8 @@
 
 基于上游 [chen08209/FlClash](https://github.com/chen08209/FlClash)（当前同步至 `v0.9.5`）维护的 Horizon 配套多平台客户端，支持 Windows、macOS、Android 与 Linux，供 Horizon 用户登录后自动同步配置、可视化分流与安全使用。
 
+[构建迁移交接](HANDOFF-WIN-CROSS.md) · [Bettbox 替换评估](BETTBOX-EVALUATION.md)
+
 ## 目录结构
 
 ### 自有定制代码目录
@@ -95,6 +97,8 @@
 - **彻底屏蔽上游 GitHub 与 Fork 地址**：客户端运行时不再请求 `api.github.com` 或 `github.com` 检查更新，也不在关于页或任何客户端界面暴露本 Fork 仓库地址，确保私有分发与更新链路闭环可控。
 
 ## 开发与发布
+
+下文描述迁移前的工作流，完成单台 Ubuntu 构建迁移前暂停发版。
 
 默认分支 `horizon` 从独立源码快照开始，维护定制功能和发布。`main` 保留原有历史供参考。后续按需移植源码，不同步上游 Git 历史。开发前用 `git submodule update --init --recursive` 准备固定依赖。涉及内核布局变更的上游版本需单独评估。
 
