@@ -108,7 +108,7 @@
 |---|---|---|
 | `linux-amd64` | AppImage | 核对清单与摘要 |
 | `android-arm64-unsigned` | 正式包名、未签名 APK | 用原长期证书本地签名，核对包内容和签名 |
-| `windows-amd64-inputs` | Core、实验性 Windows 内核中间文件、工具链信息 | 仅作[本地组装研究](tool/windows_cross/README.md)，禁止作为安装包发布 |
+| `windows-amd64-inputs` | Core、实验性 Windows 内核中间文件、工具链信息 | 供 [Windows 原生工作流](.github/workflows/windows.yaml) 校验和对照，禁止作为安装包发布 |
 
 macOS arm64 使用同一提交和构建号在本机打包。以下命令用于独立的干净构建副本，安装 Flutter 3.50.1、Go 1.27.1、Rust、appdmg 和 Android SDK Build Tools 后执行。先将同一次成功运行的 Linux 和 Android 制品分别解压到 `dist/linux` 与 `dist/android`，保留原清单和校验文件。将 `tag`、`build` 设置为运行输入，`sha` 设置为该运行的完整提交号。
 
@@ -137,7 +137,13 @@ dart tool/package.dart check dist/release
 (cd dist/release && shasum -a 256 -c FlClash-*-SHA256SUMS)
 ```
 
-合并器要求全新输出目录，逐端核对版本、构建号、提交、大小和摘要，再核对 APK 证书与签名前后的内容。只将 `dist/release` 中的三个安装包、`manifest.json` 与 `SHA256SUMS` 校验文件交给人工发布。macOS 临时签名包未公证。Windows 需完成原生组装和实机验收后再单独调整发布范围。
+合并器要求全新输出目录，逐端核对版本、构建号、提交、大小和摘要，再核对 APK 证书与签名前后的内容。只将 `dist/release` 中的三个安装包、`manifest.json` 与 `SHA256SUMS` 校验文件交给人工发布。macOS 临时签名包未公证。
+
+### Windows 原生组装
+
+在上述 Ubuntu 任务结束后，手动触发 `Windows native assembly`。选 `horizon` 分支，输入已发布的标签和对应 Ubuntu 运行编号。工作流取标签指定的源码以及该次成功构建的 Windows 输入。要求同仓、同提交、同版本、同构建号和 Flutter 引擎，校验 CA 与前体摘要。Windows 原生工具链重新生成 Runner、插件、AOT、Rust、Core 和 Helper；Linux 生成的中间文件用于来源校验与对照，不替换本机构建出的配套文件。
+
+只使用一台标准 Windows runner。安装包先作为候选制品保留，用干净的运行环境执行安装、启动与卸载检查。只有整个工作流成功、安装验证报告符合预期、安装包清单和摘要与标签匹配后，才可将 setup.exe 合入原发行版。仓库工作流只有读取权限。补发前保存原发布资产和清单，用 `dart tool/package.dart merge <原三端目录> <Windows 候选目录> --out <新目录>` 重新核对所有文件，验证原三个安装包的摘要不变并按审批范围更新两个清单。
 
 ## 上游致谢与协议
 

@@ -1,0 +1,124 @@
+name: Windows native assembly
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published Horizon tag to complete
+        required: true
+        type: string
+      input_run:
+        description: Successful Ubuntu build run ID for this tag
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: build-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  native:
+    if: github.ref == 'refs/heads/horizon'
+    runs-on: windows-2022
+    timeout-minutes: 55
+    env:
+      TAG: ${{ inputs.tag }}
+      INPUT_RUN: ${{ inputs.input_run }}
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Verify source workflow and release tag
+        id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$INPUT_RUN" =~ ^[0-9]+$ && "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-horizon\.[0-9]+$ ]]
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha | tr -d '\r')
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$INPUT_RUN" |
+            jq -e --arg sha "$sha" --arg repo "$GITHUB_REPOSITORY" '
+              .conclusion == "success" and .path == ".github/workflows/build.yaml"
+              and .head_repository.full_name == $repo and .head_branch == "horizon"
+              and .head_sha == $sha and .event == "workflow_dispatch"'
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: qa
+          sparse-checkout: tool/windows_cross
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-amd64-inputs
+          path: inputs
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.input_run }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: core/go.sum
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+      - name: Verify build identity, Flutter engine and CA bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd inputs && sha256sum -c SHA256SUMS)
+          jq -e --arg sha "$(git rev-parse HEAD)" --arg tag "$TAG" '.tag==$tag and .commit==$sha and (.build_number | test("^[0-9]{10}$"))' inputs/build.json
+          version=${TAG#v}
+          grep -Fqx "version: $version+$(jq -br .build_number inputs/build.json)" pubspec.yaml
+          sed -i "s/^version: .*/version: ${version%%-*}+$(jq -br .build_number inputs/build.json)/" pubspec.yaml
+          flutter --version --machine > "$RUNNER_TEMP/flutter-version.json"
+          jq -e --slurpfile ref inputs/flutter.json '{frameworkVersion,dartSdkVersion,engineRevision} == $ref[0]' "$RUNNER_TEMP/flutter-version.json"
+          go version -m inputs/FlClashCore.exe | grep -F 'GOOS=windows'
+          go version -m inputs/FlClashCore.exe | grep -F 'GOARCH=amd64'
+          test -s inputs/app.dill
+          bundle=core/Clash.Meta/component/ca/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" https://curl.se/ca/cacert-2026-09-25.pem
+          echo "a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505  $bundle" | sha256sum -c -
+          flutter pub get --enforce-lockfile
+      - name: Build Windows x64 Runner, plugins, native AOT, Core, Rust and Inno Setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          dart tool/package.dart windows --arch amd64 --targets exe --tag "$TAG" --env stable --out dist/windows
+          cp inputs/build.json dist/windows/
+          bundle=build/windows/x64/runner/Release
+          test -s "$bundle/data/app.so"
+          test -s "$bundle/FlClashHelperService.exe"
+          hash=$(sha256sum "$bundle/FlClashCore.exe" | cut -d' ' -f1)
+          test "$(jq -br .coreSha256 "$bundle/manifest.json")" = "$hash"
+          printf 'Windows native Core %s / Linux cross Core %s\n' "$hash" "$(sha256sum inputs/FlClashCore.exe | cut -d' ' -f1)"
+          (cd dist/windows && sha256sum -c FlClash-*-SHA256SUMS)
+      - name: Save build for isolated installation diagnosis
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-amd64-candidate
+          path: dist/windows/
+          if-no-files-found: error
+      - name: Install, launch and verify on a clean Windows host
+        shell: pwsh
+        run: |
+          $exe = Get-Item "dist/windows/FlClash-$($env:TAG.Substring(1))-windows-amd64-setup.exe"
+          & ./qa/tool/windows_cross/smoke.ps1 -InstallerPath $exe.FullName -ReportPath "$env:RUNNER_TEMP/verification.json"
+      - name: Save verification result
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-amd64-verification
+          path: ${{ runner.temp }}/verification.json
+          if-no-files-found: warn
