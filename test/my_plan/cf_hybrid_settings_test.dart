@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:fl_clash/my_plan/cf_auto_probe.dart';
 import 'package:fl_clash/my_plan/cf_auto_quality.dart';
 import 'package:fl_clash/my_plan/cf_optimizer.dart';
-import 'package:fl_clash/my_plan/cf_selection.dart';
 import 'package:fl_clash/my_plan/ports.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -304,7 +303,7 @@ void main() {
     expect(bwCalls, 2);
   });
 
-  test('cfSiblingPlans pairs H3 and H2 leaves sharing identical CF endpoints', () {
+  test('one H3 choice leaves a matching H2 plan unchanged', () {
     final parsed = cfPlans([
       {
         'name': 'US Node · Cloudflare 中转 (H3)',
@@ -364,7 +363,45 @@ void main() {
       },
     ]);
     final h3 = parsed['US Node · Cloudflare 中转 (H3)']!;
-    final siblings = cfSiblingPlans(h3, parsed.values);
-    expect(siblings.map((p) => p.plan).toList(), ['cf-h2']);
+    final config = <String, dynamic>{
+      'proxies': [
+        for (final item in parsed.values)
+          {
+            'name': item.name,
+            'type': 'vless',
+            'network': 'xhttp',
+            'server': item.server,
+            'tls': true,
+            'port': 443,
+            'servername': item.upload!.sni,
+            'x-horizon-cf': {
+              'version': 1,
+              'plan': item.plan,
+              'revision': item.revision,
+              'upload': true,
+              'download': true,
+              'split': false,
+            },
+            'xhttp-opts': {'mode': 'packet-up', 'host': item.upload!.host},
+          },
+      ],
+    };
+    applyCloudflareServerOverridesToRawConfig(
+      rawConfig: config,
+      preferences: [cfChoice(1, h3, CfMode.auto, '192.0.2.1')],
+      profileId: 1,
+      effectiveCfMode: 'opt_in',
+    );
+    final proxies = (config['proxies'] as List).cast<Map>();
+    expect(
+      proxies.singleWhere((p) => p['name'] == h3.name)['server'],
+      '192.0.2.1',
+    );
+    expect(
+      proxies.singleWhere(
+        (p) => p['name'] == 'US Node · Cloudflare 中转 (H2)',
+      )['server'],
+      'edge.example.test',
+    );
   });
 }

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'cf_download_history.dart';
 import 'cf_optimizer.dart';
 
 typedef CfCnameLookupFn =
@@ -45,6 +46,7 @@ enum CfProbeDirection { shared, upload, download }
 
 /// Only fully successful candidates are retained, and each is tested again.
 class CfCandidateHistory {
+  final downloads = CfDownloadHistory();
   final _recent = <(CfPlan, CfProbeDirection, bool), List<String>>{};
 
   void remember(

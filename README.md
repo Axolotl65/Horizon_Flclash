@@ -76,8 +76,8 @@
 
 | 文件路径 | 作用说明 |
 | --- | --- |
-| `.github/workflows/build.yaml` | 手动触发 Android、Windows、Linux、macOS 构建，汇总安装包与校验清单 |
-| `codemagic.yaml` | macOS 手动备用构建配置 |
+| `.github/workflows/build.yaml` | 单台 Ubuntu 构建 Linux、未签名 Android 与 Windows 实验输入 |
+| `codemagic.yaml` | 上游遗留配置，正式 macOS 包只在本机构建 |
 | `tool/merge_release_manifest.py` | 多平台构建产物合并生成统一 `manifest.json` 与 `SHA256SUMS` 工具 |
 | `plugins/rust_api/rust/rust-toolchain.toml` | Rust 工具链版本对齐至 `1.99.1` |
 | `.gitignore`、`.gitmodules`、`README.md` | 忽略上游临时 Agent/IDE 配置目录、将公开子模块改为 HTTPS 以便 Codemagic 免 SSH 拉取，并维护本说明文档 |
@@ -98,24 +98,46 @@
 
 ## 开发与发布
 
-下文描述迁移前的工作流，完成单台 Ubuntu 构建迁移前暂停发版。
-
 默认分支 `horizon` 从独立源码快照开始，维护定制功能和发布。`main` 保留原有历史供参考。后续按需移植源码，不同步上游 Git 历史。开发前用 `git submodule update --init --recursive` 准备固定依赖。涉及内核布局变更的上游版本需单独评估。
 
-当前定制版本为 `0.9.5-horizon.14`。在 Actions 的 build 工作流选择 `horizon`，使用与 pubspec.yaml 对应的未占用标签 `v0.9.5-horizon.14`。标签由工作流创建。常规推送不会发版。
+在 Actions 的 build 工作流选择 `horizon`，输入与 pubspec.yaml 对应的未占用标签 `tag` 和统一基础构建号 `build_number`。例如 `v0.9.5-horizon.14` 和 `2026122011`。基础号须高于上一次正式发行，重跑同一次构建沿用原值。工作流仅上传 Actions 制品，创建标签与发布须另行确认。
 
 使用 Horizon 配置时，首页集中展示线路、分流和订阅状态，配置页按来源分组。普通模式可指定出口，进阶模式可组合入口、接入方式和出口。导图和列表共用 `route_preferences.dart` 草稿。个人线路编辑要求服务端返回已解析的逐段偏好，保存时通过 PATCH 提交带版本的变更。服务端缺少偏好时，线路页提示加载失败并提供重试。普通订阅继续使用上游流程。受管配置需要新版订阅的保护规则标记，请先更新控制面并刷新订阅。规则、临时全局和直连端口均保留强制分流，应用前请取消本地脚本覆写。隐私检测分开显示本机 DNS 与上游校验结果。
 
-| 平台 | 默认安装包 |
-|---|---|
-| Android arm64 | APK |
-| Windows amd64 | 安装程序 |
-| Linux amd64 | AppImage |
-| macOS arm64 | DMG |
+| Actions 制品 | 内容 | 发布前处理 |
+|---|---|---|
+| `linux-amd64` | AppImage | 核对清单与摘要 |
+| `android-arm64-unsigned` | 正式包名、未签名 APK | 用原长期证书本地签名，核对包内容和签名 |
+| `windows-amd64-inputs` | Core、实验性 Windows 内核中间文件、工具链信息 | 仅作[本地组装研究](tool/windows_cross/README.md)，禁止作为安装包发布 |
 
-选择 `platform=all` 并开启 `local_macos_draft` 时，工作流只将 Android、Windows 和 Linux 安装包及分平台清单上传到草稿。使用同一提交、标签和构建号在本机打包 macOS，补齐 DMG 与分平台清单，再用 `tool/merge_release_manifest.py finalize` 汇总核验，确认后手动发布。
+macOS arm64 使用同一提交和构建号在本机打包。以下命令用于独立的干净构建副本，安装 Flutter 3.50.1、Go 1.27.1、Rust、appdmg 和 Android SDK Build Tools 后执行。先将同一次成功运行的 Linux 和 Android 制品分别解压到 `dist/linux` 与 `dist/android`，保留原清单和校验文件。将 `tag`、`build` 设置为运行输入，`sha` 设置为该运行的完整提交号。
 
-默认情况下，四端资产汇入同一份草稿，经清单与校验和核对后发布。失败时先检查草稿和已有资产。Android 构建要求在仓库 Secrets 配置 KEYSTORE、KEY_ALIAS、STORE_PASSWORD 和 KEY_PASSWORD，从 `v0.9.5-horizon.6` 开始使用独立的长期签名，密钥库为 PKCS12 格式。发布前核对证书和每份 APK 的签名指纹。从使用旧签名的版本更新时，请先备份配置，卸载旧应用后再安装新版。macOS 临时签名包未公证。Codemagic 只导出手动构建的备用安装包，不上传至 GitHub。Android 构建号随工作流运行序号递增。
+```bash
+set -euo pipefail
+test "$(git rev-parse HEAD)" = "$sha"
+git submodule update --init --recursive
+bundle=core/Clash.Meta/component/ca/ca-certificates.crt
+curl -fsSL --retry 3 https://curl.se/ca/cacert-2026-09-25.pem -o "$bundle"
+echo "a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505  $bundle" | shasum -a 256 -c -
+version="${tag#v}"
+sed -i '' "s/^version: .*/version: ${version%%-*}+$build/" pubspec.yaml
+flutter pub get --enforce-lockfile
+FLUTTER_MACOS_ARM64_ONLY=true dart tool/package.dart macos --arch arm64 --targets dmg --tag "$tag" --env stable --out dist/macos
+jq -n --arg tag "$tag" --arg commit "$sha" --arg build_number "$build" \
+  '{tag:$tag,commit:$commit,build_number:$build_number}' > dist/macos/build.json
+```
+
+Android 使用从 `v0.9.5-horizon.6` 起的长期签名。用本机 Android SDK 的 `apksigner` 和安全保管的密钥库签名，密码由本机交互输入。保留原 APK，签名结果另存。CI 核对包名 `com.follow.clash`、版本名与 arm64 的 `versionCode`（基础号加 2000）。下例的 `keystore` 是本地密钥库路径。
+
+```bash
+apksigner sign --ks "$keystore" --out dist/signed.apk "dist/android/FlClash-$version-android-arm64.apk"
+python3 tool/merge_release_manifest.py finalize --tag "$tag" --commit "$sha" --build-number "$build" \
+  --android dist/android --signed-apk dist/signed.apk --linux dist/linux --macos dist/macos --dist dist/release
+dart tool/package.dart check dist/release
+(cd dist/release && shasum -a 256 -c FlClash-*-SHA256SUMS)
+```
+
+合并器要求全新输出目录，逐端核对版本、构建号、提交、大小和摘要，再核对 APK 证书与签名前后的内容。只将 `dist/release` 中的三个安装包、`manifest.json` 与 `SHA256SUMS` 校验文件交给人工发布。macOS 临时签名包未公证。Windows 需完成原生组装和实机验收后再单独调整发布范围。
 
 ## 上游致谢与协议
 

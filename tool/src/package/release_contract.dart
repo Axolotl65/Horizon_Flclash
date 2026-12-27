@@ -94,7 +94,6 @@ List<ReleaseLookup> releaseLookups(String root, String version) {
     return [
       for (final suffix in [
         'android-arm64.apk',
-        'windows-amd64-setup.exe',
         'macos-arm64.dmg',
         'linux-amd64.AppImage',
         'SHA256SUMS',
@@ -111,7 +110,10 @@ List<ReleaseLookup> releaseLookups(String root, String version) {
     ))
       (reader: releaseNotesTemplate, name: name),
     if (File(p.join(root, homebrewCaskTemplate)).existsSync())
-      for (final name in homebrewAssetNames(read(homebrewCaskTemplate), version))
+      for (final name in homebrewAssetNames(
+        read(homebrewCaskTemplate),
+        version,
+      ))
         (reader: homebrewCaskTemplate, name: name),
     for (final name in [
       ...updaterAssetNames(version),
@@ -143,7 +145,13 @@ List<String> releaseContractFailures(String root, String directory) {
   if (!present.contains(checksums)) return failures;
   final sums = File(p.join(directory, checksums)).readAsStringSync();
   final digests = {for (final entry in entries) entry.name: entry.sha256};
-  for (final name in updaterAssetNames(version)) {
+  final verifiedNames = version.contains('-horizon.')
+      ? releaseLookups(
+          root,
+          version,
+        ).map((item) => item.name).where((name) => name != checksums)
+      : updaterAssetNames(version);
+  for (final name in verifiedNames) {
     if (!present.contains(name)) continue;
     final digest = digests[name];
     if (digest == null) {

@@ -2,14 +2,11 @@ package core
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
 	"net"
-	"net/http"
-	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"runtime"
@@ -20,9 +17,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/metacubex/http"
+	"github.com/metacubex/http/httptrace"
 	"github.com/metacubex/mihomo/component/dialer"
-	"github.com/metacubex/quic-go"
-	mtls "github.com/metacubex/tls"
+	"github.com/metacubex/tls"
 )
 
 var cfOfficialIPv4CIDRs = []string{
@@ -37,20 +35,16 @@ var cfOfficialIPv4CIDRs = []string{
 	"197.234.240.0/22",
 	"198.41.128.0/17",
 	"162.158.0.0/15",
-	"104.16.0.0/12",
-	"172.64.0.0/17",
-	"172.64.128.0/18",
-	"172.64.192.0/19",
-	"172.64.224.0/22",
-	"172.64.229.0/24",
-	"172.64.230.0/23",
-	"172.64.232.0/21",
-	"172.64.240.0/21",
-	"172.64.248.0/21",
-	"172.65.0.0/16",
-	"172.66.0.0/16",
-	"172.67.0.0/16",
+	"104.16.0.0/13",
+	"104.24.0.0/14",
+	"172.64.0.0/13",
 	"131.0.72.0/22",
+}
+
+// The older manual subnet sampler deliberately omits some official ranges.
+// Keep that discovery limit separate from membership of an explicit candidate.
+var cfManualSampleExclusions = []netip.Prefix{
+	netip.MustParsePrefix("172.64.228.0/24"), netip.MustParsePrefix("172.68.0.0/14"),
 }
 
 var cfOfficialIPv6CIDRs = []string{
@@ -64,10 +58,12 @@ var cfOfficialIPv6CIDRs = []string{
 }
 
 var (
-	cfRegionHK = map[string]struct{}{"HKG": {}}
-	cfRegionJP = map[string]struct{}{"NRT": {}, "KIX": {}, "FUK": {}, "OKA": {}}
-	cfRegionSG = map[string]struct{}{"SIN": {}}
-	cfRegionUS = map[string]struct{}{
+	cfOtherAPAC  = strings.Fields("TPE KHH ICN GMP PUS MNL CEB KUL BKK SGN HAN CGK SYD MEL PER BNE AKL BOM DEL MAA BLR")
+	cfOtherColos = strings.Fields("FRA AMS CDG LHR WAW MAD YYZ YVR DXB GRU")
+	cfRegionHK   = map[string]struct{}{"HKG": {}}
+	cfRegionJP   = map[string]struct{}{"NRT": {}, "KIX": {}, "FUK": {}, "OKA": {}}
+	cfRegionSG   = map[string]struct{}{"SIN": {}}
+	cfRegionUS   = map[string]struct{}{
 		"LAX": {}, "SJC": {}, "SEA": {}, "SFO": {}, "PDX": {}, "ORD": {},
 		"DFW": {}, "IAD": {}, "EWR": {}, "MIA": {}, "ATL": {}, "DEN": {},
 		"PHX": {}, "LAS": {}, "BOS": {}, "IAH": {}, "MSP": {}, "DTW": {},
@@ -94,10 +90,21 @@ func cfSweepRegionForColo(colo string) string {
 	if _, ok := cfRegionUS[code]; ok {
 		return "US"
 	}
-	return "OTHER"
+	if slices.Contains(cfOtherAPAC, code) || slices.Contains(cfOtherColos, code) {
+		return "OTHER"
+	}
+	return "UNKNOWN"
 }
 
 type cfSweepParams struct {
+	CandidateIPs     []string `json:"candidateIps,omitempty"`
+	DualStack        bool     `json:"dualStack,omitempty"`
+	OriginRegion     string   `json:"originRegion,omitempty"`
+	Protocols        []string `json:"protocols,omitempty"`
+	Metered          bool     `json:"metered,omitempty"`
+	MaxRequests      *int     `json:"maxRequests,omitempty"`
+	MaxTotalBytes    *int     `json:"maxTotalBytes,omitempty"`
+	TimeoutMs        *int     `json:"timeoutMs,omitempty"`
 	IPv6             bool     `json:"ipv6"`
 	Concurrency      int      `json:"concurrency"`
 	MaxSubnets       int      `json:"maxSubnets"`
@@ -120,33 +127,47 @@ type cfSweepParams struct {
 }
 
 type cfSweepEntry struct {
-	IP             string  `json:"ip"`
-	CIDR           string  `json:"cidr"`
-	Colo           string  `json:"colo,omitempty"`
-	Region         string  `json:"region,omitempty"`
-	TCPMs          int64   `json:"tcpMs"`
-	TLSMs          int64   `json:"tlsMs,omitempty"`
-	TTFBMs         int64   `json:"ttfbMs,omitempty"`
-	TTFBP95Ms      int64   `json:"ttfbP95Ms,omitempty"`
-	JitterMs       int64   `json:"jitterMs,omitempty"`
-	HTTPSMs        int64   `json:"httpsMs"`
-	LossRate       float64 `json:"lossRate"`
-	ProbeCount     int     `json:"probeCount"`
-	SuccessCount   int     `json:"successCount"`
-	H3OK           bool    `json:"h3Ok,omitempty"`
-	H3Ms           int64   `json:"h3Ms,omitempty"`
-	DownloadMbps   float64 `json:"downloadMbps,omitempty"`
-	DownloadBytes  int64   `json:"downloadBytes,omitempty"`
-	DownloadStatus string  `json:"downloadStatus,omitempty"`
+	Protocol         string  `json:"protocol,omitempty"`
+	ActualProtocol   string  `json:"actualProtocol,omitempty"`
+	Failure          string  `json:"failure,omitempty"`
+	IP               string  `json:"ip"`
+	CIDR             string  `json:"cidr"`
+	Colo             string  `json:"colo,omitempty"`
+	Region           string  `json:"region,omitempty"`
+	TCPMs            int64   `json:"tcpMs"`
+	TLSMs            int64   `json:"tlsMs,omitempty"`
+	TTFBMs           int64   `json:"ttfbMs,omitempty"`
+	TTFBP95Ms        int64   `json:"ttfbP95Ms,omitempty"`
+	JitterMs         int64   `json:"jitterMs,omitempty"`
+	HTTPSMs          int64   `json:"httpsMs"`
+	LossRate         float64 `json:"lossRate"`
+	ProbeCount       int     `json:"probeCount"`
+	SuccessCount     int     `json:"successCount"`
+	H3Failure        string  `json:"h3Failure,omitempty"`
+	H3Colo           string  `json:"h3Colo,omitempty"`
+	H3OK             bool    `json:"h3Ok,omitempty"`
+	H3Ms             int64   `json:"h3Ms,omitempty"`
+	DownloadMbps     float64 `json:"downloadMbps,omitempty"`
+	DownloadBytes    int64   `json:"downloadBytes,omitempty"`
+	DownloadMaxGapMs *int64  `json:"downloadMaxGapMs,omitempty"`
+	DownloadComplete *bool   `json:"downloadComplete,omitempty"`
+	DownloadProtocol string  `json:"downloadProtocol,omitempty"`
+	DownloadStatus   string  `json:"downloadStatus,omitempty"`
 }
 
 type cfSweepResult struct {
-	UsedCidrSweep  bool           `json:"usedCidrSweep"`
-	ScannedSubnets int            `json:"scannedSubnets"`
-	AliveTCP       int            `json:"aliveTcp"`
-	ElapsedMs      int64          `json:"elapsedMs"`
-	RegionCounts   map[string]int `json:"regionCounts"`
-	Results        []cfSweepEntry `json:"results"`
+	Observations    []cfSweepEntry `json:"observations"`
+	MissingRegions  []string       `json:"missingRegions"`
+	Requests        int            `json:"requests"`
+	DownloadBytes   int            `json:"downloadBytes"`
+	UploadBytes     int            `json:"uploadBytes"`
+	BudgetExhausted bool           `json:"budgetExhausted"`
+	UsedCidrSweep   bool           `json:"usedCidrSweep"`
+	ScannedSubnets  int            `json:"scannedSubnets"`
+	AliveTCP        int            `json:"aliveTcp"`
+	ElapsedMs       int64          `json:"elapsedMs"`
+	RegionCounts    map[string]int `json:"regionCounts"`
+	Results         []cfSweepEntry `json:"results"`
 }
 
 type cfSweepCandidate struct {
@@ -238,7 +259,10 @@ func sampleCfSubnets(ipv6 bool, customCidrs []string, maxSubnets int, exclude ma
 			hostBits := 32 - bits
 			if hostBits <= 8 {
 				size := uint32(1) << hostBits
-				offset := uint32(1)
+				offset := uint32(0)
+				if size == 2 {
+					offset = 1
+				}
 				if size > 2 {
 					offset = 1 + rand.Uint32N(size-2)
 				}
@@ -260,6 +284,9 @@ func sampleCfSubnets(ipv6 bool, customCidrs []string, maxSubnets int, exclude ma
 				host := 1 + rand.Uint32N(254)
 				ipVal := base + (s << 8) + host
 				addr := netip.AddrFrom4([4]byte{byte(ipVal >> 24), byte(ipVal >> 16), byte(ipVal >> 8), byte(ipVal)})
+				if trimmed == "172.64.0.0/13" && slices.ContainsFunc(cfManualSampleExclusions, func(p netip.Prefix) bool { return p.Contains(addr) }) {
+					continue
+				}
 				if !cfPublicIP(addr) {
 					continue
 				}
@@ -314,52 +341,62 @@ func sampleCfSubnets(ipv6 bool, customCidrs []string, maxSubnets int, exclude ma
 	return out
 }
 
-func cfSweepLookupCnames(ctx context.Context, d *cfSweepDialer, domains []string, ipv6 bool, exclude map[string]struct{}) []cfSweepCandidate {
-	var (
-		mu   sync.Mutex
-		wg   sync.WaitGroup
-		seen = make(map[string]struct{})
-		out  []cfSweepCandidate
-	)
-	for _, raw := range domains {
+func cfSweepLookupCnames(ctx context.Context, d *cfSweepDialer, domains []string, ipv6, dualStack bool, exclude map[string]struct{}) []cfSweepCandidate {
+	answers := make([][]cfSweepCandidate, len(domains))
+	seenDomains := map[string]bool{}
+	var wg sync.WaitGroup
+	for i, raw := range domains {
 		domain := strings.ToLower(strings.TrimSpace(raw))
-		if domain == "" {
+		if domain == "" || seenDomains[domain] {
 			continue
 		}
-		wg.Add(1)
-		go func(dom string) {
-			defer wg.Done()
+		seenDomains[domain] = true
+		wg.Go(func() {
 			cctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 			defer cancel()
 			var ips []netip.Addr
+			var err error
 			if d != nil && d.path != nil {
-				ips, _ = d.path.lookup(cctx, dom)
+				ips, err = d.path.lookup(cctx, domain)
 			} else {
-				addrs, err := net.DefaultResolver.LookupNetIP(cctx, "ip", dom)
-				if err == nil {
-					ips = addrs
-				}
+				ips, err = net.DefaultResolver.LookupNetIP(cctx, "ip", domain)
 			}
-			mu.Lock()
-			defer mu.Unlock()
+			if err != nil {
+				return
+			}
 			for _, ip := range ips {
 				ip = ip.Unmap()
-				if ip.Is6() != ipv6 || !cfPublicIP(ip) {
+				if !dualStack && ip.Is6() != ipv6 || !cfPublicIP(ip) {
 					continue
 				}
-				ipStr := ip.String()
-				if _, skip := exclude[ipStr]; skip {
+				if _, skip := exclude[ip.String()]; skip {
 					continue
 				}
-				if _, dup := seen[ipStr]; !dup {
-					seen[ipStr] = struct{}{}
-					out = append(out, cfSweepCandidate{IP: ipStr, CIDR: "CNAME (" + dom + ")"})
-				}
+				answers[i] = append(answers[i], cfSweepCandidate{IP: ip.String(), CIDR: "CNAME (" + domain + ")"})
 			}
-		}(domain)
+		})
 	}
 	wg.Wait()
-	return out
+	// Rotate sources in the caller's order, independently of DNS completion order.
+	var out []cfSweepCandidate
+	seen := map[string]bool{}
+	for round := 0; ; round++ {
+		done := true
+		for _, source := range answers {
+			if round >= len(source) {
+				continue
+			}
+			done = false
+			candidate := source[round]
+			if !seen[candidate.IP] {
+				seen[candidate.IP] = true
+				out = append(out, candidate)
+			}
+		}
+		if done {
+			return out
+		}
+	}
 }
 
 func cfSweepTCPing(ctx context.Context, d *cfSweepDialer, candidates []cfSweepCandidate, port, concurrency int) []cfSweepEntry {
@@ -403,79 +440,102 @@ func cfSweepTCPing(ctx context.Context, d *cfSweepDialer, candidates []cfSweepCa
 	return out
 }
 
+const cfTraceLimit = 4096
+
 type cfTraceSample struct {
-	tcpMs  int64
-	tlsMs  int64
-	ttfbMs int64
-	colo   string
-	ok     bool
+	actualProtocol string
+	failure        string
+	bytes          int
+	tcpMs          int64
+	tlsMs          int64
+	ttfbMs         int64
+	colo           string
+	ok             bool
 }
 
-func cfTraceGetOnce(ctx context.Context, client *http.Client, probeURL, host string, closeAfter bool) cfTraceSample {
-	var (
-		connStart, tlsStart, wroteReq time.Time
-		tcpMs, tlsMs, ttfbMs          int64
-	)
+func cfTraceGetOnce(ctx context.Context, client *http.Client, probeURL, host, protocol string) cfTraceSample {
+	var mu sync.Mutex
+	var tlsStart time.Time
+	var tcpMs, tlsMs, ttfbMs int64
+	reqStart := time.Now()
 	trace := &httptrace.ClientTrace{
-		ConnectStart: func(_, _ string) { connStart = time.Now() },
-		ConnectDone: func(_, _ string, err error) {
-			if err == nil && !connStart.IsZero() {
-				tcpMs = max(int64(1), time.Since(connStart).Milliseconds())
+		TLSHandshakeStart: func() {
+			mu.Lock()
+			defer mu.Unlock()
+			tlsStart = time.Now()
+			if protocol == "h2" {
+				tcpMs = max(int64(1), time.Since(reqStart).Milliseconds())
 			}
 		},
-		TLSHandshakeStart: func() { tlsStart = time.Now() },
 		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			mu.Lock()
+			defer mu.Unlock()
 			if err == nil && !tlsStart.IsZero() {
 				tlsMs = max(int64(1), time.Since(tlsStart).Milliseconds())
 			}
 		},
-		WroteRequest: func(info httptrace.WroteRequestInfo) {
-			if info.Err == nil {
-				wroteReq = time.Now()
-			}
-		},
 		GotFirstResponseByte: func() {
-			if !wroteReq.IsZero() {
-				ttfbMs = max(int64(1), time.Since(wroteReq).Milliseconds())
-			}
+			mu.Lock()
+			defer mu.Unlock()
+			ttfbMs = max(int64(1), time.Since(reqStart).Milliseconds())
 		},
 	}
 
 	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodGet, probeURL, nil)
 	if err != nil {
-		return cfTraceSample{}
+		return cfTraceSample{failure: "request"}
 	}
 	req.Host = host
 	req.Header.Set("User-Agent", "FlClash-CF-Sweep")
-	if closeAfter {
-		req.Header.Set("Connection", "close")
-	}
-
-	reqStart := time.Now()
+	req.Header.Set("Accept-Encoding", "identity")
 	res, err := client.Do(req)
 	if err != nil {
-		return cfTraceSample{}
+		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			return cfTraceSample{failure: "timeout"}
+		}
+		return cfTraceSample{failure: "request"}
 	}
-	bodyPrefix, _ := io.ReadAll(io.LimitReader(res.Body, 512))
-	_, _ = io.Copy(io.Discard, res.Body)
-	_ = res.Body.Close()
-
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return cfTraceSample{}
-	}
+	defer res.Body.Close()
+	mu.Lock()
 	if ttfbMs <= 0 {
 		ttfbMs = max(int64(1), time.Since(reqStart).Milliseconds())
 	}
-	colo := parseCfRayColo(res.Header.Get("CF-Ray"))
-	if colo == "" && len(bodyPrefix) > 0 {
-		for _, line := range strings.Split(string(bodyPrefix), "\n") {
-			if v, ok := strings.CutPrefix(strings.TrimSpace(line), "colo="); ok {
-				colo = strings.ToUpper(strings.TrimSpace(v))
-				break
+	sample := cfTraceSample{tcpMs: tcpMs, tlsMs: tlsMs, ttfbMs: ttfbMs, actualProtocol: "h" + strconv.Itoa(res.ProtoMajor)}
+	mu.Unlock()
+	if sample.actualProtocol != protocol || res.TLS == nil || res.TLS.NegotiatedProtocol != protocol {
+		sample.failure = "protocol"
+		return sample
+	}
+	if res.StatusCode != http.StatusOK {
+		sample.failure = fmt.Sprintf("http-%d", res.StatusCode)
+		return sample
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, cfTraceLimit))
+	sample.bytes = len(body)
+	if err != nil || len(body) == cfTraceLimit || len(body) == 0 {
+		sample.failure = "body"
+		return sample
+	}
+	var reported string
+	for line := range strings.SplitSeq(string(body), "\n") {
+		k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
+		switch k {
+		case "colo":
+			if len(v) == 3 && strings.Trim(v, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") == "" {
+				sample.colo = v
 			}
+		case "http":
+			reported = strings.TrimSuffix(strings.ToLower(v), ".0")
 		}
 	}
-	return cfTraceSample{tcpMs: tcpMs, tlsMs: tlsMs, ttfbMs: ttfbMs, colo: colo, ok: true}
+	if reported != "http/"+strconv.Itoa(res.ProtoMajor) {
+		sample.failure = "trace-protocol"
+	} else if sample.colo == "" {
+		sample.failure = "trace-colo"
+	} else {
+		sample.ok = true
+	}
+	return sample
 }
 
 // cfSweepHTTPingFast runs a single httptrace GET /cdn-cgi/trace per candidate
@@ -503,6 +563,7 @@ func cfSweepHTTPingFast(ctx context.Context, d *cfSweepDialer, candidates []cfSw
 			pctx, cancel := context.WithTimeout(ctx, 2000*time.Millisecond)
 			defer cancel()
 			transport := &http.Transport{
+				ForceAttemptHTTP2:  true,
 				DisableKeepAlives:  true,
 				DisableCompression: true,
 				TLSClientConfig:    &tls.Config{ServerName: sni},
@@ -518,23 +579,24 @@ func cfSweepHTTPingFast(ctx context.Context, d *cfSweepDialer, candidates []cfSw
 					return http.ErrUseLastResponse
 				},
 			}
-			s := cfTraceGetOnce(pctx, client, probeURL, host, true)
+			s := cfTraceGetOnce(pctx, client, probeURL, host, "h2")
 			if !s.ok {
 				return
 			}
 			entry := cfSweepEntry{
-				IP:           cand.IP,
-				CIDR:         cand.CIDR,
-				Colo:         s.colo,
-				Region:       cfSweepRegionForColo(s.colo),
-				TCPMs:        s.tcpMs,
-				TLSMs:        s.tlsMs,
-				TTFBMs:       s.ttfbMs,
-				TTFBP95Ms:    s.ttfbMs,
-				HTTPSMs:      s.ttfbMs,
-				LossRate:     0,
-				ProbeCount:   1,
-				SuccessCount: 1,
+				IP:             cand.IP,
+				ActualProtocol: "h2",
+				CIDR:           cand.CIDR,
+				Colo:           s.colo,
+				Region:         cfSweepRegionForColo(s.colo),
+				TCPMs:          s.tcpMs,
+				TLSMs:          s.tlsMs,
+				TTFBMs:         s.ttfbMs,
+				TTFBP95Ms:      s.ttfbMs,
+				HTTPSMs:        s.ttfbMs,
+				LossRate:       0,
+				ProbeCount:     1,
+				SuccessCount:   1,
 			}
 			mu.Lock()
 			out = append(out, entry)
@@ -543,38 +605,6 @@ func cfSweepHTTPingFast(ctx context.Context, d *cfSweepDialer, candidates []cfSw
 	}
 	wg.Wait()
 	return out
-}
-
-// cfSweepProbeH3 runs a single UDP/QUIC handshake with ALPN h3 to detect UDP QoS blocking.
-func cfSweepProbeH3(ctx context.Context, d *cfSweepDialer, ipStr, sni string, port int) (bool, int64) {
-	ip, err := netip.ParseAddr(ipStr)
-	if err != nil {
-		return false, 0
-	}
-	hctx, cancel := context.WithTimeout(ctx, 1450*time.Millisecond)
-	defer cancel()
-
-	pc, err := d.listenPacket(hctx, ip, port)
-	if err != nil {
-		return false, 0
-	}
-	defer pc.Close()
-
-	udpAddr := &net.UDPAddr{IP: net.IP(ip.Unmap().AsSlice()), Port: port}
-	start := time.Now()
-	conn, err := quic.Dial(
-		hctx,
-		pc,
-		udpAddr,
-		&mtls.Config{ServerName: sni, NextProtos: []string{"h3"}},
-		&quic.Config{HandshakeIdleTimeout: 1400 * time.Millisecond},
-	)
-	if err != nil {
-		return false, 0
-	}
-	ms := max(int64(1), time.Since(start).Milliseconds())
-	_ = conn.CloseWithError(0, "probe")
-	return true, ms
 }
 
 // cfSweepPrecisionProbe runs 4 mixed probes (2 keep-alive + 2 fresh connections)
@@ -590,15 +620,14 @@ func cfSweepPrecisionProbe(ctx context.Context, d *cfSweepDialer, cand cfSweepCa
 	}).String()
 
 	var (
-		h3OK bool
-		h3Ms int64
+		h3   cfTraceSample
 		h3Wg sync.WaitGroup
 	)
 	if checkH3 {
 		h3Wg.Add(1)
 		go func() {
 			defer h3Wg.Done()
-			h3OK, h3Ms = cfSweepProbeH3(ctx, d, cand.IP, sni, port)
+			h3 = cfSweepTrace(ctx, d, cand.IP, "h3", host, port, &tls.Config{ServerName: sni})
 		}()
 	}
 
@@ -612,6 +641,7 @@ func cfSweepPrecisionProbe(ctx context.Context, d *cfSweepDialer, cand cfSweepCa
 	// Probes 0-1: Keep-alive pair (measures initial handshake + pure steady-state TTFB).
 	pctx1, cancel1 := context.WithTimeout(ctx, 3500*time.Millisecond)
 	trKeep := &http.Transport{
+		ForceAttemptHTTP2:   true,
 		MaxIdleConnsPerHost: 1,
 		DisableCompression:  true,
 		TLSClientConfig:     &tls.Config{ServerName: sni},
@@ -627,7 +657,7 @@ func cfSweepPrecisionProbe(ctx context.Context, d *cfSweepDialer, cand cfSweepCa
 		},
 	}
 	for i := 0; i < 2; i++ {
-		s := cfTraceGetOnce(pctx1, clKeep, probeURL, host, i == 1)
+		s := cfTraceGetOnce(pctx1, clKeep, probeURL, host, "h2")
 		if s.ok {
 			if colo == "" && s.colo != "" {
 				colo = s.colo
@@ -648,6 +678,7 @@ func cfSweepPrecisionProbe(ctx context.Context, d *cfSweepDialer, cand cfSweepCa
 	for i := 0; i < 2; i++ {
 		pctx, cancel := context.WithTimeout(ctx, 1800*time.Millisecond)
 		trFresh := &http.Transport{
+			ForceAttemptHTTP2:  true,
 			DisableKeepAlives:  true,
 			DisableCompression: true,
 			TLSClientConfig:    &tls.Config{ServerName: sni},
@@ -662,7 +693,7 @@ func cfSweepPrecisionProbe(ctx context.Context, d *cfSweepDialer, cand cfSweepCa
 				return http.ErrUseLastResponse
 			},
 		}
-		s := cfTraceGetOnce(pctx, clFresh, probeURL, host, true)
+		s := cfTraceGetOnce(pctx, clFresh, probeURL, host, "h2")
 		trFresh.CloseIdleConnections()
 		cancel()
 		if s.ok {
@@ -704,27 +735,28 @@ func cfSweepPrecisionProbe(ctx context.Context, d *cfSweepDialer, cand cfSweepCa
 	loss := float64(totalProbes-success) / float64(totalProbes)
 
 	return cfSweepEntry{
-		IP:           cand.IP,
-		CIDR:         cand.CIDR,
-		Colo:         colo,
-		Region:       cfSweepRegionForColo(colo),
-		TCPMs:        median(tcpVals),
-		TLSMs:        median(tlsVals),
-		TTFBMs:       ttfbMed,
-		TTFBP95Ms:    ttfbP95,
-		JitterMs:     jitter,
-		HTTPSMs:      ttfbMed,
-		LossRate:     loss,
-		ProbeCount:   totalProbes,
-		SuccessCount: success,
-		H3OK:         h3OK,
-		H3Ms:         h3Ms,
+		IP:             cand.IP,
+		ActualProtocol: "h2",
+		CIDR:           cand.CIDR,
+		Colo:           colo,
+		Region:         cfSweepRegionForColo(colo),
+		TCPMs:          median(tcpVals),
+		TLSMs:          median(tlsVals),
+		TTFBMs:         ttfbMed,
+		TTFBP95Ms:      ttfbP95,
+		JitterMs:       jitter,
+		HTTPSMs:        ttfbMed,
+		LossRate:       loss,
+		ProbeCount:     totalProbes,
+		SuccessCount:   success,
+		H3OK:           h3.ok,
+		H3Ms:           h3.ttfbMs,
+		H3Colo:         h3.colo,
+		H3Failure:      h3.failure,
 	}, true
 }
 
-// cfSweepDownloadVerify fetches up to 1 MiB to prove the IP is not a 0-speed dead node
-// and records reference throughput without enforcing an artificial high Mbps floor.
-func cfSweepDownloadVerify(ctx context.Context, d *cfSweepDialer, ip, downloadHost, downloadPath string, maxBytes int) (float64, int64, string, string) {
+func (e *cfSweepEntry) verifyDownload(ctx context.Context, d *cfSweepDialer, downloadHost, downloadPath string, maxBytes int) {
 	if maxBytes <= 0 || maxBytes > 1<<20 {
 		maxBytes = 1 << 20
 	}
@@ -735,11 +767,12 @@ func cfSweepDownloadVerify(ctx context.Context, d *cfSweepDialer, ip, downloadHo
 	defer cancel()
 
 	transport := &http.Transport{
+		ForceAttemptHTTP2:  true,
 		DisableKeepAlives:  true,
 		DisableCompression: true,
 		TLSClientConfig:    &tls.Config{ServerName: downloadHost},
 		DialContext: func(c context.Context, _, _ string) (net.Conn, error) {
-			return d.dialTCP(c, net.JoinHostPort(ip, "443"))
+			return d.dialTCP(c, net.JoinHostPort(e.IP, "443"))
 		},
 	}
 	defer transport.CloseIdleConnections()
@@ -748,48 +781,53 @@ func cfSweepDownloadVerify(ctx context.Context, d *cfSweepDialer, ip, downloadHo
 	u := url.URL{Scheme: "https", Host: downloadHost, Path: probePath, RawQuery: probeQuery}
 	req, err := http.NewRequestWithContext(dctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return 0, 0, "", "error"
+		e.DownloadStatus = "error"
+		return
 	}
 	req.Host = downloadHost
+	req.Header.Set("Cache-Control", "no-cache, no-store")
+	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", maxBytes-1))
 	req.Header.Set("User-Agent", "FlClash-CF-Sweep")
 
 	res, err := transport.RoundTrip(req)
 	if err != nil {
-		return 0, 0, "", "zero"
+		e.DownloadStatus = "zero"
+		return
 	}
 	defer res.Body.Close()
-	colo := parseCfRayColo(res.Header.Get("CF-Ray"))
+	if colo := parseCfRayColo(res.Header.Get("CF-Ray")); e.Colo == "" && colo != "" {
+		e.Colo, e.Region = colo, cfSweepRegionForColo(colo)
+	}
+	e.DownloadProtocol = res.TLS.NegotiatedProtocol
+	if e.DownloadProtocol == "" && res.ProtoMajor == 1 {
+		e.DownloadProtocol = "http/1.1"
+	}
 	if res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusTooManyRequests {
-		return 0, 0, colo, "blocked"
+		e.DownloadStatus = "blocked"
+		return
 	}
 	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
-		return 0, 0, colo, "error"
+		e.DownloadStatus = "error"
+		return
 	}
-
-	buf := make([]byte, 16*1024)
-	limited := io.LimitReader(res.Body, int64(maxBytes))
 	start := time.Now()
-	var totalBytes int64
-
-	for {
-		n, readErr := limited.Read(buf)
-		if n > 0 {
-			totalBytes += int64(n)
-		}
-		if readErr != nil {
-			break
-		}
+	sample := readCfDownload(res.Body, map[string][]string(res.Header), res.ContentLength, start, int64(maxBytes))
+	e.DownloadBytes = sample.bytes
+	if sample.bytes > 0 {
+		gap := sample.gap.Milliseconds()
+		e.DownloadMaxGapMs = &gap
 	}
-	if totalBytes < 16*1024 {
-		return 0, totalBytes, colo, "zero"
+	complete := sample.complete && sample.bytes == int64(maxBytes)
+	e.DownloadComplete = &complete
+	e.DownloadStatus = "zero"
+	if sample.outcome != "complete" || !complete || sample.bytes < 16*1024 {
+		return
 	}
-	totalSec := max(0.001, time.Since(start).Seconds())
-	avgMbps := (float64(totalBytes) * 8.0) / (totalSec * 1e6)
-	if avgMbps < 0.3 {
-		return avgMbps, totalBytes, colo, "zero"
+	e.DownloadMbps = float64(sample.bytes) * 8 / (max(0.001, time.Since(start).Seconds()) * 1e6)
+	if e.DownloadMbps >= 0.3 {
+		e.DownloadStatus = "ok"
 	}
-	return avgMbps, totalBytes, colo, "ok"
 }
 
 func isTLSAnomalous(e cfSweepEntry) bool {
@@ -864,6 +902,10 @@ func sortCfSweepEntries(entries []cfSweepEntry, preferredRegions []string) {
 }
 
 func handleCfSweep(p cfSweepParams) (cfSweepResult, error) {
+	if p.CandidateIPs != nil || p.Protocols != nil || p.DualStack || p.Metered || p.OriginRegion != "" ||
+		p.MaxRequests != nil || p.MaxTotalBytes != nil || p.TimeoutMs != nil {
+		return cfSweepScreen(p)
+	}
 	sweepStart := time.Now()
 	sni := strings.TrimSpace(p.SNI)
 	if sni == "" {
@@ -924,14 +966,7 @@ func handleCfSweep(p cfSweepParams) (cfSweepResult, error) {
 			}, nil
 		}
 		if p.EnableDownload {
-			mbps, bytes, colo, status := cfSweepDownloadVerify(ctx, sweepDialer, entry.IP, p.DownloadHost, p.DownloadPath, maxBytes)
-			entry.DownloadMbps = mbps
-			entry.DownloadBytes = bytes
-			entry.DownloadStatus = status
-			if entry.Colo == "" && colo != "" {
-				entry.Colo = colo
-				entry.Region = cfSweepRegionForColo(colo)
-			}
+			entry.verifyDownload(ctx, sweepDialer, p.DownloadHost, p.DownloadPath, maxBytes)
 		}
 		counts := map[string]int{}
 		if entry.Region != "" {
@@ -959,7 +994,7 @@ func handleCfSweep(p cfSweepParams) (cfSweepResult, error) {
 	seenTested := make(map[string]struct{})
 
 	// L0: Preferred CNAME fast path with precision probe.
-	cnameCands := cfSweepLookupCnames(ctx, sweepDialer, p.PreferredCnames, p.IPv6, exclude)
+	cnameCands := cfSweepLookupCnames(ctx, sweepDialer, p.PreferredCnames, p.IPv6, false, exclude)
 	if len(cnameCands) > 0 {
 		var (
 			mu sync.Mutex
@@ -987,15 +1022,8 @@ func handleCfSweep(p cfSweepParams) (cfSweepResult, error) {
 		sortCfSweepEntries(l0, preferredRegions)
 		if p.EarlyExitOnCname && len(l0) > 0 && l0[0].LossRate == 0 && !isTLSAnomalous(l0[0]) {
 			if p.EnableDownload {
-				mbps, bytes, colo, status := cfSweepDownloadVerify(ctx, sweepDialer, l0[0].IP, p.DownloadHost, p.DownloadPath, min(maxBytes, 512*1024))
-				l0[0].DownloadMbps = mbps
-				l0[0].DownloadBytes = bytes
-				l0[0].DownloadStatus = status
-				if l0[0].Colo == "" && colo != "" {
-					l0[0].Colo = colo
-					l0[0].Region = cfSweepRegionForColo(colo)
-				}
-				if status == "ok" || status == "blocked" {
+				l0[0].verifyDownload(ctx, sweepDialer, p.DownloadHost, p.DownloadPath, min(maxBytes, 512*1024))
+				if l0[0].DownloadStatus == "ok" || l0[0].DownloadStatus == "blocked" {
 					return cfSweepResult{
 						UsedCidrSweep:  false,
 						ScannedSubnets: len(cnameCands),
@@ -1161,15 +1189,8 @@ func handleCfSweep(p cfSweepParams) (cfSweepResult, error) {
 				}
 				attempts++
 				totalTested++
-				mbps, bytes, colo, status := cfSweepDownloadVerify(ctx, sweepDialer, allEntries[idx].IP, p.DownloadHost, p.DownloadPath, maxBytes)
-				allEntries[idx].DownloadMbps = mbps
-				allEntries[idx].DownloadBytes = bytes
-				allEntries[idx].DownloadStatus = status
-				if allEntries[idx].Colo == "" && colo != "" {
-					allEntries[idx].Colo = colo
-					allEntries[idx].Region = cfSweepRegionForColo(colo)
-				}
-				if status == "ok" || status == "blocked" {
+				allEntries[idx].verifyDownload(ctx, sweepDialer, p.DownloadHost, p.DownloadPath, maxBytes)
+				if allEntries[idx].DownloadStatus == "ok" || allEntries[idx].DownloadStatus == "blocked" {
 					passed++
 				}
 			}
@@ -1208,7 +1229,6 @@ func handleCfSweep(p cfSweepParams) (cfSweepResult, error) {
 			regionCounts[r] = 0
 		}
 	}
-	_ = slices.Contains(preferredRegions, "US")
 
 	return cfSweepResult{
 		UsedCidrSweep:  true,

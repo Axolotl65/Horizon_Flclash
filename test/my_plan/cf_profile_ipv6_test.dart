@@ -129,16 +129,16 @@ void main() {
     );
 
     final proxies = (rawConfig['proxies'] as List).cast<Map>();
-    // JP inherits default profile IPv4 slot because it is ipv4-only.
+    // JP uses the default pinned profile.
     expect(proxies[0]['server'], '104.21.10.10');
     expect(proxies[0]['ip-version'], 'ipv4-only');
-    // US uses its per-host override profile 'us_dl' and picks IPv6 slot under ipv6-prefer.
-    expect(proxies[1]['server'], '2606:4700::20');
+    // Node IPv6 preference cannot switch the CF pin.
+    expect(proxies[1]['server'], '172.67.20.20');
     // US split download-only plan updates only download-settings.server, keeping relay upload intact.
     expect(proxies[2]['server'], '198.51.100.1');
     expect(
       ((proxies[2]['xhttp-opts'] as Map)['download-settings'] as Map)['server'],
-      '2606:4700::20',
+      '172.67.20.20',
     );
     // Node Skip keeps its native domain.
     expect(proxies[3]['server'], 'skip.example.test');

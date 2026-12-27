@@ -213,19 +213,25 @@ void main() {
     });
   });
 
-  YamlList releaseSteps() {
+  test('one Ubuntu job only uploads build inputs for local review', () {
     final workflow =
         loadYaml(File('.github/workflows/build.yaml').readAsStringSync())
             as YamlMap;
-    return workflow['jobs']['upload']['steps'] as YamlList;
-  }
-
-  test('only verified drafts are published after all platforms finish', () {
-    final steps = [
-      for (final step in releaseSteps()) (step as YamlMap)['name'] as String?,
-    ];
-    expect(steps.last, 'Publish verified draft');
-    expect(steps, contains('Verify finalized manifest and checksums'));
-    expect(steps, isNot(contains('Post to Telegram')));
+    final jobs = workflow['jobs'] as YamlMap;
+    expect(jobs.keys, ['build']);
+    expect(workflow['permissions']['contents'], 'read');
+    expect(jobs['build']['runs-on'], startsWith('ubuntu-'));
+    expect(jobs['build']['strategy'], isNull);
+    expect(
+      [
+        for (final step in jobs['build']['steps'] as YamlList)
+          if ((step['uses'] as String?)?.startsWith(
+                'actions/upload-artifact@',
+              ) ==
+              true)
+            step['with']['name'],
+      ],
+      ['linux-amd64', 'android-arm64-unsigned', 'windows-amd64-inputs'],
+    );
   });
 }

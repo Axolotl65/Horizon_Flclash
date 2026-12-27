@@ -237,7 +237,7 @@ void main() {
   );
 
   test(
-    'only sustained quality loss after 24 hours can restart an automatic attempt',
+    'only sustained quality loss after the cooldown can restart an automatic attempt',
     () async {
       final prefs = await SharedPreferences.getInstance();
       final start = DateTime.utc(2026, 1, 1);
@@ -250,10 +250,7 @@ void main() {
         plan,
       );
       expect(
-        restarted.due(
-          start.add(const Duration(minutes: 59)),
-          degraded: true,
-        ),
+        restarted.due(start.add(const Duration(minutes: 59)), degraded: true),
         isFalse,
       );
       final later = start.add(const Duration(hours: 1));
@@ -282,6 +279,7 @@ void main() {
 
   for (final change in [
     'mode',
+    'download',
     'network',
     'selection',
     'delays',
@@ -369,6 +367,40 @@ void main() {
         return (runningConfig['proxies'] as List).single
             as Map<String, dynamic>;
       });
+      final trials = <Invocation>[];
+      const samples = [
+        {
+          'upload': '',
+          'download': '192.0.2.31',
+          'bytes': 4096,
+          'outcome': 'complete',
+          'maxGapMs': 1,
+        },
+      ];
+      when(
+        () => core.checkCfCandidate(
+          profileId: id,
+          name: plan.name,
+          plan: plan.plan,
+          revision: plan.revision,
+          upload: null,
+          download: null,
+          uploadCandidates: any(named: 'uploadCandidates'),
+          downloadCandidates: any(named: 'downloadCandidates'),
+          customCidrs: any(named: 'customCidrs'),
+          url: 'https://speed.cloudflare.com/__down?bytes=4096',
+          timeout: any(named: 'timeout'),
+        ),
+      ).thenAnswer((invocation) async {
+        trials.add(invocation);
+        return <String, dynamic>{
+          'samples': samples,
+          'accepted': true,
+          'downloadVerified': false,
+          'upload': '192.0.2.31',
+          'download': '192.0.2.31',
+        };
+      });
       final pending = Completer<void>();
       var calls = 0;
       final container = ProviderContainer(
@@ -390,21 +422,25 @@ void main() {
             profileId: id,
             version: 'v1',
           )),
-          cfCnameLookupProvider.overrideWithValue(
-            (_, {required bool ipv6}) async => const [],
-          ),
-          cfAutoSweepProvider.overrideWithValue(null),
-          cfAutoBandwidthProbeProvider.overrideWithValue(null),
-          cfAutoProbeProvider.overrideWithValue(
-            (targets, current) => (ip, cidr, sni, timeout) async {
-              if (!current()) throw const FormatException('stale');
-              expectSync(targets, {plan.upload, plan.download});
-              if (degraded) expectSync(ip, isNot(currentIp));
-              calls++;
-              await pending.future;
-              return MyPlanCfProbeResult(ip: ip, cidr: cidr, reachable: true);
-            },
-          ),
+          cfAutoSweepProvider.overrideWithValue((
+            screen,
+            snapshot,
+            profile,
+            cidrs,
+            dualStack,
+            count,
+          ) async {
+            expectSync(
+              screen.target,
+              screen.download ? plan.download : plan.upload,
+            );
+            expectSync(count, 2);
+            expectSync(screen.protocols, ['h2']);
+            if (degraded) expectSync(screen.currentIp, currentIp);
+            calls++;
+            await pending.future;
+            return ['192.0.2.31'];
+          }),
         ],
       );
       addTearDown(container.dispose);
@@ -483,7 +519,30 @@ void main() {
         expect(budget.due(DateTime.now(), degraded: true), isFalse);
         return;
       }
-      expect(calls, 3);
+      expect(calls, 1);
+      if (change == 'download') {
+        final history = container.read(cfCandidateHistoryProvider).downloads;
+        history.record(plan, {true: 'h2'}, samples, DateTime.now());
+        pending.complete();
+        await tester.pump();
+        expect(calls, 2);
+        expect(trials.single.namedArguments[#uploadCandidates], ['192.0.2.31']);
+        expect(trials.single.namedArguments[#downloadCandidates], [
+          '192.0.2.31',
+        ]);
+        expect(
+          history.shortlist(plan, true, 'h2', {
+            '192.0.2.29': 'HK',
+            '192.0.2.31': 'HK',
+          }, DateTime.now()).first,
+          '192.0.2.31',
+        );
+        expect(
+          container.read(myPlanPortSettingsProvider).choiceFor(id, plan),
+          isNull,
+        );
+        return;
+      }
       if (change == 'mode') {
         await switchTo(Mode.direct);
       } else if (change == 'selection') {
@@ -496,7 +555,7 @@ void main() {
       await tester.pump();
       pending.complete();
       await tester.pump(const Duration(seconds: 2));
-      expect(calls, 3);
+      expect(calls, 1);
       expect(
         container.read(myPlanPortSettingsProvider).choiceFor(id, plan),
         degraded ? prior : null,

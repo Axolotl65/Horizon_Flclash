@@ -21,7 +21,10 @@ val hasReleaseSigning = releaseStoreFile.exists() &&
     releaseKeyAlias != null &&
     releaseKeyPassword != null
 
-if (System.getenv("ANDROID_CERT_SHA256") != null) {
+val signLocally = System.getenv("FLCLASH_UNSIGNED_RELEASE") == "true"
+if (signLocally) {
+    check(!hasReleaseSigning) { "Unsigned builds require a clean checkout" }
+} else if (System.getenv("ANDROID_CERT_SHA256") != null) {
     check(hasReleaseSigning) { "Missing release signing configuration" }
 }
 
@@ -71,7 +74,7 @@ android {
             isShrinkResources = true
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
-            } else {
+            } else if (!signLocally) {
                 signingConfig = signingConfigs.getByName("debug")
                 applicationIdSuffix = ".dev"
             }

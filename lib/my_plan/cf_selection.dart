@@ -12,6 +12,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'cf_auto_probe.dart';
+import 'cf_snapshot.dart';
 import 'cf_optimizer.dart';
 import 'cf_optimizer_sheet.dart';
 import 'cf_settings_page.dart';
@@ -58,7 +59,12 @@ final cfCandidateHistoryProvider = Provider((ref) {
   ref.watch(cfNetworkEpochProvider);
   ref.watch(cfAccountProvider);
   ref.watch(currentProfileProvider.select((p) => (p?.id, p?.url)));
-  return CfCandidateHistory();
+  final history = CfCandidateHistory();
+  ref.listen(
+    myPlanAppliedSubscriptionProvider,
+    (_, _) => history.downloads.clear(),
+  );
+  return history;
 });
 
 typedef CfSelectionRoute = ({Mode mode, String? name, int epoch});
@@ -260,6 +266,7 @@ Future<void> _showCfOptimizer(
   await showSheet<void>(
     context: context,
     builder: (_) => MyPlanCfSettingsPage(
+      advanced: advanced,
       profileId: id,
       plans: plans,
       initialSettings: read(myPlanPortSettingsProvider).cfOptimizerSettings,
@@ -289,7 +296,9 @@ Future<void> _showCfOptimizer(
           dialogs.showBanner(bannerText);
         }
         try {
-          await setup.applyProfile(silence: true);
+          if (!await setup.applyProfile(silence: true)) {
+            dialogs.showBanner('配置未应用，请检查当前连接');
+          }
         } catch (_) {
           dialogs.showBanner('配置应用失败，请重试');
         }
@@ -324,17 +333,6 @@ Future<int?> cfProxyDelay(
   return delay.value;
 }
 
-List<CfPlan> cfSiblingPlans(CfPlan target, Iterable<CfPlan> allPlans) {
-  return [
-    for (final candidate in allPlans)
-      if (candidate.plan != target.plan &&
-          candidate.name != target.name &&
-          candidate.upload == target.upload &&
-          candidate.download == target.download)
-        candidate,
-  ];
-}
-
 Future<CfApplyResult> applyCfSelection(
   ProviderContainer container, {
   required CfPlan plan,
@@ -342,6 +340,7 @@ Future<CfApplyResult> applyCfSelection(
   required CfPreference next,
   required bool Function() current,
   String? Function()? staleReason,
+  bool? precheckedHealthy,
 }) async {
   final read = container.read;
   final core = read(coreHandlerProvider);
@@ -357,7 +356,7 @@ Future<CfApplyResult> applyCfSelection(
     }
 
     String? confirmationError;
-    List<CfPlan> siblingPlans = const [];
+
     final result = await commitCfChoice(
       confirmPlan: () async {
         if (Platform.isMacOS &&
@@ -382,7 +381,13 @@ Future<CfApplyResult> applyCfSelection(
           if (proxies is List) {
             final parsed = cfPlans(proxies);
             if (parsed[plan.name] == plan) {
-              siblingPlans = cfSiblingPlans(plan, parsed.values);
+              if (next.mode == CfMode.auto &&
+                  !CfSnapshot.fromConfig(
+                    raw,
+                  ).allows(next.upload, next.download)) {
+                confirmationError = '候选地址已过期，请重新检测';
+                return false;
+              }
               return true;
             }
           }
@@ -393,12 +398,20 @@ Future<CfApplyResult> applyCfSelection(
         return false;
       },
       checkCandidate:
-          (!work.manual || Platform.isMacOS) &&
-              next.mode == CfMode.auto &&
+          next.mode == CfMode.auto &&
               (next.upload != null || next.download != null)
           ? () async {
               try {
-                return await core.checkCfCandidate(
+                if (precheckedHealthy != null) {
+                  return (accepted: true, previousHealthy: precheckedHealthy);
+                }
+                final result = await core.checkCfCandidate(
+                  profileId: id,
+                  customCidrs:
+                      MyPlanCfHeaderCache.instance
+                          .getMemoryByProfileId(id)
+                          ?.customCidrs ??
+                      const [],
                   name: plan.name,
                   plan: plan.plan,
                   revision: plan.revision,
@@ -406,6 +419,10 @@ Future<CfApplyResult> applyCfSelection(
                   download: next.download,
                   url: read(realTestUrlProvider(null)),
                   timeout: read(appSettingProvider).delayTestTimeout,
+                );
+                return (
+                  accepted: result['accepted'] == true,
+                  previousHealthy: result['previousHealthy'] == true,
                 );
               } catch (_) {
                 return (accepted: false, previousHealthy: false);
@@ -418,31 +435,9 @@ Future<CfApplyResult> applyCfSelection(
       current: (expected) =>
           current() &&
           read(myPlanPortSettingsProvider).choiceFor(id, plan) == expected,
-      save: (choice) => read(myPlanPortSettingsProvider.notifier).update((
-        state,
-      ) {
-        var updated = state.withCfChoice(choice);
-        for (final sibling in siblingPlans) {
-          final existing = updated.choiceFor(id, sibling);
-          if (choice.mode == CfMode.auto && existing?.mode == CfMode.fixed) {
-            continue;
-          }
-          final siblingChoice = cfChoice(
-            id,
-            sibling,
-            choice.mode,
-            choice.upload ?? choice.download,
-            downloadIp:
-                choice.upload != null &&
-                    choice.download != null &&
-                    choice.upload != choice.download
-                ? choice.download
-                : null,
-          );
-          updated = updated.withCfChoice(siblingChoice);
-        }
-        return updated;
-      }),
+      save: (choice) => read(
+        myPlanPortSettingsProvider.notifier,
+      ).update((state) => state.withCfChoice(choice)),
       apply: (choice) async {
         dialogs.showBanner(choice == next ? '正在应用，连接可能短暂中断' : '正在恢复配置');
         try {
@@ -454,11 +449,7 @@ Future<CfApplyResult> applyCfSelection(
         return await running(choice) ? true : null;
       },
       verify: () async {
-        final delay = await cfProxyDelay(
-          container,
-          plan,
-          verifyHttps: !work.manual || Platform.isMacOS,
-        );
+        final delay = await cfProxyDelay(container, plan, verifyHttps: true);
         return delay == null ? null : delay > 0;
       },
     );

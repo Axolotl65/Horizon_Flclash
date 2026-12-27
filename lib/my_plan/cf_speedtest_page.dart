@@ -59,34 +59,36 @@ class MyPlanCfSpeedtestPage extends StatefulWidget {
 const _cfSweepSubnetOptions = <int>[512, 1500, 0];
 const _cfSweepConcurrencyOptions = <int>[64, 128];
 
-MyPlanCfProbeResult _parseSweepItem(Map item) {
-  final ttfb = (item['ttfbMs'] as num?)?.toInt();
-  final https = (item['httpsMs'] as num?)?.toInt();
-  final dlMbps = (item['downloadMbps'] as num?)?.toDouble();
-  final dlStatus = (item['downloadStatus'] as String?)?.trim();
-  return MyPlanCfProbeResult(
-    ip: (item['ip'] as String?) ?? '',
-    cidr: (item['cidr'] as String?) ?? '',
-    colo: (item['colo'] as String?)?.isEmpty == true
-        ? null
-        : item['colo'] as String?,
-    tcpRttMs: (item['tcpMs'] as num?)?.toInt(),
-    tlsRttMs: (item['tlsMs'] as num?)?.toInt(),
-    httpsRttMs: https ?? ttfb,
-    ttfbMs: ttfb ?? https,
-    ttfbP95Ms: (item['ttfbP95Ms'] as num?)?.toInt(),
-    jitterMs: (item['jitterMs'] as num?)?.toInt(),
-    avgRttMs: ttfb ?? https,
-    lossRate: (item['lossRate'] as num?)?.toDouble() ?? 0.0,
-    probeCount: (item['probeCount'] as num?)?.toInt() ?? 1,
-    successCount: (item['successCount'] as num?)?.toInt() ?? 1,
-    reachable: true,
-    h3Ok: item['h3Ok'] is bool ? item['h3Ok'] as bool : null,
-    h3Ms: (item['h3Ms'] as num?)?.toInt(),
-    downloadMbps: (dlMbps != null && dlMbps > 0) ? dlMbps : null,
-    downloadBytes: (item['downloadBytes'] as num?)?.toInt(),
-    downloadStatus: (dlStatus != null && dlStatus.isNotEmpty) ? dlStatus : null,
-  );
+class CfSpeedtestMeasurement extends MyPlanCfProbeResult {
+  final bool h2Verified;
+  final String? h3Colo;
+
+  CfSpeedtestMeasurement.fromSweep(Map item)
+    : h2Verified = item['actualProtocol'] == 'h2',
+      h3Colo = item['h3Ok'] == true ? item['h3Colo'] as String? : null,
+      super(
+        ip: (item['ip'] as String?) ?? '',
+        cidr: (item['cidr'] as String?) ?? '',
+        colo: (item['colo'] as String?)?.isEmpty == true
+            ? null
+            : item['colo'] as String?,
+        tcpRttMs: (item['tcpMs'] as num?)?.toInt(),
+        tlsRttMs: (item['tlsMs'] as num?)?.toInt(),
+        httpsRttMs: (item['httpsMs'] as num?)?.toInt(),
+        ttfbMs: (item['ttfbMs'] as num?)?.toInt(),
+        ttfbP95Ms: (item['ttfbP95Ms'] as num?)?.toInt(),
+        jitterMs: (item['jitterMs'] as num?)?.toInt(),
+        lossRate: (item['lossRate'] as num?)?.toDouble() ?? 0.0,
+        probeCount: (item['probeCount'] as num?)?.toInt() ?? 1,
+        successCount: (item['successCount'] as num?)?.toInt() ?? 1,
+        reachable: (item['successCount'] as num? ?? 0) > 0,
+        h3Ok:
+            item['h3Ok'] as bool? ?? (item['h3Failure'] != null ? false : null),
+        h3Ms: (item['h3Ms'] as num?)?.toInt(),
+        downloadMbps: (item['downloadMbps'] as num?)?.toDouble(),
+        downloadBytes: (item['downloadBytes'] as num?)?.toInt(),
+        downloadStatus: item['downloadStatus'] as String?,
+      );
 }
 
 class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
@@ -108,7 +110,37 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
   int _scannedSubnets = 0;
   int _aliveTcp = 0;
   int _elapsedMs = 0;
-  Map<String, int> _regionCounts = const {};
+  bool _finished = false;
+  void _clearResults() {
+    _results = const [];
+    _partial.clear();
+    _finished = false;
+    _error = null;
+    _scannedSubnets = _aliveTcp = _elapsedMs = 0;
+  }
+
+  String _coverage() {
+    final counts = <String, int>{};
+    for (final item in _results.where((item) => item.reachable)) {
+      final regions = {
+        item.region ?? 'UNKNOWN',
+        if (item case CfSpeedtestMeasurement(h3Colo: final code?))
+          cfRegionForColo(code) ?? 'UNKNOWN',
+      };
+      for (final region in regions) {
+        counts[region] = (counts[region] ?? 0) + 1;
+      }
+    }
+    const regions = ['HK', 'JP', 'SG', 'US', 'OTHER'];
+    final missing = regions.where((region) => !counts.containsKey(region));
+    return [
+      for (final region in regions)
+        if (counts.containsKey(region)) '$region ${counts[region]}',
+      if (counts['UNKNOWN'] case final n?) _zh ? '未知 $n' : 'Unknown $n',
+      if (missing.isNotEmpty)
+        _zh ? '缺少 ${missing.join(' / ')}' : 'Missing ${missing.join(' / ')}',
+    ].join(' · ');
+  }
 
   @override
   void initState() {
@@ -119,10 +151,10 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
     }
   }
 
+  CfPlan? get _seedPlan => widget.initialPlan ?? widget.plans.firstOrNull;
+
   CfTarget _resolveProbeTarget() {
-    final seed =
-        widget.initialPlan ??
-        (widget.plans.isNotEmpty ? widget.plans.first : null);
+    final seed = _seedPlan;
     final candidate = seed?.upload ?? seed?.download;
     if (candidate != null) return candidate;
     return (
@@ -141,8 +173,8 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
     }
     if (widget.twoStageProbeRunner != null && _total > 0) {
       return (_zh
-          ? '延迟与丢包 $_completed/$_total'
-          : 'Latency and loss $_completed/$_total');
+          ? '请求延迟与成功率 $_completed/$_total'
+          : 'Response time and success rate $_completed/$_total');
     }
     return (_zh
         ? '正在扫描（$_concurrency 并发）…'
@@ -157,21 +189,31 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
 
   String _formatMetricsLine(MyPlanCfProbeResult item) {
     final parts = <String>[];
-    if (item.colo != null) {
-      final reg = item.region;
-      parts.add(
-        reg != null && reg != 'OTHER' ? '${item.colo}($reg)' : item.colo!,
-      );
-    }
-    final lossPct = (item.lossRate * 100).round();
+    final h2 = item is CfSpeedtestMeasurement && item.h2Verified;
+    final h3Colo = item is CfSpeedtestMeasurement ? item.h3Colo : null;
+    final latency = item.ttfbMs ?? item.httpsRttMs;
     parts.add(
-      (_zh
-          ? '丢包 $lossPct%（成功 ${item.successCount}/${item.probeCount}）'
-          : 'Loss $lossPct% (${item.successCount}/${item.probeCount} passed)'),
+      [
+        h2 ? 'H2' : 'TTFB',
+        if (latency != null) '$latency ms',
+        ?item.colo,
+      ].join(' '),
     );
-    if (item.h3Ok == true) {
-      parts.add(item.h3Ms != null ? 'H3 ${item.h3Ms}ms' : 'H3✓');
-    }
+    parts.add(switch (item.h3Ok) {
+      true => [
+        'H3',
+        if (item.h3Ms != null) '${item.h3Ms} ms',
+        ?h3Colo,
+      ].join(' '),
+      false => _zh ? 'H3 未通过' : 'H3 failed',
+      null => _zh ? 'H3 未测' : 'H3 untested',
+    });
+    final checked = h2 ? 'H2' : (_zh ? '请求' : 'Requests');
+    parts.add(
+      _zh
+          ? '$checked 成功 ${item.successCount}/${item.probeCount}'
+          : '$checked ${item.successCount}/${item.probeCount} passed',
+    );
     if (item.downloadStatus == 'zero') {
       parts.add((_zh ? '无下载速度' : 'No download'));
     } else if (item.downloadStatus == 'blocked') {
@@ -211,13 +253,7 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
       _stage = MyPlanCfProbeStage.latency;
       _completed = 0;
       _total = _subnetLimit > 0 ? _subnetLimit : 1500;
-      _error = null;
-      _results = const [];
-      _partial.clear();
-      _scannedSubnets = 0;
-      _aliveTcp = 0;
-      _elapsedMs = 0;
-      _regionCounts = const {};
+      _clearResults();
     });
 
     bool current() => mounted && widget.issue() == null;
@@ -265,26 +301,23 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
         );
         if (!current()) throw const FormatException('测速已停止');
         final rawList = (raw['results'] as List?) ?? const [];
-        final rawCounts = (raw['regionCounts'] as Map?) ?? const {};
-        final counts = <String, int>{
-          for (final entry in rawCounts.entries)
-            entry.key.toString(): (entry.value as num?)?.toInt() ?? 0,
-        };
+        if (_enableDownloadVerify && _seedPlan != null) {
+          for (final item in rawList.whereType<Map>()) {
+            widget.history?.downloads.manual(_seedPlan!, widget.settings, item);
+          }
+        }
         results = [
           for (final item in rawList)
-            if (item is Map) _parseSweepItem(item),
+            if (item is Map) CfSpeedtestMeasurement.fromSweep(item),
         ];
         if (mounted) {
           _scannedSubnets = (raw['scannedSubnets'] as num?)?.toInt() ?? 0;
           _aliveTcp = (raw['aliveTcp'] as num?)?.toInt() ?? 0;
           _elapsedMs = (raw['elapsedMs'] as num?)?.toInt() ?? 0;
-          _regionCounts = counts;
         }
       }
-      if (!mounted) return;
-      final seedPlan =
-          widget.initialPlan ??
-          (widget.plans.isNotEmpty ? widget.plans.first : null);
+      if (!current()) throw const FormatException('测速已停止');
+      final seedPlan = _seedPlan;
       if (seedPlan != null) {
         widget.history?.remember(
           seedPlan,
@@ -295,6 +328,7 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
       }
       setState(() {
         _results = results;
+        _finished = true;
         _running = false;
         _stage = null;
       });
@@ -306,7 +340,7 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
             (_zh
                 ? '测速中断，请检查网络后重试'
                 : 'Test interrupted. Check your connection and retry.');
-        _results = _partial.values.toList();
+        _results = widget.issue() == null ? _partial.values.toList() : const [];
         _running = false;
         _stage = null;
       });
@@ -316,6 +350,13 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
   Future<void> _retestSingleIp(int index) async {
     if (_running || _retestingIp != null) return;
     if (index < 0 || index >= _results.length) return;
+    if (widget.issue() case final message?) {
+      setState(() {
+        _clearResults();
+        _error = message;
+      });
+      return;
+    }
     final currentItem = _results[index];
     final target = _resolveProbeTarget();
     setState(() {
@@ -345,14 +386,30 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
         earlyExitOnCname: false,
       );
       final rawList = (raw['results'] as List?) ?? const [];
-      if (mounted && rawList.isNotEmpty && rawList.first is Map) {
-        final refreshed = _parseSweepItem(rawList.first as Map);
-        final next = List<MyPlanCfProbeResult>.from(_results);
-        next[index] = refreshed.copyWith(
-          colo: refreshed.colo ?? currentItem.colo,
-        );
-        setState(() => _results = next);
+      if (!mounted) return;
+      if (widget.issue() case final message?) {
+        setState(() {
+          _clearResults();
+          _error = message;
+        });
+        return;
       }
+      if (rawList.isEmpty || rawList.first is! Map) {
+        setState(() {
+          _results = List.of(_results)..removeAt(index);
+          _error = _zh ? '复测未通过，已移除该地址' : 'Retest failed. Address removed.';
+        });
+        return;
+      }
+      final item = rawList.first as Map;
+      final refreshed = CfSpeedtestMeasurement.fromSweep(item);
+      if (_seedPlan case final plan?) {
+        widget.history?.downloads.manual(plan, widget.settings, item);
+      }
+      setState(() {
+        _results = List.of(_results)..[index] = refreshed;
+        _error = null;
+      });
     } catch (_) {
       if (mounted) {
         setState(
@@ -368,7 +425,6 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
   @override
   Widget build(BuildContext context) {
     final colorScheme = context.colorScheme;
-    final useIpv6 = widget.ipv6MasterEnabled && _ipv6;
     final regionSummary = _profile.preferredRegions.isEmpty
         ? (_zh ? '全部区域' : 'All regions')
         : _profile.preferredRegions.join(' / ');
@@ -377,175 +433,194 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
       isLoading: _running || _retestingIp != null,
       title: (_zh ? 'Cloudflare 测速' : 'Cloudflare speed test'),
       body: Builder(
-        builder: (bodyContext) => ListView(
-          padding: EdgeInsets.fromLTRB(
-            16,
-            bodyContext.contentTopPadding,
-            16,
-            24 + bodyContext.bottomInset,
-          ),
-          children: [
-            generateSection(
-              items: [
-                ListItem(
-                  key: const Key('cf_speedtest_target_profile'),
-                  title: Text(cfProfileLabel(_profile, _zh)),
-                  subtitle: Text(
-                    (_zh
-                        ? '$regionSummary${_profile.enableCnameHybrid ? ' / ${_profile.preferredCnames.length} 个域名' : ''}'
-                        : '$regionSummary${_profile.enableCnameHybrid ? ' / ${_profile.preferredCnames.length} domains' : ''}'),
-                    style: AppTextStyle.caption1.of(context).toTabular,
-                  ),
-                ),
-                ListItem<int>.options(
-                  key: const Key('cf_speedtest_sample_count'),
-                  title: Text((_zh ? '/24 子网数量' : '/24 subnets')),
-                  value: _subnetLimit,
-                  options: _cfSweepSubnetOptions,
-                  textBuilder: (v) => switch (v) {
-                    512 => (_zh ? '均衡（512）' : 'Balanced (512)'),
-                    1500 => (_zh ? '深度（1500）' : 'Deep (1500)'),
-                    0 => (_zh ? '全部' : 'All'),
-                    _ => (_zh ? '$v 个' : '$v'),
-                  },
-                  onChanged: (v) {
-                    if (_running) return;
-                    setState(() => _subnetLimit = v);
-                  },
-                ),
-                ListItem<int>.options(
-                  key: const Key('cf_speedtest_concurrency'),
-                  title: Text((_zh ? '并发数' : 'Parallel tests')),
-                  value: _concurrency,
-                  options: _cfSweepConcurrencyOptions,
-                  textBuilder: (v) => '$v',
-                  onChanged: (v) {
-                    if (_running) return;
-                    setState(() => _concurrency = v);
-                  },
-                ),
-                ListItem.toggle(
-                  key: const Key('cf_speedtest_download_toggle'),
-                  title: Text((_zh ? '下载测试（1 MB）' : 'Download test (1 MB)')),
-                  subtitle: Text(
-                    (_zh
-                        ? '仅检查排名靠前的地址能否下载，速度仅供参考。'
-                        : 'Checks top addresses for successful downloads. Speeds are estimates.'),
-                    style: AppTextStyle.caption1.of(context),
-                  ),
-                  value: _enableDownloadVerify,
-                  onChanged: _running
-                      ? null
-                      : (v) => setState(() => _enableDownloadVerify = v),
-                ),
-              ],
+        builder: (bodyContext) => AppBarClearance(
+          child: ListView(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              bodyContext.contentTopPadding - bodyContext.appBarInset,
+              16,
+              24 + bodyContext.bottomInset,
             ),
-            ListHeader(title: (_zh ? 'IP 版本' : 'IP version')),
-            if (!widget.ipv6MasterEnabled)
+            children: [
               generateSection(
                 items: [
                   ListItem(
-                    key: const Key('cf_speedtest_ipv6_locked'),
-                    title: Text((_zh ? '仅 IPv4' : 'IPv4 only')),
+                    key: const Key('cf_speedtest_target_profile'),
+                    title: Text(cfProfileLabel(_profile, _zh)),
                     subtitle: Text(
                       (_zh
-                          ? 'IPv6 已关闭，测速和优选仅使用 IPv4'
-                          : 'IPv6 is off. Tests and selection use IPv4 only.'),
+                          ? '$regionSummary${_profile.enableCnameHybrid ? ' / ${_profile.preferredCnames.length} 个域名' : ''}'
+                          : '$regionSummary${_profile.enableCnameHybrid ? ' / ${_profile.preferredCnames.length} domains' : ''}'),
+                      style: AppTextStyle.caption1.of(context).toTabular,
                     ),
                   ),
-                ],
-              )
-            else
-              SegmentedControl<bool>(
-                key: const Key('cf_speedtest_ip_stack'),
-                segments: const [(false, 'IPv4'), (true, 'IPv6')],
-                value: _ipv6,
-                onChanged: (v) {
-                  if (_running) return;
-                  setState(() => _ipv6 = v);
-                },
-              ),
-            const SizedBox(height: 12),
-            TonalButton(
-              key: const Key('cf_speedtest_start_btn'),
-              size: TonalButtonSize.bar,
-              glyph: AppGlyphs.bolt,
-              label: _running
-                  ? (_zh ? '正在扫描…' : 'Scanning…')
-                  : (_zh ? '开始扫描' : 'Start scan'),
-              onPressed: _running ? null : _start,
-            ),
-            if (_running) ...[
-              const SizedBox(height: 10),
-              generateSection(
-                items: [
-                  DecorationListItem(
-                    key: const Key('cf_speedtest_progress'),
-                    title: Text(
-                      _stageText(),
-                      style: AppTextStyle.footnote.of(context).toTabular,
+                  ListItem<int>.options(
+                    key: const Key('cf_speedtest_sample_count'),
+                    title: Text((_zh ? '/24 子网数量' : '/24 subnets')),
+                    value: _subnetLimit,
+                    options: _cfSweepSubnetOptions,
+                    textBuilder: (v) => switch (v) {
+                      512 => (_zh ? '均衡（512）' : 'Balanced (512)'),
+                      1500 => (_zh ? '深度（1500）' : 'Deep (1500)'),
+                      0 => (_zh ? '全部' : 'All'),
+                      _ => (_zh ? '$v 个' : '$v'),
+                    },
+                    onChanged: (v) {
+                      if (_running) return;
+                      setState(() => _subnetLimit = v);
+                    },
+                  ),
+                  ListItem<int>.options(
+                    key: const Key('cf_speedtest_concurrency'),
+                    title: Text((_zh ? '并发数' : 'Parallel tests')),
+                    value: _concurrency,
+                    options: _cfSweepConcurrencyOptions,
+                    textBuilder: (v) => '$v',
+                    onChanged: (v) {
+                      if (_running) return;
+                      setState(() => _concurrency = v);
+                    },
+                  ),
+                  ListItem.toggle(
+                    key: const Key('cf_speedtest_download_toggle'),
+                    title: Text((_zh ? '下载测试（1 MB）' : 'Download test (1 MB)')),
+                    subtitle: Text(
+                      (_zh
+                          ? '仅检查排名靠前的地址能否下载，速度仅供参考。'
+                          : 'Checks top addresses for successful downloads. Speeds are estimates.'),
+                      style: AppTextStyle.caption1.of(context),
                     ),
-                    subtitle: Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(999),
-                        child: LinearProgressIndicator(
-                          minHeight: 4,
-                          value:
-                              widget.twoStageProbeRunner != null && _total > 0
-                              ? (_completed / _total).clamp(0.0, 1.0)
-                              : null,
+                    value: _enableDownloadVerify,
+                    onChanged: _running
+                        ? null
+                        : (v) => setState(() => _enableDownloadVerify = v),
+                  ),
+                ],
+              ),
+              ListHeader(title: (_zh ? 'IP 版本' : 'IP version')),
+              if (!widget.ipv6MasterEnabled)
+                generateSection(
+                  items: [
+                    ListItem(
+                      key: const Key('cf_speedtest_ipv6_locked'),
+                      title: Text((_zh ? '仅 IPv4' : 'IPv4 only')),
+                      subtitle: Text(
+                        (_zh
+                            ? 'IPv6 已关闭，测速和优选仅使用 IPv4'
+                            : 'IPv6 is off. Tests and selection use IPv4 only.'),
+                      ),
+                    ),
+                  ],
+                )
+              else
+                SegmentedControl<bool>(
+                  key: const Key('cf_speedtest_ip_stack'),
+                  segments: const [(false, 'IPv4'), (true, 'IPv6')],
+                  value: _ipv6,
+                  onChanged: (v) {
+                    if (_running || _retestingIp != null || v == _ipv6) return;
+                    setState(() {
+                      _ipv6 = v;
+                      _clearResults();
+                    });
+                  },
+                ),
+              const SizedBox(height: 12),
+              TonalButton(
+                key: const Key('cf_speedtest_start_btn'),
+                size: TonalButtonSize.bar,
+                glyph: AppGlyphs.bolt,
+                label: _running
+                    ? (_zh ? '正在扫描…' : 'Scanning…')
+                    : (_zh ? '开始扫描' : 'Start scan'),
+                onPressed: _running || _retestingIp != null ? null : _start,
+              ),
+              if (_running) ...[
+                const SizedBox(height: 10),
+                generateSection(
+                  items: [
+                    DecorationListItem(
+                      key: const Key('cf_speedtest_progress'),
+                      title: Text(
+                        _stageText(),
+                        style: AppTextStyle.footnote.of(context).toTabular,
+                      ),
+                      subtitle: Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: LinearProgressIndicator(
+                            minHeight: 4,
+                            value:
+                                widget.twoStageProbeRunner != null && _total > 0
+                                ? (_completed / _total).clamp(0.0, 1.0)
+                                : null,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ],
-              ),
-            ],
-            if (_error != null) ...[
-              const SizedBox(height: 10),
-              ErrorBanner(message: _error),
-            ],
-            if (_results.isNotEmpty) ...[
-              if (_scannedSubnets > 0 || _regionCounts.isNotEmpty) ...[
+                  ],
+                ),
+              ],
+              if (_error != null) ...[
+                const SizedBox(height: 10),
+                ErrorBanner(message: _error),
+              ],
+              if (_finished) ...[
                 const SizedBox(height: 12),
                 generateSection(
                   title: (_zh ? '扫描结果' : 'Scan results'),
                   items: [
                     ListItem(
                       title: Text(
-                        'HK ${_regionCounts['HK'] ?? 0}  /  JP ${_regionCounts['JP'] ?? 0}  /  SG ${_regionCounts['SG'] ?? 0}  /  US ${_regionCounts['US'] ?? 0}',
+                        !_results.any((item) => item.reachable)
+                            ? (_zh ? '没有通过测试的地址' : 'No addresses passed')
+                            : _coverage(),
                         style: AppTextStyle.subheadline.of(context).toTabular,
                       ),
-                      subtitle: Text(
-                        (_zh
-                            ? '已扫 $_scannedSubnets 个子网，TCP 可达 $_aliveTcp${_elapsedMs > 0 ? '，用时 ${(_elapsedMs / 1000).toStringAsFixed(1)} s' : ''}'
-                            : '$_scannedSubnets subnets / $_aliveTcp reachable via TCP${_elapsedMs > 0 ? ' / ${(_elapsedMs / 1000).toStringAsFixed(1)} s' : ''}'),
-                        style: AppTextStyle.caption1.of(context).toTabular,
-                      ),
+                      subtitle: _scannedSubnets == 0
+                          ? null
+                          : Text(
+                              (_zh
+                                  ? '已扫 $_scannedSubnets 个子网，TCP 可达 $_aliveTcp${_elapsedMs > 0 ? '，用时 ${(_elapsedMs / 1000).toStringAsFixed(1)} s' : ''}'
+                                  : '$_scannedSubnets subnets / $_aliveTcp reachable via TCP${_elapsedMs > 0 ? ' / ${(_elapsedMs / 1000).toStringAsFixed(1)} s' : ''}'),
+                              style: AppTextStyle.caption1
+                                  .of(context)
+                                  .toTabular,
+                            ),
                     ),
                   ],
                 ),
               ],
-              const SizedBox(height: 14),
-              generateSection(
-                title: (_zh
-                    ? '选择地址应用到「${_profile.name}」'
-                    : 'Select an address for "${cfProfileLabel(_profile, false)}"'),
-                items: [
-                  for (var i = 0; i < _results.length; i++)
-                    Builder(
-                      builder: (context) {
-                        final item = _results[i];
-                        final isRetesting = _retestingIp == item.ip;
-                        return ListItem(
-                          key: Key('cf_speedtest_result_${item.ip}'),
-                          onTap:
-                              !_running &&
-                                  _retestingIp == null &&
-                                  item.reachable
-                              ? () => Navigator.of(context)
-                                    .pop<CfSpeedtestPickResult>((
+              if (_results.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                generateSection(
+                  title: (_zh
+                      ? '为「${_profile.name}」固定地址'
+                      : 'Pin an address for "${cfProfileLabel(_profile, false)}"'),
+                  items: [
+                    for (var i = 0; i < _results.length; i++)
+                      Builder(
+                        builder: (context) {
+                          final item = _results[i];
+                          final isRetesting = _retestingIp == item.ip;
+                          return ListItem(
+                            key: Key('cf_speedtest_result_${item.ip}'),
+                            onTap:
+                                !_running &&
+                                    _retestingIp == null &&
+                                    item.reachable
+                                ? () {
+                                    if (widget.issue() case final message?) {
+                                      setState(() {
+                                        _clearResults();
+                                        _error = message;
+                                      });
+                                      return;
+                                    }
+                                    Navigator.of(
+                                      context,
+                                    ).pop<CfSpeedtestPickResult>((
                                       plan:
                                           widget.initialPlan ??
                                           (widget.plans.isNotEmpty
@@ -554,73 +629,58 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
                                       profileId: _profile.id,
                                       mode: CfMode.fixed,
                                       ip: item.ip,
-                                      ipv6: useIpv6 || item.ip.contains(':'),
+                                      ipv6: item.ip.contains(':'),
                                       metric: item,
-                                    ))
-                              : null,
-                          leading: GlyphIcon(
-                            item.reachable && item.downloadStatus != 'zero'
-                                ? AppGlyphs.checkCircle
-                                : AppGlyphs.warning,
-                            color:
-                                item.reachable && item.downloadStatus != 'zero'
-                                ? colorScheme.primary
-                                : colorScheme.onSurfaceVariant,
-                          ),
-                          title: Text(
-                            item.ip,
-                            style: AppTextStyle.body.of(context).toTabular,
-                          ),
-                          subtitle: Text(
-                            item.reachable
-                                ? _formatMetricsLine(item)
-                                : _sourceTag(item.cidr),
-                            style: AppTextStyle.caption1.of(context).toTabular,
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            spacing: 8,
-                            children: [
-                              if (item.reachable &&
-                                  widget.twoStageProbeRunner == null)
-                                GestureDetector(
-                                  key: Key('cf_speedtest_retest_${item.ip}'),
-                                  onTap: isRetesting || _running
-                                      ? null
-                                      : () => unawaited(_retestSingleIp(i)),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 4,
-                                      vertical: 2,
-                                    ),
+                                    ));
+                                  }
+                                : null,
+                            leading: GlyphIcon(
+                              item.reachable && item.downloadStatus != 'zero'
+                                  ? AppGlyphs.checkCircle
+                                  : AppGlyphs.warning,
+                              color:
+                                  item.reachable &&
+                                      item.downloadStatus != 'zero'
+                                  ? colorScheme.primary
+                                  : colorScheme.onSurfaceVariant,
+                            ),
+                            title: Text(
+                              item.ip,
+                              style: AppTextStyle.body.of(context).toTabular,
+                            ),
+                            subtitle: Text(
+                              item.reachable
+                                  ? _formatMetricsLine(item)
+                                  : _sourceTag(item.cidr),
+                              style: AppTextStyle.caption1
+                                  .of(context)
+                                  .toTabular,
+                            ),
+                            trailing: !item.reachable
+                                ? Text(
+                                    item.error ?? (_zh ? '不可达' : 'Unreachable'),
+                                  )
+                                : widget.twoStageProbeRunner != null
+                                ? null
+                                : TextButton(
+                                    key: Key('cf_speedtest_retest_${item.ip}'),
+                                    onPressed: _retestingIp != null || _running
+                                        ? null
+                                        : () => unawaited(_retestSingleIp(i)),
                                     child: Text(
                                       isRetesting
                                           ? (_zh ? '测速中' : 'Testing')
                                           : '1 MB',
-                                      style: AppTextStyle.caption1
-                                          .of(context)
-                                          .copyWith(color: colorScheme.primary),
                                     ),
                                   ),
-                                ),
-                              Text(
-                                item.reachable
-                                    ? '${item.effectiveRttMs} ms'
-                                    : (item.error ??
-                                          (_zh ? '不可达' : 'Unreachable')),
-                                style: AppTextStyle.subheadline
-                                    .of(context)
-                                    .toTabular,
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-                ],
-              ),
+                          );
+                        },
+                      ),
+                  ],
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );

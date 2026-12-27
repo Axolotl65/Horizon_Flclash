@@ -12,6 +12,7 @@ export 'cf_directions.dart';
 
 const myPlanCfModeHeader = 'x-horizon-cf-mode';
 const myPlanCfProxiesHeader = 'x-horizon-cf-proxies';
+const myPlanCfCidrsHeader = 'x-horizon-cf-cidrs';
 const defaultCloudflareProbeHost = 'www.cloudflare.com';
 const defaultCloudflareDownloadHost = 'speed.cloudflare.com';
 const defaultCloudflareDownloadPath = '/__down?bytes=1048576';
@@ -35,6 +36,12 @@ const _cfUsColos = <String>{
   'CMH', 'IND', 'CLE', 'BUF', 'HNL',
 };
 
+const _cfOtherColos = <String>{
+  'TPE', 'KHH', 'ICN', 'GMP', 'PUS', 'MNL', 'CEB', 'KUL', 'BKK', 'SGN',
+  'HAN', 'CGK', 'SYD', 'MEL', 'PER', 'BNE', 'AKL', 'BOM', 'DEL', 'MAA',
+  'BLR', 'FRA', 'AMS', 'CDG', 'LHR', 'WAW', 'MAD', 'YYZ', 'YVR', 'DXB', 'GRU',
+};
+
 String? parseCfRayColoFromHeaders(String rawHeaders) {
   final match = RegExp(
     r'^cf-ray:\s*[^\r\n-]+-([A-Za-z]{3,5})\s*$',
@@ -51,7 +58,7 @@ String? cfRegionForColo(String? colo) {
   if (_cfJpColos.contains(code)) return 'JP';
   if (_cfSgColos.contains(code)) return 'SG';
   if (_cfUsColos.contains(code)) return 'US';
-  return 'OTHER';
+  return _cfOtherColos.contains(code) ? 'OTHER' : 'UNKNOWN';
 }
 
 const officialCloudflareIpv4Cidrs = <String>[
@@ -1306,10 +1313,12 @@ const _listEq = ListEquality<String>();
 class MyPlanCfSubscriptionMetadata {
   final String mode;
   final List<String> proxies;
+  final List<String> customCidrs;
 
   const MyPlanCfSubscriptionMetadata({
     this.mode = 'off',
     this.proxies = const [],
+    this.customCidrs = const [],
   });
 
   static String normalizeMode(Object? raw) {
@@ -1344,12 +1353,14 @@ class MyPlanCfSubscriptionMetadata {
   Map<String, Object?> toJson() => {
     'mode': mode,
     'proxies': proxies,
+    if (customCidrs.isNotEmpty) 'customCidrs': customCidrs,
   };
 
   factory MyPlanCfSubscriptionMetadata.fromJson(Map<String, Object?> json) {
     return MyPlanCfSubscriptionMetadata(
       mode: normalizeMode(json['mode']),
       proxies: parseProxyHeader(json['proxies']),
+      customCidrs: parseProxyHeader(json['customCidrs']),
     );
   }
 
@@ -1357,11 +1368,13 @@ class MyPlanCfSubscriptionMetadata {
   bool operator ==(Object other) {
     return other is MyPlanCfSubscriptionMetadata &&
         other.mode == mode &&
-        _listEq.equals(other.proxies, proxies);
+        _listEq.equals(other.proxies, proxies) &&
+        _listEq.equals(other.customCidrs, customCidrs);
   }
 
   @override
-  int get hashCode => Object.hash(mode, _listEq.hash(proxies));
+  int get hashCode =>
+      Object.hash(mode, _listEq.hash(proxies), _listEq.hash(customCidrs));
 }
 
 class MyPlanCfHeaderCache {

@@ -8,7 +8,8 @@ import 'package:fl_clash/providers/providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'cf_auto_probe.dart';
+import 'cf_screen.dart';
+import 'cf_snapshot.dart';
 import 'cf_auto_quality.dart';
 import 'cf_optimizer.dart';
 import 'cf_selection.dart';
@@ -20,88 +21,18 @@ void registerCfAutoSelection(ProviderContainer container) {
   container.listen(_cfAutoProvider, (_, _) {});
 }
 
-final cfAutoProbeProvider = Provider((_) => cfTargetProbe);
-
-final cfAutoSweepProvider = Provider<
-  Future<String?> Function({
-    required bool ipv6,
-    required CfTarget target,
-    required String? currentIp,
-    required CfOptimizerSettings settings,
-  })?
->(
-  (ref) => ({
-    required ipv6,
-    required target,
-    required currentIp,
-    required settings,
-  }) async {
-    final ipv6MasterEnabled = ref.read(
-      patchClashConfigProvider.select((c) => c.ipv6),
-    );
-    final effectiveIpv6 = ipv6 && ipv6MasterEnabled;
-    final activeProfile = settings.activeProfile;
-    final raw = await ref.read(coreHandlerProvider).cfSweep(
-      ipv6: effectiveIpv6,
-      concurrency: 64,
-      maxSubnets: 256,
-      sni: target.sni,
-      host: target.host,
-      port: target.port,
-      preferredCnames: activeProfile.enableCnameHybrid
-          ? activeProfile.preferredCnames
-          : const [],
-      customCidrs: const [],
-      preferredRegions: activeProfile.preferredRegions,
-      excludeIps: [?currentIp],
-      enableDownload: true,
-      enableH3Probe: true,
-      downloadHost: settings.downloadTestHost,
-      downloadPath: settings.downloadTestPath,
-      downloadMaxBytes: cloudflareAutoBandwidthCapBytes,
-      minMbps: 0,
-      targetPerRegion: 1,
-      earlyExitOnCname: true,
-    );
-    final results = (raw['results'] as List?) ?? const [];
-    for (final item in results) {
-      if (item is Map) {
-        final ip = (item['ip'] as String?)?.trim() ?? '';
-        final loss = (item['lossRate'] as num?)?.toDouble() ?? 1.0;
-        final dlStatus = (item['downloadStatus'] as String?)?.trim() ?? '';
-        if (ip.isNotEmpty && loss == 0.0 && dlStatus != 'zero') {
-          return ip;
-        }
-      }
-    }
-    return null;
-  },
-);
-
-final cfAutoBandwidthProbeProvider = Provider<
-  MyPlanCfBandwidthProbeFn Function(CfOptimizerSettings settings)?
->(
-  (_) =>
-      (settings) =>
-          (ip, host, timeout, maxBytes) => defaultCloudflareBandwidthProbe(
-            ip,
-            host,
-            timeout,
-            maxBytes,
-            downloadPath: settings.downloadTestPath,
-          ),
-);
-
-final cfCnameLookupProvider = Provider<
-  Future<List<CloudflareProbeCandidate>> Function(
-    List<String> domains, {
-    required bool ipv6,
-  })
->(
-  (_) =>
-      (domains, {required bool ipv6}) =>
-          resolveCloudflareCnameCandidates(domains, ipv6: ipv6),
-);
+final cfAutoSweepProvider = Provider((ref) {
+  final core = ref.watch(coreHandlerProvider);
+  final downloads = ref.watch(cfCandidateHistoryProvider).downloads;
+  return (
+    CfScreen screen,
+    CfSnapshot snapshot,
+    CfProfile profile,
+    List<String> cidrs,
+    bool dualStack,
+    int count,
+  ) => screen.run(core, snapshot, profile, cidrs, dualStack, count, downloads);
+});
 
 final cfRouteDelayReporterProvider = Provider<void Function(int)?>((ref) {
   final applied = ref.watch(myPlanAppliedSubscriptionProvider);
@@ -130,6 +61,8 @@ final _cfAutoProvider = Provider<_CfWatcher?>((ref) {
   );
   if (profile == null) return null;
   ref.watch(cfAccountProvider);
+  ref.watch(patchClashConfigProvider.select((c) => c.ipv6));
+  ref.watch(myPlanPortSettingsProvider.select((s) => s.cfOptimizerSettings));
   ref.watch(realTestUrlProvider(null));
   final route = ref.watch(cfSelectionRouteProvider);
   if (route.mode == Mode.direct) return null;
@@ -155,6 +88,9 @@ class _CfWatcher {
   Map<String, CfPlan> _plans = {};
   final _quality = <String, CfAutoQuality>{};
   Timer? _readTimer;
+  Timer? _expiry;
+  late CfSnapshot _snapshot;
+  Map<String, Map> _definitions = {};
   bool _reading = false;
   bool _running = false;
   String? _active;
@@ -165,8 +101,10 @@ class _CfWatcher {
   void dispose() {
     _settle?.cancel();
     _readTimer?.cancel();
+    _expiry?.cancel();
     _applied = null;
     _plans = {};
+    _definitions = {};
   }
 
   bool get _live =>
@@ -179,8 +117,10 @@ class _CfWatcher {
     if (_applied == applied) return;
     if (_applied == null) _listen();
     _plans = {};
+    _definitions = {};
     _track(null);
     _applied = applied;
+    _expiry?.cancel();
     _settle?.cancel();
     _settle = Timer(const Duration(seconds: 1), () async {
       if (!_current(applied)) return;
@@ -193,7 +133,13 @@ class _CfWatcher {
         final prefs = await SharedPreferences.getInstance();
         if (!_current(applied)) return;
         _prefs = prefs;
+        _snapshot = CfSnapshot.fromConfig(raw);
+        _definitions = {
+          for (final item in proxies.whereType<Map>())
+            if (plans.containsKey(item['name'])) item['name'] as String: item,
+        };
         _plans = plans;
+        _watchExpiry(applied);
         _quality.clear();
         _track(route.name);
         await _readQuality();
@@ -210,8 +156,49 @@ class _CfWatcher {
       (MyPlanCfHeaderCache.instance.getMemoryByProfileId(id)?.mode ?? 'off') !=
           'off';
 
+  void _watchExpiry(MyPlanAppliedSubscription applied) {
+    _expiry?.cancel();
+    final ports = ref.read(myPlanPortSettingsProvider);
+    final expiries = <DateTime>[];
+    for (final plan in _plans.values) {
+      final choice = ports.choiceFor(id, plan);
+      if (choice == null || choice.mode != CfMode.auto) continue;
+      if (!_snapshot.allows(choice.upload, choice.download)) {
+        expiries.add(DateTime.now());
+        break;
+      }
+      final date = _snapshot.firstExpiry(choice.upload, choice.download);
+      if (date != null) expiries.add(date);
+    }
+    if (expiries.isEmpty) return;
+    expiries.sort();
+    _expiry = Timer(expiries.first.difference(DateTime.now()), () {
+      if (!_current(applied)) return;
+      final settings = ref.read(myPlanPortSettingsProvider);
+      final keep = settings.cfPreferences
+          .where(
+            (c) =>
+                c.profileId != id ||
+                c.mode != CfMode.auto ||
+                _snapshot.allows(c.upload, c.download),
+          )
+          .toList();
+      if (keep.length != settings.cfPreferences.length) {
+        ref
+            .read(myPlanPortSettingsProvider.notifier)
+            .update((s) => s.copyWith(cfPreferences: keep));
+        ref
+            .read(setupActionProvider.notifier)
+            .applyProfileDebounce(silence: true);
+      } else {
+        _watchExpiry(applied);
+      }
+    });
+  }
+
   void _listen() {
     ref.listen(myPlanPortSettingsProvider, (before, after) {
+      if (_plans.isNotEmpty && _applied != null) _watchExpiry(_applied!);
       for (final plan in _plans.values) {
         if (before?.choiceFor(id, plan) != after.choiceFor(id, plan)) {
           _quality.remove(plan.name);
@@ -337,7 +324,7 @@ class _CfWatcher {
       }
     } catch (e) {
       commonPrint.log(
-        'Cannot read TCP quality: $e',
+        'Cannot read TCP quality: ${e.runtimeType}',
         logLevel: LogLevel.warning,
       );
     } finally {
@@ -353,6 +340,18 @@ class _CfWatcher {
     final previous = settings.choiceFor(id, plan);
     if (previous != null && previous.mode != CfMode.auto) return;
     final optimizerSettings = settings.cfOptimizerSettings;
+    final nodeId = cfNodeIdOfPlan(plan.plan);
+    final override = optimizerSettings.nodeOverrides[nodeId];
+    final profile = override?.mode == CfNodeOverrideMode.profile
+        ? optimizerSettings.profileById(override?.profileId) ??
+              optimizerSettings.activeProfile
+        : optimizerSettings.activeProfile;
+    if (override?.mode == CfNodeOverrideMode.domain ||
+        override?.mode == CfNodeOverrideMode.fixed ||
+        profile.hasPinnedIp ||
+        _snapshot.active?.isEmpty == true) {
+      return;
+    }
     final budget = CfAutoBudget(
       _prefs,
       id,
@@ -376,6 +375,7 @@ class _CfWatcher {
         budget,
         work,
         optimizerSettings,
+        profile,
         cooldownDue: cooldownDue,
       ).whenComplete(() {
         _running = false;
@@ -389,7 +389,8 @@ class _CfWatcher {
     MyPlanAppliedSubscription applied,
     CfAutoBudget budget,
     CfSelectionSession work,
-    CfOptimizerSettings optimizerSettings, {
+    CfOptimizerSettings optimizerSettings,
+    CfProfile profile, {
     required bool cooldownDue,
   }) async {
     bool current() =>
@@ -432,7 +433,6 @@ class _CfWatcher {
               (ref.read(myPlanAppliedSubscriptionProvider) ?? applied) ==
                   applied,
         );
-        dialogs.showBanner('当前优选 IP 不可达，已自动回退到订阅域名');
       }
 
       if (!await matchesRunning()) return;
@@ -474,81 +474,91 @@ class _CfWatcher {
       if (!current() || latest['DIRECT'] == true || latest[plan.name] != true) {
         return;
       }
-      final probe = ref.read(cfAutoProbeProvider);
-      final goSweep = ref.read(cfAutoSweepProvider);
-      final bandwidthFactory = ref.read(cfAutoBandwidthProbeProvider);
-      final bandwidthProbe = bandwidthFactory?.call(optimizerSettings);
-      final history = ref.read(cfCandidateHistoryProvider);
-      final pair = await chooseAutomaticCfPair(
-        plan: plan,
-        previous: previous,
-        independent: work.independent.contains((id, plan.plan, plan.revision)),
-        pick: (targets, ip, direction) async {
-          final ipv6 = ip?.contains(':') ?? false;
-          if (goSweep != null) {
-            try {
-              final swept = await goSweep(
-                ipv6: ipv6,
-                target: targets.first,
-                currentIp: ip,
-                settings: optimizerSettings,
-              );
-              if (!current()) return null;
-              if (swept != null) return swept;
-            } catch (_) {
-              // Fall back to Dart probe runner if core sweep is unavailable.
-            }
-          }
-          final cnameLookup = ref.read(cfCnameLookupProvider);
-          final cnameCandidates = optimizerSettings.enableCnameHybrid
-              ? await cnameLookup(
-                  optimizerSettings.preferredCnames,
-                  ipv6: ipv6,
-                )
-              : const <CloudflareProbeCandidate>[];
-          if (!current()) return null;
-          final outcome = await runQualityDrivenCfSelection(
-            plan: plan,
-            direction: direction,
-            ipv6: ipv6,
-            sniHost: targets.first.sni,
-            history: history,
-            probeFn: probe(targets, current),
-            currentIp: ip,
-            cnameCandidates: cnameCandidates,
-            preferredRegions: optimizerSettings.preferredRegions,
-            minAcceptableMbps: optimizerSettings.minAcceptableMbps,
-            cidrSampleCount: 24,
-            concurrency: 3,
-            downloadHost: optimizerSettings.downloadTestHost,
-            bandwidthProbeFn: bandwidthProbe,
-            isCurrent: current,
-          );
-          if (!current()) return null;
-          return outcome.selectedIp;
-        },
+      final requests = CfScreen.directions(
+        plan,
+        _definitions[plan.name]!,
+        previous,
+      );
+      final sweep = ref.read(cfAutoSweepProvider);
+      final dualStack = ref.read(patchClashConfigProvider).ipv6;
+      final cidrs =
+          MyPlanCfHeaderCache.instance.getMemoryByProfileId(id)?.customCidrs ??
+          const <String>[];
+      List<String>? uploads, downloads;
+      for (final screen in requests) {
+        final ips = await sweep(
+          screen,
+          _snapshot,
+          profile,
+          cidrs,
+          dualStack,
+          requests.length,
+        );
+        if (!current()) return;
+        if (ips == null) return;
+        if (ips.isEmpty) {
+          if (completelyDead) await fallbackToDomain('没有通过检测的地址');
+          return;
+        }
+        if (screen.download) {
+          downloads = ips;
+        } else {
+          uploads = ips;
+        }
+      }
+      if (!await matchesRunning()) return;
+      final trial = await core.checkCfCandidate(
+        profileId: id,
+        name: plan.name,
+        plan: plan.plan,
+        revision: plan.revision,
+        upload: null,
+        download: null,
+        uploadCandidates: uploads,
+        downloadCandidates: downloads,
+        customCidrs: cidrs,
+        url: 'https://speed.cloudflare.com/__down?bytes=4096',
+        timeout: ref.read(appSettingProvider).delayTestTimeout,
       );
       if (!current()) return;
-      if (pair == null) {
-        if (completelyDead) {
-          await fallbackToDomain('没有通过测速的地址，保留原配置');
-        } else {
-          dialogs.showBanner('没有通过测速的地址，保留原配置');
+      if (trial['samples'] case final List samples) {
+        ref
+            .read(cfCandidateHistoryProvider)
+            .downloads
+            .record(
+              plan,
+              {
+                for (final screen in requests)
+                  screen.download: screen.protocols.single,
+              },
+              samples,
+              DateTime.now(),
+            );
+      }
+      if (trial['accepted'] != true || trial['downloadVerified'] != true) {
+        if (trial['originalHealthy'] == true &&
+            trial['previousFailed'] == true) {
+          await fallbackToDomain('原域名可用，当前地址异常');
         }
         return;
       }
-      if (!await matchesRunning()) return;
+      final up = trial['upload'] as String?,
+          down = trial['download'] as String?;
+      if ((plan.upload != null && uploads?.contains(up) != true) ||
+          (plan.split &&
+              plan.download != null &&
+              downloads?.contains(down) != true) ||
+          (!plan.split && up != down) ||
+          !_snapshot.allows(up, down) ||
+          !await matchesRunning()) {
+        return;
+      }
       await applyCfSelection(
         ref.container,
         plan: plan,
         previous: previous,
-        next: cfChoice(
-          id,
-          plan,
-          CfMode.auto,
-          pair.ip,
-          downloadIp: pair.downloadIp,
-        ),
+        precheckedHealthy: trial['previousHealthy'] == true,
+        next: cfChoice(id, plan, CfMode.auto, up, downloadIp: down),
         // A failed setup clears its receipt. A recovery is still allowed for
         // the same inputs, but never after a different version was applied.
         current: () =>
@@ -557,7 +567,11 @@ class _CfWatcher {
             _applied == applied &&
             (ref.read(myPlanAppliedSubscriptionProvider) ?? applied) == applied,
       );
-    } catch (_) {
+    } catch (error) {
+      commonPrint.log(
+        'CF auto trial failed: ${error.runtimeType}',
+        logLevel: LogLevel.warning,
+      );
       if (current()) dialogs.showBanner('自动测速未完成，请检查网络或手动测速');
     }
   }

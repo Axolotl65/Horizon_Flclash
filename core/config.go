@@ -42,8 +42,17 @@ func handleSetupConfig(params *SetupParams) error {
 	return setupConfig(params)
 }
 
-func handleReadConfig(params PathParams) (*config.RawConfig, error) {
-	return readRawConfig(params.Path)
+func handleReadConfig(params PathParams) (*cfProfileConfig, error) {
+	defer scheduleLoadMemoryRelease()
+	buf, err := os.ReadFile(params.Path)
+	if err != nil {
+		return nil, err
+	}
+	buf, err = age.DecryptBytes(buf)
+	if err != nil {
+		return nil, err
+	}
+	return decodeCfProfile(buf)
 }
 
 func readRawConfig(path string) (*config.RawConfig, error) {

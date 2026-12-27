@@ -5,7 +5,6 @@ import (
 
 	"github.com/metacubex/mihomo/adapter/provider"
 	P "github.com/metacubex/mihomo/component/process"
-	"github.com/metacubex/mihomo/config"
 	"github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/tunnel"
@@ -153,7 +152,7 @@ type ProfileProxyMeta struct {
 }
 
 type ProfileBase struct {
-	Config        *config.RawConfig  `json:"config"`
+	Config        *cfProfileConfig   `json:"config"`
 	Digest        string             `json:"digest"`
 	MatchRules    []string           `json:"match-rules"`
 	AntiLoopRules []string           `json:"anti-loop-rules,omitempty"`

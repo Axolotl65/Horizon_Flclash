@@ -245,6 +245,14 @@ abstract class CoreHandlerInterface {
     required double minMbps,
     required int targetPerRegion,
     required bool earlyExitOnCname,
+    List<String>? candidateIps,
+    bool? dualStack,
+    String? originRegion,
+    List<String>? protocols,
+    bool? metered,
+    int? maxRequests,
+    int? maxTotalBytes,
+    int? timeoutMs,
   }) => _query(
     CoreMethod.cfSweep,
     _json,
@@ -269,11 +277,23 @@ abstract class CoreHandlerInterface {
       'minMbps': minMbps,
       'targetPerRegion': targetPerRegion,
       'earlyExitOnCname': earlyExitOnCname,
+      'candidateIps': ?candidateIps,
+      'dualStack': ?dualStack,
+      'originRegion': ?originRegion,
+      'protocols': ?protocols,
+      'metered': ?metered,
+      'maxRequests': ?maxRequests,
+      'maxTotalBytes': ?maxTotalBytes,
+      'timeoutMs': ?timeoutMs,
     },
     timeout: const Duration(seconds: 55),
   );
 
-  Future<({bool accepted, bool previousHealthy})> checkCfCandidate({
+  Future<Map<String, dynamic>> checkCfCandidate({
+    required int profileId,
+    List<String>? uploadCandidates,
+    List<String>? downloadCandidates,
+    List<String> customCidrs = const [],
     required String name,
     required String plan,
     required int revision,
@@ -283,14 +303,12 @@ abstract class CoreHandlerInterface {
     required int timeout,
   }) => _query(
     CoreMethod.cfCandidate,
-    (data) {
-      final result = _json(data);
-      return (
-        accepted: result['accepted'] as bool,
-        previousHealthy: result['previousHealthy'] as bool,
-      );
-    },
+    _json,
     arguments: {
+      'profileId': profileId,
+      'uploadCandidates': ?uploadCandidates,
+      'downloadCandidates': ?downloadCandidates,
+      'customCidrs': customCidrs,
       'name': name,
       'plan': plan,
       'revision': revision,

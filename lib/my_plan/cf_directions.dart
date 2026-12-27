@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'cf_settings.dart';
+import 'cf_snapshot.dart';
 
 const cfOverridesKey = 'cf-proxy-server-overrides';
 
@@ -17,11 +18,7 @@ String cfHostDisplayName(String proxyName) {
   return proxyName.trim();
 }
 
-typedef CfHostGroup = ({
-  String nodeId,
-  String displayName,
-  List<CfPlan> plans,
-});
+typedef CfHostGroup = ({String nodeId, String displayName, List<CfPlan> plans});
 
 List<CfHostGroup> cfHostGroupsFromPlans(Iterable<CfPlan> plans) {
   final byNode = <String, List<CfPlan>>{};
@@ -103,76 +100,30 @@ void applyNodeIpVersionOverridesToRawConfig({
   }
 }
 
-String? _pickProfileIp({
-  required String? ipv4,
-  required String? ipv6,
-  required bool ipv6MasterEnabled,
-  required String? effectiveIpVersion,
-}) {
-  final v4 = (ipv4 != null && InternetAddress.tryParse(ipv4) != null)
-      ? ipv4
-      : null;
-  final v6 = (ipv6 != null && InternetAddress.tryParse(ipv6) != null)
-      ? ipv6
-      : null;
-  if (!ipv6MasterEnabled || effectiveIpVersion == 'ipv4-only') {
-    return v4;
-  }
-  if (effectiveIpVersion == 'ipv6-only') {
-    return v6;
-  }
-  if (effectiveIpVersion == 'ipv6-prefer') {
-    return v6 ?? v4;
-  }
-  return v4 ?? v6;
-}
-
-({bool skipDomain, String? ip}) resolveCfOverrideForNode({
+({bool override, String? ip}) resolveCfOverrideForNode({
   required CfOptimizerSettings settings,
   required String nodeId,
   required bool ipv6MasterEnabled,
-  required String? effectiveIpVersion,
 }) {
   final ov = settings.nodeOverrides[nodeId];
-  if (ov != null) {
-    switch (ov.mode) {
-      case CfNodeOverrideMode.domain:
-        return (skipDomain: true, ip: null);
-      case CfNodeOverrideMode.fixed:
-        return (
-          skipDomain: false,
-          ip: _pickProfileIp(
-            ipv4: ov.fixedIpv4,
-            ipv6: ov.fixedIpv6,
-            ipv6MasterEnabled: ipv6MasterEnabled,
-            effectiveIpVersion: effectiveIpVersion,
-          ),
-        );
-      case CfNodeOverrideMode.profile:
-        final prof = settings.profileById(ov.profileId) ?? settings.activeProfile;
-        return (
-          skipDomain: false,
-          ip: _pickProfileIp(
-            ipv4: prof.pinnedIpv4,
-            ipv6: prof.pinnedIpv6,
-            ipv6MasterEnabled: ipv6MasterEnabled,
-            effectiveIpVersion: effectiveIpVersion,
-          ),
-        );
-      case CfNodeOverrideMode.followDefault:
-        break;
-    }
+  if (ov?.mode == CfNodeOverrideMode.domain) return (override: true, ip: null);
+  final profile = ov?.mode == CfNodeOverrideMode.profile
+      ? settings.profileById(ov?.profileId) ?? settings.activeProfile
+      : settings.activeProfile;
+  final fixed = ov?.mode == CfNodeOverrideMode.fixed;
+  final v4 = fixed ? ov!.fixedIpv4 : profile.pinnedIpv4;
+  final v6 = fixed ? ov!.fixedIpv6 : profile.pinnedIpv6;
+  // An inactive IPv6-only pin keeps the domain, even with an older auto choice.
+  if (v4 != null &&
+      InternetAddress.tryParse(v4)?.type == InternetAddressType.IPv4) {
+    return (override: true, ip: v4);
   }
-  final active = settings.activeProfile;
-  return (
-    skipDomain: false,
-    ip: _pickProfileIp(
-      ipv4: active.pinnedIpv4,
-      ipv6: active.pinnedIpv6,
-      ipv6MasterEnabled: ipv6MasterEnabled,
-      effectiveIpVersion: effectiveIpVersion,
-    ),
-  );
+  if (ipv6MasterEnabled &&
+      v6 != null &&
+      InternetAddress.tryParse(v6)?.type == InternetAddressType.IPv6) {
+    return (override: true, ip: v6);
+  }
+  return (override: fixed || profile.hasPinnedIp, ip: null);
 }
 
 enum CfMode { auto, fixed, domain }
@@ -374,11 +325,20 @@ void applyCloudflareServerOverridesToRawConfig({
   bool ipv6MasterEnabled = true,
 }) {
   rawConfig.remove(cfOverridesKey);
+  final hints = rawConfig.remove('x-flclash-cf-plans');
   if (effectiveCfMode != 'opt_in' && effectiveCfMode != 'force_global') return;
+  final candidates = CfSnapshot.fromConfig(rawConfig);
   final legacyChoices = {
     for (final choice in preferences)
       if (choice.profileId == profileId &&
           choice.mode != CfMode.domain &&
+          (choice.mode != CfMode.auto ||
+              candidates.allows(choice.upload, choice.download)) &&
+          (ipv6MasterEnabled ||
+              ![
+                choice.upload,
+                choice.download,
+              ].nonNulls.any((ip) => ip.contains(':'))) &&
           (choice.upload != null || choice.download != null))
         choice.plan: choice,
   };
@@ -387,10 +347,36 @@ void applyCloudflareServerOverridesToRawConfig({
   if (legacyChoices.isEmpty && !hasProfileSystem) return;
   final proxies = rawConfig['proxies'];
   if (proxies is! List) {
+    if (hasProfileSystem && hints is List) {
+      for (final hint in hints.whereType<Map>()) {
+        final plan = hint['plan'];
+        final revision = hint['revision'];
+        if (plan is! String || revision is! int) continue;
+        final resolved = resolveCfOverrideForNode(
+          settings: cfSettings,
+          nodeId: cfNodeIdOfPlan(plan),
+          ipv6MasterEnabled: ipv6MasterEnabled,
+        );
+        if (!resolved.override) continue;
+        if (resolved.ip == null) {
+          legacyChoices.remove(plan);
+          continue;
+        }
+        legacyChoices[plan] = (
+          profileId: profileId,
+          plan: plan,
+          revision: revision,
+          mode: CfMode.fixed,
+          upload: hint['upload'] == true ? resolved.ip : null,
+          download: hint['download'] == true ? resolved.ip : null,
+        );
+      }
+    }
     if (legacyChoices.isNotEmpty) {
       rawConfig[cfOverridesKey] = [
         for (final choice in legacyChoices.values)
           {
+            if (choice.mode == CfMode.auto) 'mode': 'auto',
             'plan': choice.plan,
             'revision': choice.revision,
             'upload': ?choice.upload,
@@ -414,17 +400,13 @@ void applyCloudflareServerOverridesToRawConfig({
 
     if (hasProfileSystem) {
       final nodeId = cfNodeIdOfPlan(target.plan);
-      final effectiveIpVer = proxy['ip-version'] as String?;
       final resolved = resolveCfOverrideForNode(
         settings: cfSettings,
         nodeId: nodeId,
         ipv6MasterEnabled: ipv6MasterEnabled,
-        effectiveIpVersion: effectiveIpVer,
       );
-      if (resolved.skipDomain) {
-        handledByProfile = true;
-      } else if (resolved.ip != null) {
-        handledByProfile = true;
+      handledByProfile = resolved.override;
+      if (handledByProfile) {
         if (target.upload != null) uploadIp = resolved.ip;
         if (target.download != null) downloadIp = resolved.ip;
       }
@@ -441,10 +423,6 @@ void applyCloudflareServerOverridesToRawConfig({
       }
       uploadIp = choice.upload;
       downloadIp = choice.download;
-      if (!ipv6MasterEnabled) {
-        if (uploadIp != null && uploadIp.contains(':')) uploadIp = null;
-        if (downloadIp != null && downloadIp.contains(':')) downloadIp = null;
-      }
     }
 
     if (uploadIp == null && downloadIp == null) continue;

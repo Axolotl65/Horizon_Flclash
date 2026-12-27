@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -219,11 +218,12 @@ type cfProbeParams struct {
 	Port, Timeout, Bytes int
 }
 type cfProbeMetrics struct {
-	TCP      int64  `json:"tcp"`
-	HTTPS    int64  `json:"https"`
-	Bytes    int64  `json:"bytes"`
-	Transfer int64  `json:"transfer"`
-	Colo     string `json:"colo,omitempty"`
+	DownloadMaxGapMs int64  `json:"downloadMaxGapMs,omitempty"`
+	TCP              int64  `json:"tcp"`
+	HTTPS            int64  `json:"https"`
+	Bytes            int64  `json:"bytes"`
+	Transfer         int64  `json:"transfer"`
+	Colo             string `json:"colo,omitempty"`
 }
 
 func parseCfRayColo(cfRay string) string {
@@ -248,7 +248,7 @@ func buildCfProbePath(rawPath string, bytes int) (string, string) {
 		return "/cdn-cgi/trace", ""
 	}
 	trimmed := strings.TrimSpace(rawPath)
-	if trimmed == "" {
+	if trimmed == "" || trimmed == "/__down?bytes=1048576" {
 		return "/__down", fmt.Sprintf("bytes=%d", bytes)
 	}
 	if !strings.HasPrefix(trimmed, "/") {
@@ -300,101 +300,29 @@ func handleCfProbe(p cfProbeParams) (cfProbeMetrics, error) {
 	}
 	if p.Bytes > 0 {
 		bodyStart := time.Now()
-		result.Bytes, err = io.Copy(io.Discard, io.LimitReader(res.Body, int64(p.Bytes)))
+		sample := readCfDownload(res.Body, res.Header, res.ContentLength, bodyStart, int64(p.Bytes))
+		result.Bytes, result.DownloadMaxGapMs = sample.bytes, sample.gap.Milliseconds()
 		result.Transfer = max(1, time.Since(bodyStart).Milliseconds())
-		if result.Bytes == 0 || err != nil {
+		if sample.outcome != "complete" || result.Bytes != int64(p.Bytes) {
 			return result, errors.New("incomplete bandwidth probe")
 		}
 	}
 	return result, nil
 }
 
-type cfCandidateParams struct {
-	Name, Plan            string
-	Revision              int
-	Upload, Download, URL string
-	Timeout               int
-}
-
-type cfCandidateCheck struct {
-	Accepted        bool `json:"accepted"`
-	PreviousHealthy bool `json:"previousHealthy"`
-}
-
-func handleCfCandidate(p cfCandidateParams) (cfCandidateCheck, error) {
-	definition, err := handleGetProxyDefinition(NameParams{Name: p.Name})
-	if err != nil {
-		return cfCandidateCheck{}, err
-	}
-	meta, _ := definition["x-horizon-cf"].(map[string]any)
-	targets := cfEndpoints(definition)
-	choice := cfAddresses{p.Plan, &p.Revision, p.Upload, p.Download}
-	if len(targets) == 0 || !choice.valid() || meta["plan"] != p.Plan || meta["revision"] != p.Revision || meta["upload"] != (p.Upload != "") || meta["download"] != (p.Download != "") || len(targets) == 1 && p.Upload != p.Download {
-		return cfCandidateCheck{}, errors.New("candidate does not match running plan")
-	}
-	if p.Upload != "" {
-		definition["server"] = p.Upload
-	}
-	if len(targets) == 2 && p.Download != "" {
-		definition["xhttp-opts"].(map[string]any)["download-settings"].(map[string]any)["server"] = p.Download
-	}
-	current := lookupProxy(p.Name)
-	if current == nil {
-		return cfCandidateCheck{}, errors.New("running proxy unavailable")
-	}
-	var proxy C.Proxy
-	if runtime.GOOS == "darwin" {
-		proxy, err = cfMacProxy(definition, cfEndpoints(definition), current)
-	} else {
-		proxy, err = adapter.ParseProxy(definition, adapter.WithTunnelForAPI(tunnel.Tunnel))
-	}
-	if err != nil {
-		return cfCandidateCheck{}, err
-	}
-	defer proxy.Close()
-	// Both routes receive a fresh HTTPS request under the same conditions.
-	type measurement struct {
-		delay time.Duration
-		err   error
-	}
-	baseline := make(chan measurement, 1)
-	go func() {
-		elapsed, err := cfRouteQuality(current, p.URL, int64(p.Timeout))
-		baseline <- measurement{elapsed, err}
-	}()
-	candidate, candidateErr := cfRouteQuality(proxy, p.URL, int64(p.Timeout))
-	original := <-baseline
-	return cfCandidateCheck{Accepted: candidateErr == nil && (original.err != nil || original.delay-candidate >= max(50*time.Millisecond, original.delay/5)), PreviousHealthy: original.err == nil}, nil
-}
-
 func cfRouteQuality(proxy C.Proxy, target string, timeout int64) (time.Duration, error) {
-	u, err := url.Parse(target)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return 0, errors.New("HTTPS verification target required")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeoutFromMillis(timeout, defaultDelayTestTimeout))
 	defer cancel()
-	transport := http.Transport{DialContext: func(_ context.Context, network, address string) (net.Conn, error) {
+	sample := cfTrialTarget{url: target}.measure(ctx, cfRouteTransport(ctx, proxy))
+	return sample.delay, sample.err
+}
+
+func cfRouteTransport(ctx context.Context, proxy C.Proxy) *http.Transport {
+	return &http.Transport{DialContext: func(_ context.Context, network, address string) (net.Conn, error) {
 		metadata, err := probeMetadata(address)
 		if err != nil {
 			return nil, err
 		}
 		return proxy.DialContext(ctx, metadata)
-	}, DisableKeepAlives: true}
-	defer transport.CloseIdleConnections()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return 0, err
-	}
-	start := time.Now()
-	resp, err := transport.RoundTrip(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	return time.Since(start), err
+	}, DisableKeepAlives: true, DisableCompression: true}
 }

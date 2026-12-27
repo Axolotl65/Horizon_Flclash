@@ -46,7 +46,7 @@ func handleGetProfileBase(params PathParams) (*ProfileBase, error) {
 		return nil, err
 	}
 	digest := sha256.Sum256(buf)
-	raw, err := unmarshalRawConfig(buf)
+	raw, err := decodeCfProfile(buf)
 	if err != nil {
 		return nil, err
 	}
@@ -62,6 +62,20 @@ func handleGetProfileBase(params PathParams) (*ProfileBase, error) {
 	for _, rule := range raw.Rule {
 		if isMatchRule(rule) {
 			base.MatchRules = append(base.MatchRules, rule)
+		}
+	}
+	// The host needs directions for pinned edges, not the proxy credentials.
+	for _, proxy := range raw.Proxy {
+		meta, _ := proxy["x-horizon-cf"].(map[string]any)
+		if meta["version"] != 1 {
+			continue
+		}
+		plan, _ := meta["plan"].(string)
+		revision, _ := meta["revision"].(int)
+		up, _ := meta["upload"].(bool)
+		down, _ := meta["download"].(bool)
+		if plan != "" && revision > 0 && (up || down) {
+			raw.Plans = append(raw.Plans, cfPlanHint{Plan: plan, Revision: revision, Upload: up, Download: down})
 		}
 	}
 	raw.Proxy, raw.ProxyGroup, raw.Rule, raw.SubRules = nil, nil, nil, nil
@@ -210,10 +224,12 @@ func mergeProfileBase(base *SetupBase) (*yaml.Node, error) {
 			setMappingValue(root, key, value)
 		}
 	}
+	removeMappingKey(root, cfPlanHintsKey)
+	removeMappingKey(root, cfCandidatesKey)
 	cfOverrides := mappingValue(root, cfProxyServerOverridesKey)
 	removeMappingKey(root, cfProxyServerOverridesKey)
 	if cfOverrides != nil {
-		applyProxyServerOverrides(mappingValue(root, "proxies"), cfOverrides)
+		applyProxyServerOverrides(mappingValue(root, "proxies"), cfOverrides, cfCandidatesFrom(profile))
 	}
 	subRules, err := mergeSubRules(mappingValue(root, "sub-rules"), mappingValue(profile, "sub-rules"))
 	if err != nil {

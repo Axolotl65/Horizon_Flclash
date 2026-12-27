@@ -1,6 +1,10 @@
 # WIN-CROSS · FlClash 构建迁移交接
 
-## 给 Codex Cloud 的启动指令
+[.13 静态基准与跨平台编译记录](tool/windows_cross/README.md)包括 Runner 与原生插件核验、AOT 目标检查和 Rust 阻塞。
+
+## 迁移前任务与约束（历史）
+
+从 .14 起构建入口见 [单主机发布流程](README.md#开发与发布)。Windows 只交付独立中间制品，以下为立项时的基线。
 
 在 [Axolotl65/Horizon_Flclash](https://github.com/Axolotl65/Horizon_Flclash) 的 `horizon` 源码基础上工作。先读 [AGENTS.md](AGENTS.md) 和本文，再看 [当前工作流](.github/workflows/build.yaml)。从下面的环境检查开始，在 Cloud 工作区实施单台 Ubuntu 构建迁移，并独立验证 Windows 交叉编译可行性。交付可审查的改动、可重复执行的命令、测试结果与阻塞证据。不要自行触发远程工作流、推送发布标签、创建 Release、切换线上更新源或接触签名私钥。
 

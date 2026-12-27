@@ -1,13 +1,98 @@
 package core
 
 import (
+	"bytes"
 	"net/netip"
 	"strings"
+	"time"
 
+	"github.com/metacubex/mihomo/config"
 	"go.yaml.in/yaml/v3"
 )
 
+const cfCandidatesKey = "x-horizon-cf-candidates"
+
+// Keep subscription metadata in the config.read response only. Mihomo's
+// RawConfig does not carry unknown top-level fields.
+const cfPlanHintsKey = "x-flclash-cf-plans"
+
+type cfPlanHint struct {
+	Plan     string `json:"plan"`
+	Revision int    `json:"revision"`
+	Upload   bool   `json:"upload"`
+	Download bool   `json:"download"`
+}
+
+type cfProfileConfig struct {
+	Plans []cfPlanHint `json:"x-flclash-cf-plans,omitempty"`
+	*config.RawConfig
+	Candidates *cfCandidateSet `json:"x-horizon-cf-candidates,omitempty"`
+}
+
+type cfCandidateSet struct {
+	Revision  string `json:"revision"`
+	Addresses []struct {
+		IP        string `json:"ip"`
+		ExpiresAt string `yaml:"expires_at" json:"expires_at"`
+	} `json:"addresses"`
+}
+
+func decodeCfProfile(buf []byte) (*cfProfileConfig, error) {
+	if !bytes.Contains(buf, []byte(cfCandidatesKey)) {
+		raw, err := unmarshalRawConfig(buf)
+		return &cfProfileConfig{RawConfig: raw}, err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(buf, &doc); err != nil {
+		return nil, err
+	}
+	root, err := documentMapping(&doc)
+	if err != nil {
+		return nil, err
+	}
+	retagShortIDs(root)
+	raw := config.DefaultRawConfig()
+	if err := doc.Decode(raw); err != nil {
+		return nil, err
+	}
+	return &cfProfileConfig{RawConfig: raw, Candidates: cfCandidatesFrom(root)}, nil
+}
+
+func cfCandidatesFrom(root *yaml.Node) *cfCandidateSet {
+	node := mappingValue(root, cfCandidatesKey)
+	if node == nil {
+		return nil
+	}
+	var set cfCandidateSet
+	// An explicit empty or malformed list must never restart built-in discovery.
+	if node.Decode(&set) != nil || set.Revision == "" || set.Addresses == nil {
+		return &cfCandidateSet{}
+	}
+	return &set
+}
+
+func (set *cfCandidateSet) allows(value string, now time.Time) bool {
+	if set == nil || value == "" {
+		return true
+	}
+	ip, err := netip.ParseAddr(value)
+	if err != nil {
+		return false
+	}
+	for _, candidate := range set.Addresses {
+		addr, err := netip.ParseAddr(candidate.IP)
+		if err != nil || addr.Unmap() != ip.Unmap() {
+			continue
+		}
+		if until, err := time.Parse(time.RFC3339Nano, candidate.ExpiresAt); err == nil && now.Before(until) {
+			return true
+		}
+	}
+	return false
+}
+
 type cfAddresses struct {
+	Mode     string
 	Plan     string
 	Revision *int
 	Upload   string
@@ -49,7 +134,7 @@ func cfTLSEndpoint(endpoint map[string]any, host string, inheritedReality any) b
 	return reality == nil || (ok && len(opts) == 0)
 }
 
-func applyProxyServerOverrides(proxiesNode, overridesNode *yaml.Node) {
+func applyProxyServerOverrides(proxiesNode, overridesNode *yaml.Node, candidates *cfCandidateSet) {
 	proxies := resolveAlias(proxiesNode)
 	if proxies == nil || proxies.Kind != yaml.SequenceNode || overridesNode.Kind != yaml.SequenceNode {
 		return
@@ -59,7 +144,11 @@ func applyProxyServerOverrides(proxiesNode, overridesNode *yaml.Node) {
 		return
 	}
 	choices := make(map[string]cfAddresses)
+	now := time.Now()
 	for _, choice := range requested {
+		if choice.Mode == "auto" && (!candidates.allows(choice.Upload, now) || !candidates.allows(choice.Download, now)) {
+			continue
+		}
 		if choice.valid() {
 			choices[choice.Plan] = choice
 		}

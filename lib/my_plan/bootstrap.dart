@@ -212,6 +212,9 @@ Future<void> _handleProfileResponseHeaders(
       metadata: MyPlanCfSubscriptionMetadata(
         mode: MyPlanCfSubscriptionMetadata.normalizeMode(cfModeRaw),
         proxies: MyPlanCfSubscriptionMetadata.parseProxyHeader(cfProxiesRaw),
+        customCidrs: MyPlanCfSubscriptionMetadata.parseProxyHeader(
+          headerAll(myPlanCfCidrsHeader),
+        ),
       ),
     );
   } else {
