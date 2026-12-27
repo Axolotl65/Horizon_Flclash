@@ -1,4 +1,12 @@
-# Windows x64 交叉编译实验 · Horizon .13
+# Windows x64 组装与交叉编译实验
+
+## 发行版验收
+
+按[原生工作流说明](../../README.md#windows-原生组装)选取 Ubuntu 输入。Windows 构建脚本取标签源码，验收脚本随工作流版本走。检查 `windows-amd64-verification/verification.json` 的安装器 SHA-256 与 `windows-amd64-candidate` 中的清单一致，要求 `passed` 为真。失败的候选包只供诊断。
+
+[smoke.ps1](smoke.ps1) 只允许在无现有安装、无用户数据的 GitHub 托管 Windows 环境运行。它用临时配置安装并启动应用，检查窗口、原生模块、内核清单和回环 SOCKS5 握手，随后卸载并核对代理、网卡和残留进程。验收不含真实订阅、外网转发、TUN 或管理员服务。签名状态单独记录。
+
+## Horizon .13 交叉编译基线
 
 **.13 已有可复核的原生基准，Windows 构建还缺匹配的快照生成器和 MSVC 开发库。** macOS ARM64 上的 Flutter 前端能为 Windows 编译最小程序和 FlClash .13 的 `lib/main.dart`。同引擎自带的 macOS x64、Android x64 快照生成器能写出 ELF 文件，但写入的目标系统都不匹配 Windows。实验未生成可交付的 Windows 客户端。
 

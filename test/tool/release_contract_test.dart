@@ -19,9 +19,10 @@ url "https://example.test/releases/download/v#{version}/FlClash-#{version}-macos
 String _read(String relative) =>
     File(p.join(Directory.current.path, relative)).readAsStringSync();
 
-Future<void> _writeRelease(String directory) async {
+Future<void> _writeRelease(String directory, {bool windows = false}) async {
   final entries = <ManifestEntry>[];
   for (final (os, arch, target) in [
+    if (windows) (ReleaseOs.windows, ReleaseArch.amd64, 'exe'),
     (ReleaseOs.android, ReleaseArch.arm64, 'apk'),
     (ReleaseOs.linux, ReleaseArch.amd64, 'appimage'),
     (ReleaseOs.macos, ReleaseArch.arm64, 'dmg'),
@@ -134,6 +135,22 @@ void main() {
       await _writeRelease(temp.path);
 
       expect(releaseContractFailures(Directory.current.path, temp.path), []);
+    });
+
+    test('checks the optional Windows installer in both directions', () async {
+      await _writeRelease(temp.path, windows: true);
+      const name = 'FlClash-$_fork-windows-amd64-setup.exe';
+      final file = File(p.join(temp.path, name));
+      expect(releaseContractFailures(Directory.current.path, temp.path), []);
+      file.deleteSync();
+      expect(releaseContractFailures(Directory.current.path, temp.path), [
+        'Horizon release looks for $name, which is missing',
+      ]);
+      await _writeRelease(temp.path);
+      file.writeAsStringSync(name);
+      expect(releaseContractFailures(Directory.current.path, temp.path), [
+        'in-app updater finds no sha256 for $name in the manifest',
+      ]);
     });
 
     test('names each reader of a missing file', () async {

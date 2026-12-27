@@ -136,8 +136,15 @@ List<String> releaseContractFailures(String root, String directory) {
     for (final file in Directory(directory).listSync().whereType<File>())
       p.basename(file.path),
   };
+  final lookups = releaseLookups(root, version);
+  final windows = 'FlClash-$version-windows-amd64-setup.exe';
+  if (version.contains('-horizon.') &&
+      (present.contains(windows) ||
+          entries.any((item) => item.name == windows))) {
+    lookups.add((reader: 'Horizon release', name: windows));
+  }
   final failures = [
-    for (final lookup in releaseLookups(root, version))
+    for (final lookup in lookups)
       if (!present.contains(lookup.name))
         '${lookup.reader} looks for ${lookup.name}, which is missing',
   ];
@@ -146,10 +153,7 @@ List<String> releaseContractFailures(String root, String directory) {
   final sums = File(p.join(directory, checksums)).readAsStringSync();
   final digests = {for (final entry in entries) entry.name: entry.sha256};
   final verifiedNames = version.contains('-horizon.')
-      ? releaseLookups(
-          root,
-          version,
-        ).map((item) => item.name).where((name) => name != checksums)
+      ? lookups.map((item) => item.name).where((name) => name != checksums)
       : updaterAssetNames(version);
   for (final name in verifiedNames) {
     if (!present.contains(name)) continue;
