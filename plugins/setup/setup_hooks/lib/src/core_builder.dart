@@ -123,6 +123,7 @@ final class CoreBuilder implements Builder {
       rootDir: rootDir,
       harnessDir: p.join(p.fromUri(input.packageRoot), 'setup_hooks'),
       target: target,
+      windowsCoreSha256: input.userDefines['windows_core_sha256'] as String?,
     );
   }
 

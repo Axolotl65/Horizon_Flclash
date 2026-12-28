@@ -16,12 +16,14 @@ class BuildRequest {
     required this.rootDir,
     required this.target,
     this.harnessDir,
+    this.windowsCoreSha256,
   });
 
   final String rootDir;
   final Target target;
 
   final String? harnessDir;
+  final String? windowsCoreSha256;
 }
 
 class BuildReport {
@@ -60,7 +62,7 @@ Future<BuildReport> buildPlatform(BuildRequest request) async {
     cache: cache,
     notice: notice,
     harnessInputs: harnessInputs,
-  ).build(target);
+  ).build(target, windowsCoreSha256: request.windowsCoreSha256);
   if (!target.hasHelper) {
     _log.info('Done in ${stopwatch.elapsed}: ${core.primaryOutput}');
     return _report([core]);

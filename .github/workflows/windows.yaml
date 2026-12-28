@@ -1,13 +1,27 @@
 name: Windows native assembly
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       tag:
-        description: Published Horizon tag to complete
         required: true
         type: string
       input_run:
-        description: Successful Ubuntu build run ID for this tag
+        required: true
+        type: string
+      build_number:
+        required: true
+        type: string
+      core_sha256:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag (published tag required for a standalone rebuild)
+        required: true
+        type: string
+      input_run:
+        description: Ubuntu build run ID for this version
         required: true
         type: string
       candidate_run:
@@ -24,7 +38,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-${{ inputs.tag }}
+  group: ${{ inputs.core_sha256 && format('native-{0}', github.run_id) || 'horizon-build' }}
   cancel-in-progress: false
 
 jobs:
@@ -35,13 +49,15 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
       INPUT_RUN: ${{ inputs.input_run }}
+      BUILD_NUMBER: ${{ inputs.build_number }}
+      CORE_SHA256: ${{ inputs.core_sha256 }}
       CANDIDATE: ${{ inputs.candidate_run }}
       EXPECTED: ${{ inputs.candidate_sha256 }}
       CARGO_PROFILE_RELEASE_LTO: thin
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_INCREMENTAL: '0'
     steps:
-      - name: Verify source workflow and release tag
+      - name: Verify source run and resolve the exact commit
         id: source
         shell: bash
         env:
@@ -49,19 +65,32 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$INPUT_RUN" =~ ^[0-9]+$ && "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-horizon\.[0-9]+$ ]]
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha | tr -d '\r')
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$INPUT_RUN" |
-            jq -e --arg sha "$sha" --arg repo "$GITHUB_REPOSITORY" '
-              .conclusion == "success" and .path == ".github/workflows/build.yaml"
+          if [[ "$INPUT_RUN" == "$GITHUB_RUN_ID" ]]; then
+            [[ "$CORE_SHA256" =~ ^[a-f0-9]{64}$ ]]
+            sha=$GITHUB_SHA
+          else
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$INPUT_RUN" > source.json
+            jq -e --arg repo "$GITHUB_REPOSITORY" '
+              .status == "completed" and .path == ".github/workflows/build.yaml"
               and .head_repository.full_name == $repo and .head_branch == "horizon"
-              and .head_sha == $sha and .event == "workflow_dispatch"'
+              and .event == "workflow_dispatch"' source.json
+            if [[ "$CANDIDATE" == "$INPUT_RUN" ]]; then
+              # The Windows smoke step may have failed after uploading the installer.
+              sha=$(jq -br .head_sha source.json)
+            else
+              sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha | tr -d '\r')
+              jq -e --arg sha "$sha" '.conclusion == "success" and .head_sha == $sha' source.json
+            fi
+          fi
           if [[ -n "$CANDIDATE" ]]; then
             [[ "$CANDIDATE" =~ ^[0-9]+$ && "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE" |
-              jq -e --arg repo "$GITHUB_REPOSITORY" '
-                .status == "completed" and .path == ".github/workflows/windows.yaml"
-                and .head_repository.full_name == $repo and .head_branch == "horizon"
-                and .event == "workflow_dispatch"'
+            if [[ "$CANDIDATE" != "$INPUT_RUN" ]]; then
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE" |
+                jq -e --arg repo "$GITHUB_REPOSITORY" '
+                  .status == "completed" and .path == ".github/workflows/windows.yaml"
+                  and .head_repository.full_name == $repo and .head_branch == "horizon"
+                  and .event == "workflow_dispatch"'
+            fi
           else
             test -z "$EXPECTED"
           fi
@@ -83,8 +112,15 @@ jobs:
         with:
           name: windows-amd64-inputs
           path: inputs
-          github-token: ${{ github.token }}
+          github-token: ${{ inputs.core_sha256 == '' && github.token || '' }}
           run-id: ${{ inputs.input_run }}
+      - uses: Swatinem/rust-cache@v2
+        if: inputs.candidate_run == ''
+        with:
+          key: release-windows-x64
+          workspaces: |
+            services/helper
+            plugins/rust_api/rust
       - uses: actions/setup-go@v5
         if: inputs.candidate_run == ''
         with:
@@ -104,8 +140,11 @@ jobs:
           (cd inputs && sha256sum -c SHA256SUMS)
           jq -e --arg sha "$(git rev-parse HEAD)" --arg tag "$TAG" '.tag==$tag and .commit==$sha and (.build_number | test("^[0-9]{10}$"))' inputs/build.json
           version=${TAG#v}
-          grep -Fqx "version: $version+$(jq -br .build_number inputs/build.json)" pubspec.yaml
-          sed -i "s/^version: .*/version: ${version%%-*}+$(jq -br .build_number inputs/build.json)/" pubspec.yaml
+          committed=$(sed -n 's/^version: //p' pubspec.yaml)
+          [[ "${committed%+*}" == "$version" && "${committed##*+}" =~ ^[0-9]+$ ]]
+          number=$(jq -br .build_number inputs/build.json)
+          [[ "$number" == "${BUILD_NUMBER:-${committed##*+}}" ]]
+          sed -i "s/^version: .*/version: ${version%%-*}+$number/" pubspec.yaml
           flutter --version --machine > "$RUNNER_TEMP/flutter-version.json"
           jq -e --slurpfile ref inputs/flutter.json '{frameworkVersion,dartSdkVersion,engineRevision} == $ref[0]' "$RUNNER_TEMP/flutter-version.json"
           go version -m inputs/FlClashCore.exe | grep -F 'GOOS=windows'
@@ -114,6 +153,11 @@ jobs:
           bundle=core/Clash.Meta/component/ca/ca-certificates.crt
           curl -fsSL --retry 3 -o "$bundle" https://curl.se/ca/cacert-2026-09-25.pem
           echo "a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505  $bundle" | sha256sum -c -
+          if [[ -n "$CORE_SHA256" ]]; then
+            echo "$CORE_SHA256  inputs/FlClashCore.exe" | sha256sum -c -
+            sed -i "s/^    setup:$/    setup:\n      windows_core_sha256: '$CORE_SHA256'/" pubspec.yaml
+            grep -Fqx "      windows_core_sha256: '$CORE_SHA256'" pubspec.yaml
+          fi
           flutter pub get --enforce-lockfile
       - name: Build Windows x64 Runner, plugins, native AOT, Core, Rust and Inno Setup
         if: inputs.candidate_run == ''
@@ -127,13 +171,17 @@ jobs:
           test -s "$bundle/FlClashHelperService.exe"
           hash=$(sha256sum "$bundle/FlClashCore.exe" | cut -d' ' -f1)
           test "$(jq -br .coreSha256 "$bundle/manifest.json")" = "$hash"
-          printf 'Windows native Core %s / Linux cross Core %s\n' "$hash" "$(sha256sum inputs/FlClashCore.exe | cut -d' ' -f1)"
+          if [[ -n "$CORE_SHA256" ]]; then
+            test "$hash" = "$CORE_SHA256"
+          fi
+          printf 'Packaged Core %s / Linux cross Core %s\n' "$hash" "$(sha256sum inputs/FlClashCore.exe | cut -d' ' -f1)"
           (cd dist/windows && sha256sum -c FlClash-*-SHA256SUMS)
       - name: Save build for isolated installation diagnosis
         if: inputs.candidate_run == ''
         uses: actions/upload-artifact@v4
         with:
           name: windows-amd64-candidate
+          overwrite: true
           path: dist/windows/
           if-no-files-found: error
       - name: Restore the exact installer for a fresh installation check
@@ -170,5 +218,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-amd64-verification
+          overwrite: true
           path: ${{ runner.temp }}/verification.json
           if-no-files-found: warn

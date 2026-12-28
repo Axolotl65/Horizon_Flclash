@@ -76,7 +76,7 @@
 
 | 文件路径 | 作用说明 |
 | --- | --- |
-| `.github/workflows/build.yaml` | 单台 Ubuntu 构建 Linux、未签名 Android 与 Windows 实验输入 |
+| `.github/workflows/build.yaml` | Ubuntu 生成 Linux、未签名 Android 和 Windows 输入，成功后串行调用 Windows 原生任务 |
 | `codemagic.yaml` | 上游遗留配置，正式 macOS 包只在本机构建 |
 | `tool/merge_release_manifest.py` | 多平台构建产物合并生成统一 `manifest.json` 与 `SHA256SUMS` 工具 |
 | `plugins/rust_api/rust/rust-toolchain.toml` | Rust 工具链版本对齐至 `1.99.1` |
@@ -100,7 +100,7 @@
 
 默认分支 `horizon` 从独立源码快照开始，维护定制功能和发布。`main` 保留原有历史供参考。后续按需移植源码，不同步上游 Git 历史。开发前用 `git submodule update --init --recursive` 准备固定依赖。涉及内核布局变更的上游版本需单独评估。
 
-在 Actions 的 build 工作流选择 `horizon`，输入与 pubspec.yaml 对应的未占用标签 `tag` 和统一基础构建号 `build_number`。例如 `v0.9.5-horizon.14` 和 `2026122011`。基础号须高于上一次正式发行，重跑同一次构建沿用原值。工作流仅上传 Actions 制品，创建标签与发布须另行确认。
+在 Actions 的 build 工作流选择 `horizon`，输入与 pubspec.yaml 对应的版本标签 `tag` 和统一基础构建号 `build_number`。默认勾选 `test_only`，允许使用已发布的版本号测试当前提交。测试制品的 build.json 含 `test_only: true`，本地发布合并工具会拒收。准备正式候选时取消勾选，使用未占用的标签和高于上一次正式发行的基础号，重跑同一次构建沿用原值。工作流只上传 Actions 制品。验收后由维护者另行确认，在核对过的提交上手动打标并发布。
 
 使用 Horizon 配置时，首页集中展示线路、分流和订阅状态，配置页按来源分组。普通模式可指定出口，进阶模式可组合入口、接入方式和出口。导图和列表共用 `route_preferences.dart` 草稿。个人线路编辑要求服务端返回已解析的逐段偏好，保存时通过 PATCH 提交带版本的变更。服务端缺少偏好时，线路页提示加载失败并提供重试。普通订阅继续使用上游流程。受管配置需要新版订阅的保护规则标记，请先更新控制面并刷新订阅。规则、临时全局和直连端口均保留强制分流，应用前请取消本地脚本覆写。隐私检测分开显示本机 DNS 与上游校验结果。
 
@@ -108,7 +108,9 @@
 |---|---|---|
 | `linux-amd64` | AppImage | 核对清单与摘要 |
 | `android-arm64-unsigned` | 正式包名、未签名 APK | 用原长期证书本地签名，核对包内容和签名 |
-| `windows-amd64-inputs` | Core、实验性 Windows 内核中间文件、工具链信息 | 供 [Windows 原生工作流](.github/workflows/windows.yaml) 校验和对照，禁止作为安装包发布 |
+| `windows-amd64-inputs` | Core、实验性 Windows 内核中间文件、工具链信息 | 供 [Windows 原生工作流](.github/workflows/windows.yaml) 复用 Core 和核对引擎，禁止作为安装包发布 |
+| `windows-amd64-candidate` | x64 安装器与清单 | 核对来源、安装结果和摘要 |
+| `windows-amd64-verification` | 安装验证报告 | 要求 passed 为真且安装器摘要与候选一致 |
 
 macOS arm64 使用同一提交和构建号在本机打包。以下命令用于独立的干净构建副本，安装 Flutter 3.50.1、Go 1.27.1、Rust、appdmg 和 Android SDK Build Tools 后执行。先将同一次成功运行的 Linux 和 Android 制品分别解压到 `dist/linux` 与 `dist/android`，保留原清单和校验文件。将 `tag`、`build` 设置为运行输入，`sha` 设置为该运行的完整提交号。
 
@@ -141,9 +143,9 @@ dart tool/package.dart check dist/release
 
 ### Windows 原生组装
 
-在上述 Ubuntu 任务结束后，手动触发 `Windows native assembly`。选 `horizon` 分支，输入已发布的标签和对应 Ubuntu 运行编号。工作流取标签指定的源码以及该次成功构建的 Windows 输入。要求同仓、同提交、同版本、同构建号和 Flutter 引擎，校验 CA 与前体摘要。Windows 原生工具链重新生成 Runner、插件、AOT、Rust、Core 和 Helper；Linux 生成的中间文件用于来源校验与对照，不替换本机构建出的配套文件。
+Ubuntu 成功后自动启动一台 Windows 主机。两阶段绑定同一个运行编号和提交，核对版本、构建号、Flutter 引擎、CA 和前体摘要。Windows 复用 Ubuntu 交叉编译的 x64 Core，原生生成 Runner、插件、AOT、Rust 和绑定该 Core 的 Helper。Flutter、Go 和 Rust 依赖使用缓存。安装器先上传为候选，再执行安装、启动和卸载检查。重验与旧标签补发见[操作说明](tool/windows_cross/README.md)。
 
-只使用一台标准 Windows runner。安装包先作为候选制品保留，用干净的运行环境执行安装、启动与卸载检查。只有整个工作流成功、安装验证报告符合预期、安装包清单和摘要与标签匹配后，才可将 setup.exe 合入原发行版。仓库工作流只有读取权限。补发前保存原发布资产和清单，用 `dart tool/package.dart merge <原三端目录> <Windows 候选目录> --out <新目录>` 重新核对所有文件，验证原三个安装包的摘要不变并按审批范围更新两个清单。
+正式候选须核对安装报告、提交和各端摘要，通过后将 Windows 安装器合入同一版本的三端目录。仓库工作流只有读取权限。补发前保存原发布资产和清单，用 `dart tool/package.dart merge <原三端目录> <Windows 候选目录> --out <新目录>` 重新核对所有文件，验证原三个安装包的摘要不变并按审批范围更新两个清单。
 
 ## 上游致谢与协议
 

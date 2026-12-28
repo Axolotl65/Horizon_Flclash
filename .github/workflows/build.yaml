@@ -4,9 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Unused tag matching pubspec.yaml
+        description: Version tag matching pubspec.yaml (unused for release candidates)
         required: true
         type: string
+      test_only:
+        description: Test only (allow an existing version and block release staging)
+        required: true
+        type: boolean
+        default: true
       build_number:
         description: Shared base build number (minimum 2026122011)
         required: true
@@ -14,9 +19,10 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: build-${{ inputs.tag }}
+  group: horizon-build
   cancel-in-progress: false
 
 env:
@@ -33,6 +39,8 @@ jobs:
   build:
     if: github.ref == 'refs/heads/horizon'
     runs-on: ubuntu-22.04
+    outputs:
+      core_sha256: ${{ steps.windows.outputs.core_sha256 }}
     defaults:
       run:
         shell: bash
@@ -44,6 +52,8 @@ jobs:
           persist-credentials: false
 
       - name: Check version and prepare build copy
+        env:
+          TEST_ONLY: ${{ inputs.test_only }}
         run: |
           [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-horizon\.[0-9]+$ ]]
           name="${BASH_REMATCH[1]}"
@@ -51,11 +61,14 @@ jobs:
           [[ "${committed%+*}" == "${TAG#v}" && "${committed##*+}" =~ ^[0-9]+$ ]]
           [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]{9}$ ]]
           (( BUILD_NUMBER >= 2026122011 && BUILD_NUMBER >= ${committed##*+} && BUILD_NUMBER + 2000 <= 2100000000 ))
-          existing="$(git ls-remote --tags origin "refs/tags/$TAG")"
-          [[ -z "$existing" ]] || { echo "::error::Tag already exists"; exit 1; }
+          if [[ "$TEST_ONLY" != true ]]; then
+            existing="$(git ls-remote --tags origin "refs/tags/$TAG")"
+            [[ -z "$existing" ]] || { echo "::error::Tag already exists"; exit 1; }
+          fi
           sed -i "s/^version: .*/version: $name+$BUILD_NUMBER/" pubspec.yaml
           jq -n --arg tag "$TAG" --arg commit "$GITHUB_SHA" --arg build_number "$BUILD_NUMBER" \
-            '{tag:$tag,commit:$commit,build_number:$build_number}' > "$RUNNER_TEMP/build.json"
+            '{tag:$tag,commit:$commit,build_number:$build_number} +
+             (if env.TEST_ONLY == "true" then {test_only:true} else {} end)' > "$RUNNER_TEMP/build.json"
           git submodule status --recursive
           df -h .
 
@@ -181,6 +194,7 @@ jobs:
           if-no-files-found: error
 
       - name: Prepare Windows Core and experimental kernel
+        id: windows
         run: |
           dart --packages=.dart_tool/package_config.json plugins/setup/setup_hooks/bin/windows_core.dart
           file libclash/windows/FlClashCore.exe | grep -E 'PE32[+] .*x86-64'
@@ -188,6 +202,7 @@ jobs:
           cp libclash/windows/FlClashCore.exe "$RUNNER_TEMP/build.json" dist/windows/
           python3 -B tool/windows_cross/probe_aot.py --flutter-root "$FLUTTER_ROOT" --app . --kernel-out dist/windows/app.dill --tag "$TAG"
           jq '{frameworkVersion,dartSdkVersion,engineRevision}' "$FLUTTER_ROOT/bin/cache/flutter.version.json" > dist/windows/flutter.json
+          echo "core_sha256=$(sha256sum dist/windows/FlClashCore.exe | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           (cd dist/windows && sha256sum FlClashCore.exe app.dill build.json flutter.json > SHA256SUMS)
           df -h .
 
@@ -196,3 +211,12 @@ jobs:
           name: windows-amd64-inputs
           path: dist/windows/
           if-no-files-found: error
+
+  windows:
+    needs: build
+    uses: ./.github/workflows/windows.yaml
+    with:
+      tag: ${{ inputs.tag }}
+      input_run: ${{ github.run_id }}
+      build_number: ${{ inputs.build_number }}
+      core_sha256: ${{ needs.build.outputs.core_sha256 }}

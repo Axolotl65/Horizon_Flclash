@@ -213,12 +213,19 @@ void main() {
     });
   });
 
-  test('one Ubuntu job only uploads build inputs for local review', () {
+  test('Ubuntu feeds a serial, read-only Windows build', () {
     final workflow =
         loadYaml(File('.github/workflows/build.yaml').readAsStringSync())
             as YamlMap;
     final jobs = workflow['jobs'] as YamlMap;
-    expect(jobs.keys, ['build']);
+    expect(jobs.keys, ['build', 'windows']);
+    expect(jobs['windows']['needs'], 'build');
+    expect(jobs['windows']['uses'], './.github/workflows/windows.yaml');
+    expect(jobs['windows']['with']['input_run'], r'${{ github.run_id }}');
+    expect(
+      jobs['windows']['with']['core_sha256'],
+      r'${{ needs.build.outputs.core_sha256 }}',
+    );
     expect(workflow['permissions']['contents'], 'read');
     expect(jobs['build']['runs-on'], startsWith('ubuntu-'));
     expect(jobs['build']['strategy'], isNull);

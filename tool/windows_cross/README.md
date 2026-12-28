@@ -2,11 +2,13 @@
 
 ## 发行版验收
 
-按[原生工作流说明](../../README.md#windows-原生组装)选取 Ubuntu 输入。Windows 构建脚本取标签源码，验收脚本随工作流版本走。检查 `windows-amd64-verification/verification.json` 的安装器 SHA-256 与 `windows-amd64-candidate` 中的清单一致，要求 `passed` 为真。失败的候选包只供诊断。
+[主工作流](../../.github/workflows/build.yaml)在 Ubuntu 任务成功后自动调用 Windows 任务。源码固定为该次提交。Ubuntu 将 Core 的 SHA-256 通过任务输出传给 Windows，Windows 核对后写入构建副本的 `hooks.user_defines.setup.windows_core_sha256`。构建钩子复核摘要并复制 Core，原生生成配套 Helper 和清单，打包后再核对一次。本地未提供该值时沿用 Go 编译。检查 `windows-amd64-verification/verification.json` 的安装器 SHA-256 与 `windows-amd64-candidate` 中的清单一致，要求 `passed` 为真。失败的候选包只供诊断。
 
 [smoke.ps1](smoke.ps1) 只允许在无现有安装、无用户数据的 GitHub 托管 Windows 环境运行。它用临时配置安装并启动应用，检查窗口、原生模块、内核清单和回环 SOCKS5 握手，随后卸载并核对代理、网卡和残留进程。验收不含真实订阅、外网转发、TUN 或管理员服务。签名状态单独记录。
 
-如果只有验收脚本需要修复，可再次触发同一工作流，保留原标签与 Ubuntu 运行编号，补填原生构建的 `candidate_run` 和从已核对的安装包取得的 `candidate_sha256`。重验会跳过编译并核对来源、构建信息与安装包摘要。发布记录同时保留原生构建和成功重验的链接。更改应用或打包代码后必须重新构建。
+若只有验收脚本需要修复，在 `horizon` 手动运行 [Windows native assembly](../../.github/workflows/windows.yaml)。使用原版本标签，`input_run` 和 `candidate_run` 均填原串行运行编号，`candidate_sha256` 填从原安装器独立核对的 SHA-256。安装步骤失败的已完成运行也可重验。重验跳过编译，核对输入与候选的构建信息、提交和安装包摘要，使用当前工作流的验收脚本。
+
+旧版分开构建的已发布标签仍可填成功的 Ubuntu 编号和单独的 Windows 候选编号及摘要。只填已发布标签和成功的 Ubuntu 编号时，从标签源码重新原生编译，要求标签提交与 Ubuntu 提交相同。发布记录同时保留原生构建和成功重验的链接。更改应用或打包代码后必须重新构建。
 
 ## Horizon .13 交叉编译基线
 

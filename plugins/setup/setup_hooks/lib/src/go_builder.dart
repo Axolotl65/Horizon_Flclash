@@ -5,6 +5,7 @@ import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
 import 'build_cache.dart';
+import 'error.dart';
 import 'fingerprint.dart';
 import 'options.dart';
 import 'target.dart';
@@ -32,12 +33,33 @@ class GoBuilder {
   String get _corePath => p.join(rootDir, config.coreDir);
   String get _outputPath => p.join(rootDir, config.outputDir);
 
-  Future<BuildExecution> build(Target target) async {
+  Future<BuildExecution> build(
+    Target target, {
+    String? windowsCoreSha256,
+  }) async {
     final outDir = p.join(_outputPath, target.platformDir);
     ensureDir(outDir);
 
     final fileName = '${config.coreName}${target.executableExtension}';
     final outFile = p.join(outDir, fileName);
+
+    if (windowsCoreSha256 != null) {
+      if (target.goos != 'windows' || target.goarch != 'amd64') {
+        throw BuildException('Prebuilt Core requires Windows amd64');
+      }
+      final source = p.join(rootDir, 'inputs', fileName);
+      if (await calcSha256(source) != windowsCoreSha256) {
+        throw BuildException('Ubuntu Windows Core digest mismatch');
+      }
+      copyFile(source, outFile);
+      _log.info('Reused verified Windows Core: $windowsCoreSha256');
+      return BuildExecution(
+        primaryOutput: outFile,
+        rebuilt: false,
+        inputs: [source],
+        outputs: [outFile],
+      );
+    }
 
     return cache.run(
       key: '${target.platformDir}-${target.goarch}-core',
