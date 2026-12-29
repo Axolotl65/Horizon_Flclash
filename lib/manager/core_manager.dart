@@ -5,6 +5,7 @@ import 'package:fl_clash/core/core.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/my_plan/deployment_trial.dart';
+import 'package:fl_clash/my_plan/subscription_sync.dart';
 import 'package:fl_clash/providers/action.dart';
 import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/providers/config.dart';
@@ -45,6 +46,12 @@ class _CoreContainerState extends ConsumerState<CoreManager>
       if (prev == next) return;
       // Trial exit awaits this setup itself before deleting the trial.
       final container = ProviderScope.containerOf(context, listen: false);
+      if (container.exists(myPlanSubscriptionSyncProvider) &&
+          container
+              .read(myPlanSubscriptionSyncProvider.notifier)
+              .selectingForSetup) {
+        return;
+      }
       if (container.exists(activeTrialProvider) &&
           container.read(activeTrialProvider.notifier).restoring(next)) {
         return;

@@ -253,7 +253,7 @@ void main() {
     expect(defaults.proxyEntries, isEmpty);
     expect(defaults.stunPolicy, 'cn_direct_else_proxy');
     expect(defaults.cnGeoipMode, 'standard');
-    expect(defaults.clientIpv6Enabled, isFalse);
+    expect(defaults.clientIpv6Enabled, isTrue);
     expect(defaults.privacyCheckIntervalHours, 24);
 
     final parsedInvalid = MyPlanSmartRouting.fromJson({

@@ -31,6 +31,10 @@ Future<void> myPlanBootstrap(ProviderContainer container) async {
     skipCoreEffect: true,
   );
 
+  if (!container.read(safeModeProvider)) {
+    final login = container.read(myPlanSessionProvider.notifier);
+    await login.restoreConnectedSession(MyPlanDeviceTrustStore.instance);
+  }
   await container.read(myPlanProfileIntegrityStoreProvider).allProfileIds();
   container.listen(myPlanManagedActiveProvider, (_, active) {
     if (active &&
@@ -141,9 +145,22 @@ void registerMyPlanListeners(
         );
   });
 
+  var lastCheck = DateTime.now();
+  container.listen(appVisibleProvider, (_, visible) {
+    if (!visible ||
+        container.read(myPlanSessionProvider) == null ||
+        container.read(myPlanSessionProvider)?.grant != null ||
+        !container.read(appSettingProvider).autoCheckUpdate ||
+        DateTime.now().difference(lastCheck) < const Duration(hours: 6)) {
+      return;
+    }
+    lastCheck = DateTime.now();
+    unawaited(container.read(commonActionProvider.notifier).autoCheckUpdate());
+  });
+
   var checkedSessionKey = '';
   container.listen<MyPlanSession?>(myPlanSessionProvider, (prev, next) {
-    if (next == null) {
+    if (next == null || next.grant != null) {
       checkedSessionKey = '';
       return;
     }
@@ -159,6 +176,7 @@ void registerMyPlanListeners(
     if (!container.read(appSettingProvider).autoCheckUpdate) {
       return;
     }
+    lastCheck = DateTime.now();
     checkedSessionKey = sessionKey;
     if (onSessionAutoCheck != null) {
       onSessionAutoCheck();

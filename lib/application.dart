@@ -18,6 +18,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:rust_api/rust_api.dart' show NetworkState;
 
+import 'my_plan/connect_entry.dart';
 import 'pages/pages.dart';
 
 Widget buildManagerStack({
@@ -84,32 +85,40 @@ class ApplicationState extends ConsumerState<Application> {
   }
 
   void _initLink() {
-    linkManager.initAppLinksListen((url) async {
-      unawaited(window?.show());
-      final message = currentAppLocalizations.createProfileFromUrlTip(url);
-      final parts = message.split(url);
-      final res = await dialogs.showMessage(
-        title: currentAppLocalizations.addProfile,
-        message: TextSpan(
-          children: [
-            TextSpan(text: parts.first),
-            TextSpan(
-              text: url,
-              style: TextStyle(
-                color: context.colorScheme.primary,
-                decoration: TextDecoration.underline,
-                decorationColor: context.colorScheme.primary,
+    linkManager.initAppLinksListen(
+      (url) async {
+        unawaited(window?.show());
+        final message = currentAppLocalizations.createProfileFromUrlTip(url);
+        final parts = message.split(url);
+        final res = await dialogs.showMessage(
+          title: currentAppLocalizations.addProfile,
+          message: TextSpan(
+            children: [
+              TextSpan(text: parts.first),
+              TextSpan(
+                text: url,
+                style: TextStyle(
+                  color: context.colorScheme.primary,
+                  decoration: TextDecoration.underline,
+                  decorationColor: context.colorScheme.primary,
+                ),
               ),
-            ),
-            if (parts.length > 1) TextSpan(text: parts.last),
-          ],
-        ),
-      );
-      if (res != true) return;
-      unawaited(
-        ref.read(profilesActionProvider.notifier).addProfileFromLink(url),
-      );
-    });
+              if (parts.length > 1) TextSpan(text: parts.last),
+            ],
+          ),
+        );
+        if (res != true) return;
+        unawaited(
+          ref.read(profilesActionProvider.notifier).addProfileFromLink(url),
+        );
+      },
+      onReturn: () => unawaited(window?.show()),
+      onConnect: (uri) {
+        if (!mounted || ref.read(safeModeProvider)) return;
+        unawaited(window?.show());
+        unawaited(handleSubscriptionLink(context, ref, uri));
+      },
+    );
   }
 
   void _autoUpdateProfilesTask() {

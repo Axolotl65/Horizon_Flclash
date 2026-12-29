@@ -164,7 +164,7 @@ final myPlanRoutingExpandedGroupsProvider =
 class MyPlanRoutingTreeSection extends ConsumerStatefulWidget {
   final MyPlanRoutingTree tree;
   final RouteDraft? draft;
-  final Widget? navigation;
+  final Widget? navigation, cfShortcut;
   final List<MyPlanNodeSummary> nodes;
   final List<MyPlanExternalNode>? externalNodes;
   final bool isAdvancedMode;
@@ -184,6 +184,7 @@ class MyPlanRoutingTreeSection extends ConsumerStatefulWidget {
     required this.tree,
     this.draft,
     this.navigation,
+    this.cfShortcut,
     required this.nodes,
     this.externalNodes,
     required this.isAdvancedMode,
@@ -585,6 +586,7 @@ class _MyPlanRoutingTreeSectionState
                 strings: strings,
               ),
             _RouteComposer(
+              cfShortcut: widget.cfShortcut,
               tree: _saved,
               draft: _draft,
               advanced: widget.isAdvancedMode,

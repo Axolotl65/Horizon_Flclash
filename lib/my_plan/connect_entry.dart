@@ -1,0 +1,323 @@
+import 'dart:async';
+
+import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/providers/providers.dart';
+import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/common/window.dart';
+import 'package:fl_clash/ui/ui.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'cf_optimizer.dart';
+import 'connect_access.dart';
+import 'connect_protocol.dart';
+import 'device_trust.dart';
+import 'managed_surface.dart';
+import 'models.dart';
+import 'profile_integrity.dart';
+import 'state.dart';
+import 'subscription_sync.dart';
+
+Future<void> openSubscriptionService(
+  BuildContext context,
+  WidgetRef ref,
+) async {
+  final origin = await showFloatingDialog<String>(
+    context: context,
+    child: InputDialog(
+      title: '订阅服务地址',
+      value: 'https://',
+      keyboardType: TextInputType.url,
+      validator: (text) {
+        try {
+          ConnectIntent.manual(text ?? '');
+          return null;
+        } on FormatException {
+          return '请输入 HTTPS 服务地址，不含路径';
+        }
+      },
+    ),
+  );
+  if (!context.mounted || origin == null) return;
+  await _connect(ref, ConnectIntent.manual(origin));
+}
+
+Future<void> handleSubscriptionLink(
+  BuildContext context,
+  WidgetRef ref,
+  Uri uri,
+) async {
+  final intent = ConnectIntent.tryParse(uri);
+  if (intent == null) {
+    await dialogs.showMessage(
+      title: '无效的连接请求',
+      message: const TextSpan(text: '请在网页重新发起连接。'),
+    );
+    return;
+  }
+  await _connect(ref, intent);
+}
+
+bool _connecting = false;
+
+// An expired web request has already been consumed. A user-initiated retry
+// starts a new transaction on the confirmed issuer with fresh PKCE material.
+Future<ConnectTokens?> authorizeWithRetry(
+  ConnectClient client,
+  ConnectIntent intent, {
+  required Future<bool> Function(String) retry,
+}) async {
+  while (true) {
+    try {
+      return await client.authorize(intent);
+    } on ConnectException catch (error) {
+      if (error.code == 'cancelled' || error.code == 'access_denied') rethrow;
+      if (!await retry(error.code)) return null;
+      intent = ConnectIntent.manual(intent.issuer);
+    }
+  }
+}
+
+Future<void> _connect(WidgetRef ref, ConnectIntent intent) async {
+  if (_connecting || ref.read(safeModeProvider)) return;
+  final container = ProviderScope.containerOf(ref.context, listen: false);
+  final previous = container.read(myPlanSessionProvider);
+  final selected = container.read(currentProfileIdProvider);
+  _connecting = true;
+  ConnectAccess? pending;
+  var failure = '无法完成授权，请重新连接。';
+  try {
+    final allowed = await dialogs.showMessage(
+      title: '确认订阅服务',
+      message: TextSpan(text: intent.issuer),
+      confirmText: '前往浏览器授权',
+    );
+    if (allowed != true) return;
+    final client = ConnectClient();
+    void waiting() => dialogs.showBanner('等待浏览器授权，点此取消', onTap: client.cancel);
+    waiting();
+    final tokens = await authorizeWithRetry(
+      client,
+      intent,
+      retry: (code) async {
+        unawaited(window?.show());
+        final reason = switch (code) {
+          'timeout' || 'invalid_grant' => '授权已超时或失效',
+          'browser_failed' => '无法打开浏览器',
+          'request_failed' => '暂时无法访问订阅服务',
+          _ => '授权未完成',
+        };
+        final again = await dialogs.showMessage(
+          title: reason,
+          message: TextSpan(text: '将在 ${intent.issuer} 重新发起授权。'),
+          confirmText: '重新连接',
+        );
+        if (again == true) waiting();
+        return again == true;
+      },
+    );
+    if (tokens == null) return;
+    unawaited(window?.show());
+    final grant = pending = ConnectAccess(client, tokens);
+    final session = MyPlanSession(
+      server: Uri.parse(grant.issuer),
+      username: grant.username,
+      userAccessToken: '',
+      plan: null,
+      grant: grant,
+    );
+    failure = '订阅下载或校验失败，原配置已保留。';
+    final connect = await dialogs.showMessage(
+      title: '应用并连接？',
+      message: TextSpan(
+        text: '${grant.username} · ${grant.issuer}\n将下载此设备的配置并启用代理。原配置会保留。',
+      ),
+      confirmText: '应用并连接',
+    );
+    if (connect != true) return;
+    bool unchanged() =>
+        container.read(myPlanSessionProvider) == previous &&
+        container.read(currentProfileIdProvider) == selected;
+    if (!unchanged()) throw const ConnectException('changed');
+    final profile = container
+        .read(profilesProvider.notifier)
+        .labeled(
+          Profile.normal(
+            label: '个人方案 · ${session.server.host}',
+            url: grant.profileUrl,
+          ),
+        );
+    final sync = container.read(myPlanSubscriptionSyncProvider.notifier);
+    final store = container.read(myPlanProfileIntegrityStoreProvider);
+    String? revision;
+    var reported = false;
+    try {
+      final download = await sync.download(
+        profile,
+        importing: true,
+        connecting: session,
+        validate: container.read(coreHandlerProvider).validateProfile,
+      );
+      revision = store.cached(profile.id)!.downloadedVersion;
+      reported = await grant.report('downloaded', revision);
+      if (grant.closed) throw const ConnectException('revoked');
+      if (!unchanged()) throw const ConnectException('changed');
+      failure = '无法启用新配置，请检查代理权限并重试。';
+      await activateConnectedProfile(
+        container,
+        session,
+        download.profile,
+        previous,
+        selected,
+        revision,
+      );
+      pending = null;
+    } finally {
+      if (pending != null) {
+        if (revision != null) await grant.report('failed', revision);
+        await container
+            .read(profilesActionProvider.notifier)
+            .deleteProfile(profile.id);
+        await store.remove(profile.id);
+        await MyPlanCfHeaderCache.instance.remove(profile.id);
+        sync.forget(profile.id);
+      }
+    }
+    failure = '配置已应用，请在网页查看设备状态。';
+    final trust = MyPlanDeviceTrustStore.instance;
+    final remembered = await trust.saveConnectedSession(grant);
+    if (!remembered && !grant.closed) {
+      dialogs.showBanner('本次连接有效，重启后需要重新授权。', level: BannerLevel.warning);
+    }
+    await trust.recordManagedProfileId(profile.id);
+    if (previous?.grant case final old?) unawaited(_endGrant(old));
+    if (container.read(myPlanSessionProvider) != session) return;
+    container
+        .read(currentPageLabelProvider.notifier)
+        .toPage(PageLabel.dashboard);
+    if (reported) reported = await grant.report('applied', revision);
+    while (!grant.closed && _ready(container, profile.id, revision)) {
+      int? delay;
+      try {
+        delay =
+            (await container
+                    .read(coreHandlerProvider)
+                    .testDelay(
+                      TestDelayParams(
+                        proxyName: 'PROXY',
+                        testUrl: container.read(realTestUrlProvider(null)),
+                        timeout: container
+                            .read(appSettingProvider)
+                            .delayTestTimeout,
+                      ),
+                    ))
+                .value;
+      } catch (_) {
+        // A core exception leaves the profile applied and the test retryable.
+        delay = null;
+      }
+      if (grant.closed || !_ready(container, profile.id, revision)) return;
+      if (delay != null && delay > 0) {
+        if (reported) reported = await grant.report('verified', revision);
+        if (grant.closed || !_ready(container, profile.id, revision)) return;
+        dialogs.showBanner(
+          reported ? '已连接 · $delay ms' : '已连接 · $delay ms，网页状态未同步',
+        );
+        return;
+      }
+      if (await dialogs.showMessage(
+            title: '配置已应用',
+            message: const TextSpan(text: '线路测试未通过，可以稍后在首页重试。'),
+            confirmText: '重新检测',
+            cancelText: '稍后',
+          ) !=
+          true) {
+        return;
+      }
+    }
+  } on ConnectException catch (e) {
+    if (e.code != 'cancelled') {
+      dialogs.showBanner(switch (e.code) {
+        'access_denied' => '已拒绝授权',
+        'timeout' => '授权超时，请重新连接。',
+        'revoked' => '授权已失效，请重新连接。',
+        'changed' => '配置或账号已切换，请重新连接。',
+        'rollback_failed' => '原配置恢复未确认，请在配置页检查并重新应用。',
+        _ => failure,
+      }, level: BannerLevel.warning);
+    }
+  } catch (_) {
+    dialogs.showBanner(failure, level: BannerLevel.warning);
+  } finally {
+    _connecting = false;
+    if (pending != null) await _endGrant(pending);
+  }
+}
+
+Future<void> _endGrant(ConnectAccess grant) async {
+  if (!await grant.revoke()) {
+    dialogs.showBanner('本机连接已结束，请在网页确认撤销设备。', level: BannerLevel.warning);
+  }
+}
+
+bool _ready(ProviderContainer c, int id, String revision) =>
+    c.read(myPlanAppliedSubscriptionProvider) ==
+        (profileId: id, version: revision) &&
+    c.read(isStartProvider) &&
+    !c.read(suspendProvider) &&
+    c.read(effectiveOutboundModeProvider) != Mode.direct;
+
+Future<void> activateConnectedProfile(
+  ProviderContainer c,
+  MyPlanSession session,
+  Profile profile,
+  MyPlanSession? previous,
+  int? selected,
+  String revision,
+) async {
+  final login = c.read(myPlanSessionProvider.notifier);
+  final sync = c.read(myPlanSubscriptionSyncProvider.notifier);
+  final setup = c.read(setupActionProvider.notifier);
+  final running = c.read(isStartProvider);
+  final oldSource = c.read(myPlanSubscriptionSourceProvider);
+  try {
+    login.signIn(session);
+    c
+        .read(myPlanSubscriptionSourceProvider.notifier)
+        .accept(Uri.parse(profile.url));
+    c.read(profilesProvider.notifier).put(profile);
+    sync.selectForSetup(profile.id);
+    final ok = running
+        ? await setup.fullSetup()
+        : await setup.setRunning(true, initialize: true);
+    if (!ok ||
+        !c.read(isStartProvider) ||
+        c.read(myPlanAppliedSubscriptionProvider) !=
+            (profileId: profile.id, version: revision)) {
+      throw const ConnectException('not_applied');
+    }
+  } catch (_) {
+    if (c.read(myPlanSessionProvider) == session) {
+      if (previous == null) {
+        login.signOut(session);
+      } else {
+        login.signIn(previous);
+      }
+      c.read(myPlanSubscriptionSourceProvider.notifier).accept(oldSource);
+    }
+    if (c.read(currentProfileIdProvider) == profile.id) {
+      final old = c.read(profilesProvider).getProfile(selected);
+      sync.selectForSetup(old?.id);
+      if ((!running || old == null) &&
+          c.read(isStartProvider) &&
+          !await setup.setRunning(false)) {
+        throw const ConnectException('rollback_failed');
+      }
+      if (old != null && !await setup.fullSetup()) {
+        throw const ConnectException('rollback_failed');
+      }
+    }
+    rethrow;
+  }
+}

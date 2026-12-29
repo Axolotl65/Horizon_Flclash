@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/features/form/form.dart';
 import 'package:fl_clash/models/models.dart';
-import 'package:fl_clash/providers/config.dart';
+import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
 import 'package:fl_clash/widgets/widgets.dart';
@@ -77,14 +77,37 @@ class MyPlanSummaryHeader extends StatelessWidget {
                     title: Text(session.username),
                     subtitle: Text(session.server.origin),
                   ),
-                  DecorationListItem(
-                    title: Text(
-                      session.plan?.label ?? strings.planNotConfigured,
+                  if (session.grant == null) ...[
+                    DecorationListItem(
+                      title: Text(
+                        session.plan?.label ?? strings.planNotConfigured,
+                      ),
+                      subtitle: session.plan == null
+                          ? null
+                          : Text(session.plan!.id),
                     ),
-                    subtitle: session.plan == null
-                        ? null
-                        : Text(session.plan!.id),
-                  ),
+                    DecorationListItem(
+                      key: const Key('my_plan_check_update'),
+                      title: Text(context.appLocalizations.checkUpdate),
+                      trailing: const GlyphIcon(AppGlyphs.chevronForward),
+                      onPressed: () => Navigator.of(sheet).pop(
+                        () => ProviderScope.containerOf(context, listen: false)
+                            .read(commonActionProvider.notifier)
+                            .checkForUpdates(context),
+                      ),
+                    ),
+                    Consumer(
+                      builder: (context, ref, _) => ListItem.toggle(
+                        title: Text(context.appLocalizations.autoCheckUpdate),
+                        value: ref.watch(
+                          appSettingProvider.select((s) => s.autoCheckUpdate),
+                        ),
+                        onChanged: (value) => ref
+                            .read(appSettingProvider.notifier)
+                            .update((s) => s.copyWith(autoCheckUpdate: value)),
+                      ),
+                    ),
+                  ],
                   DecorationListItem(
                     key: const ValueKey('my_plan_workspace_mode_setting'),
                     title: Text(zh ? '使用模式' : 'Mode'),

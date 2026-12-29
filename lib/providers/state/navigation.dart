@@ -2,6 +2,7 @@ part of '../state.dart';
 
 @riverpod
 NavigationItemsState navigationItemsState(Ref ref) {
+  final managed = ref.watch(myPlanManagedActiveProvider);
   final openLogs = ref.watch(appSettingProvider).openLogs;
   final hasProfiles = ref.watch(
     profilesProvider.select((state) => state.isNotEmpty),
@@ -17,13 +18,14 @@ NavigationItemsState navigationItemsState(Ref ref) {
       );
   return NavigationItemsState(
     value:
-        navigationPort?.getItems(
-          openLogs: openLogs,
-          hasProxies:
-              !ref.watch(myPlanManagedActiveProvider) &&
-              (!isInit ? hasProfiles : hasProxies),
-          capturing: capturing,
-        ) ??
+        navigationPort
+            ?.getItems(
+              openLogs: openLogs,
+              hasProxies: !managed && (!isInit ? hasProfiles : hasProxies),
+              capturing: capturing,
+            )
+            .where((item) => managed || item.label != PageLabel.myPlan)
+            .toList() ??
         const [],
   );
 }

@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:rust_api/link.dart';
 
 import 'constant.dart';
-import 'print.dart';
+import '../my_plan/connect_protocol.dart';
 import 'protocol.dart';
 import 'string.dart';
 
@@ -21,6 +21,10 @@ String? profileUrlFromQrCodes(Iterable<String?> values) {
     }
     final uri = Uri.tryParse(text);
     if (uri == null || !protocolSchemes.contains(uri.scheme)) {
+      continue;
+    }
+    if (uri.scheme == 'flclash-sub') {
+      if (ConnectIntent.tryParse(uri) != null) return text;
       continue;
     }
     final url = _installConfigUrl(uri);
@@ -83,10 +87,20 @@ class LinkManager {
       Platform.isAndroid ? androidLinks() : desktopLinks();
 
   Future<void> initAppLinksListen(
-    Function(String url) installConfigCallBack,
-  ) async {
+    Function(String url) installConfigCallBack, {
+    void Function(Uri)? onConnect,
+    VoidCallback? onReturn,
+  }) async {
     destroy();
     subscription = uriLinkStream().listen((uri) {
+      if (uri.scheme == 'flclash-sub') {
+        if (uri.toString() == subscriptionReturnUri) {
+          onReturn?.call();
+        } else if (ConnectIntent.tryParse(uri) != null) {
+          onConnect?.call(uri);
+        }
+        return;
+      }
       _handle(uri, installConfigCallBack);
     });
   }
@@ -95,7 +109,6 @@ class LinkManager {
     if (!protocolSchemes.contains(uri.scheme)) {
       return;
     }
-    commonPrint.log('onAppLink: $uri');
     final url = _installConfigUrl(uri);
     if (url != null) {
       installConfigCallBack(url);

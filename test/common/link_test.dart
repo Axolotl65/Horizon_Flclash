@@ -30,6 +30,22 @@ void main() {
     await Future<void>.delayed(Duration.zero);
   }
 
+  test('browser return only brings the app to the foreground', () async {
+    var returns = 0;
+    final connects = <Uri>[];
+    await linkManager.initAppLinksListen(
+      received.add,
+      onConnect: connects.add,
+      onReturn: () => returns++,
+    );
+    await emit('flclash-sub://return');
+    await emit('flclash-sub://return?code=invalid');
+    await emit('flclash-sub://return/other');
+    expect(returns, 1);
+    expect(connects, isEmpty);
+    expect(received, isEmpty);
+  });
+
   test('LinkManager is a singleton', () {
     expect(LinkManager(), same(linkManager));
   });
@@ -85,6 +101,29 @@ void main() {
 
     await emit('https://install-config?url=https://example.com/a.yaml');
 
+    expect(received, isEmpty);
+  });
+
+  test('only validated connection intents bypass the profile importer', () async {
+    const link =
+        'flclash-sub://connect?issuer=https%3A%2F%2Fsub.example.com&request=example';
+    final connections = <Uri>[];
+    await linkManager.initAppLinksListen(
+      received.add,
+      onConnect: connections.add,
+    );
+    for (final invalid in [
+      link.replaceFirst('connect', 'callback'),
+      'flclash-sub://install-config?url=https://example.com',
+      '$link&request=duplicate',
+      '$link&code=unexpected',
+    ]) {
+      await emit(invalid);
+      expect(profileUrlFromQrCodes([invalid]), isNull);
+    }
+    await emit(link);
+    expect(profileUrlFromQrCodes([link]), link);
+    expect(connections, [Uri.parse(link)]);
     expect(received, isEmpty);
   });
 

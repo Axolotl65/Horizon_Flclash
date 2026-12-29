@@ -1,7 +1,6 @@
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
-import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -436,7 +435,7 @@ class _EditableCard extends ConsumerWidget {
             child: _RoundButton(
               glyph: AppGlyphs.remove,
               tooltip:
-                  '${context.appLocalizations.remove} ${item.label(context, managed: ref.watch(myPlanManagedActiveProvider))}',
+                  '${context.appLocalizations.remove} ${item.label(context)}',
               background: colorScheme.errorContainer,
               foreground: colorScheme.onErrorContainer,
               onPressed: onRemove,
@@ -541,10 +540,7 @@ class _AddRow extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = context.colorScheme;
     final colors = DashboardColors.of(context);
-    final label = item.label(
-      context,
-      managed: ref.watch(myPlanManagedActiveProvider),
-    );
+    final label = item.label(context);
     final description = item.description(context);
     return Container(
       height: _rowHeight,

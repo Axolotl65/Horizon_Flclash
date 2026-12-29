@@ -2,7 +2,8 @@ import 'dart:async';
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/features/form/form.dart';
-import 'package:fl_clash/pages/scan.dart';
+import 'package:fl_clash/my_plan/connect_entry.dart';
+import 'package:fl_clash/my_plan/connect_home.dart';
 import 'package:fl_clash/plugins/app.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
@@ -19,24 +20,6 @@ class AddProfileMenu extends ConsumerWidget {
 
   Future<void> _handleAddProfileFormFile(WidgetRef ref) async {
     unawaited(ref.read(profilesActionProvider.notifier).addProfileFormFile());
-  }
-
-  Future<void> _toScan(BuildContext context, WidgetRef ref) async {
-    final profilesAction = ref.read(profilesActionProvider.notifier);
-    if (system.isDesktop) {
-      unawaited(profilesAction.addProfileFormQrCode());
-      return;
-    }
-    final url = await BaseNavigator.push(context, const ScanPage());
-    if (url == null) {
-      return;
-    }
-    if (context.mounted) {
-      await whenRouteUncovered(context);
-    }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(profilesAction.addProfileFromLink(url));
-    });
   }
 
   Future<void> _toAdd(BuildContext context, WidgetRef ref) async {
@@ -82,7 +65,7 @@ class AddProfileMenu extends ConsumerWidget {
     }
   }
 
-  Future<void> _toSendFromPhone(WidgetRef ref) async {
+  Future<void> _toSendFromPhone(BuildContext context, WidgetRef ref) async {
     final profilesAction = ref.read(profilesActionProvider.notifier);
     if (!(await app?.requestLocalNetworkPermission() ?? true)) {
       final appLocalizations = currentAppLocalizations;
@@ -98,7 +81,12 @@ class AddProfileMenu extends ConsumerWidget {
     final link = await dialogs.showCommonDialog<String>(
       child: const _SendFromPhoneDialog(),
     );
-    if (link == null) {
+    if (link == null || !context.mounted) return;
+    final uri = Uri.tryParse(link);
+    if (uri?.scheme == 'flclash-sub') {
+      if (!ref.read(safeModeProvider)) {
+        await handleSubscriptionLink(context, ref, uri!);
+      }
       return;
     }
     final appLocalizations = currentAppLocalizations;
@@ -127,14 +115,23 @@ class AddProfileMenu extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final appLocalizations = context.appLocalizations;
+    final safeMode = ref.watch(safeModeProvider);
     return PopupAnchor(
       targetBuilder: builder,
       popupBuilder: (_) => PopupMenu(
         items: [
+          if (!safeMode)
+            PopupMenuItem(
+              glyph: AppGlyphs.link,
+              label: Localizations.localeOf(context).languageCode == 'zh'
+                  ? '连接订阅服务'
+                  : 'Connect subscription service',
+              onPressed: () => openSubscriptionService(context, ref),
+            ),
           PopupMenuItem(
             glyph: AppGlyphs.qrCode,
             label: appLocalizations.qrcode,
-            onPressed: () => _toScan(context, ref),
+            onPressed: () => scanSubscription(context, ref),
           ),
           PopupMenuItem(
             glyph: AppGlyphs.importFile,
@@ -150,7 +147,7 @@ class AddProfileMenu extends ConsumerWidget {
             PopupMenuItem(
               glyph: AppGlyphs.devices,
               label: appLocalizations.sendFromPhone,
-              onPressed: () => _toSendFromPhone(ref),
+              onPressed: () => _toSendFromPhone(context, ref),
             ),
           PopupMenuItem(
             section: const PopupMenuSection(),

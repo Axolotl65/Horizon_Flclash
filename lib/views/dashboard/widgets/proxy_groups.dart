@@ -1,4 +1,3 @@
-import 'package:fl_clash/my_plan/managed_dashboard.dart';
 import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
@@ -215,10 +214,6 @@ class ProxyGroupsCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (ref.watch(myPlanManagedActiveProvider)) {
-      return const ManagedDashboardCard(DashboardWidget.proxyGroups);
-    }
-
     final density = DashboardDensityScope.of(context);
     if (!density.isDesktop) {
       return const ProxyGroupsSummaryCard();
@@ -522,13 +517,6 @@ class ProxyGroupsSummaryCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (ref.watch(myPlanManagedActiveProvider)) {
-      return const ManagedDashboardCard(
-        DashboardWidget.proxyGroups,
-        compact: true,
-      );
-    }
-
     final appLocalizations = context.appLocalizations;
     final groups = ref.watch(visibleGroupsStateProvider).value;
     final density = DashboardDensityScope.of(context);

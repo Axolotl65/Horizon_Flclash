@@ -47,7 +47,7 @@ typedef MacosInstallFailure = ({String tag, String reason});
 /// volume, where a rename cannot leave half an app.
 @visibleForTesting
 const macosSwapScript = r'''
-pid=$1 app=$2 staged=$3 marker=$4 tag=$5 opener=$6 ticks=$7
+pid=$1 app=$2 staged=$3 marker=$4 tag=$5 opener=$6 ticks=$7 resume=${8:-}
 dir=$(dirname "$app")
 name=$(basename "$app")
 new="$dir/.$name.new.$$"
@@ -59,7 +59,11 @@ fail() {
 }
 reopen() {
   rmdir "$lock"
-  "$opener" "$app"
+  if [ "$resume" = resume ]; then
+    "$opener" --env FLCLASH_RESUME_AFTER_UPDATE=1 "$app" || "$opener" "$app"
+  else
+    "$opener" "$app"
+  fi
 }
 running() {
   case $(ps -p "$pid" -o comm= 2>/dev/null) in
@@ -176,6 +180,7 @@ class MacosAppUpdate {
     required String staged,
     required String tag,
     required String marker,
+    bool resumeConnection = false,
   }) async {
     if (_installing) return false;
     _installing = true;
@@ -192,6 +197,7 @@ class MacosAppUpdate {
         tag,
         _opener,
         '300',
+        if (resumeConnection) 'resume',
       ], mode: ProcessStartMode.detached);
     } catch (_) {
       _installing = false;

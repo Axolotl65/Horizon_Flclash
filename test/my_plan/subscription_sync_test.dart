@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/my_plan/api.dart';
 import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/my_plan/connect_entry.dart';
+import 'package:fl_clash/my_plan/connect_protocol.dart';
 import 'package:fl_clash/my_plan/deployment_trial.dart';
 import 'package:fl_clash/my_plan/device_trust.dart';
 import 'package:fl_clash/my_plan/models.dart';
@@ -21,12 +25,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../helpers/app_paths.dart';
 import '../helpers/test_profiles.dart';
+import '../helpers/connect_service.dart';
 
 class _TrialCore extends Mock implements CoreHandlerInterface {}
 
 class _TrialSetup extends SetupAction {
   bool succeeds = true;
   int calls = 0;
+  Future<void> Function()? onSetup;
 
   @override
   Future<bool> applyProfile({
@@ -38,6 +44,7 @@ class _TrialSetup extends SetupAction {
   @override
   Future<bool> fullSetup() async {
     calls++;
+    await onSetup?.call();
     return succeeds;
   }
 }
@@ -336,6 +343,110 @@ void main() {
         'Missing': 'Removed',
         'Repeated': 'Duplicate',
       });
+    },
+  );
+
+  for (final confirm in [false, true]) {
+    test(
+      'device switch requires application evidence (confirmed: $confirm)',
+      () async {
+        final grant = await openTestDevice();
+        addTearDown(grant.revoke);
+        final device = MyPlanSession(
+          server: Uri.parse(grant.issuer),
+          username: grant.username,
+          userAccessToken: '',
+          plan: null,
+          grant: grant,
+        );
+        final c = ProviderContainer(
+          overrides: [
+            profilesProvider.overrideWith(() => TestProfiles([profile])),
+            setupActionProvider.overrideWith(() => setup),
+            isStartProvider.overrideWithValue(true),
+            myPlanProfileBytesReaderProvider.overrideWithValue(
+              (p) async => (await p.file).readAsBytes(),
+            ),
+          ],
+        );
+        addTearDown(c.dispose);
+        globalState.container = c;
+        c.read(currentProfileIdProvider.notifier).value = profile.id;
+        c.read(myPlanSessionProvider.notifier).signIn(alice);
+        final staged = c.read(myPlanSubscriptionSyncProvider.notifier);
+        final result = await staged.download(
+          Profile.normal(label: 'Test', url: grant.profileUrl),
+          importing: true,
+          connecting: device,
+          validate: (_, _) async => null,
+        );
+        expect(c.read(myPlanSessionProvider), same(alice));
+        expect(c.read(currentProfileIdProvider), profile.id);
+        if (confirm) {
+          setup.onSetup = () async {
+            final input = await staged.candidate(
+              c.read(currentProfileProvider),
+            );
+            await staged.complete(input, success: true);
+          };
+        }
+        final attempt = activateConnectedProfile(
+          c,
+          device,
+          result.profile,
+          alice,
+          profile.id,
+          v1,
+        );
+        if (confirm) {
+          await attempt;
+          expect(c.read(myPlanAppliedSubscriptionProvider), (
+            profileId: result.profile.id,
+            version: v1,
+          ));
+          expect(c.read(myPlanSessionProvider), same(device));
+          expect(setup.calls, 1);
+        } else {
+          await expectLater(
+            attempt,
+            throwsA(
+              isA<ConnectException>().having(
+                (e) => e.code,
+                'code',
+                'not_applied',
+              ),
+            ),
+          );
+          expect(c.read(myPlanSessionProvider), same(alice));
+          expect(c.read(currentProfileIdProvider), profile.id);
+          expect(setup.calls, 2);
+        }
+      },
+    );
+  }
+
+  test(
+    'revoked device returns to restricted state without removing profiles',
+    () async {
+      final grant = await openTestDevice();
+      final device = MyPlanSession(
+        server: Uri.parse(grant.issuer),
+        username: grant.username,
+        userAccessToken: '',
+        plan: null,
+        grant: grant,
+      );
+      container.read(myPlanSessionProvider.notifier).signIn(device);
+      await expectLater(
+        grant.dio.get<Object>(
+          '${grant.issuer}/api/v1/user/expired',
+          options: myPlanAuthOptions(device),
+        ),
+        throwsA(isA<DioException>()),
+      );
+      expect(container.read(myPlanSessionProvider), isNull);
+      expect(grant.closed, isTrue);
+      expect(container.read(profilesProvider), [profile]);
     },
   );
 

@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart' show Response;
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
@@ -15,7 +16,8 @@ Future<void> Function(
   int profileId,
   String url,
   Map<String, List<String>> headers,
-)? onProfileResponseHeaders;
+)?
+onProfileResponseHeaders;
 
 /// Why the config at the path cannot be used, or null.
 typedef ValidateConfig =
@@ -191,9 +193,10 @@ extension ProfileExtension on Profile {
 
   Future<Profile> update({
     required ValidateConfig validate,
+    Response<Uint8List>? downloaded,
     Future<void> Function(Map<String, List<String>>, Uint8List)? beforeWrite,
   }) async {
-    final response = await request.getFileResponseForUrl(url);
+    final response = downloaded ?? await request.getFileResponseForUrl(url);
     final disposition = response.headers.value('content-disposition');
     final userinfo = response.headers.value('subscription-userinfo');
     final bytes = decompressUnlabeled(response.data ?? Uint8List(0));

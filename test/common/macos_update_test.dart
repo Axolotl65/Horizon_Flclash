@@ -234,7 +234,11 @@ void main() {
           'exec /bin/mv "\$@"',
     );
 
-    Future<ProcessResult> swap({int? pid, int ticks = 300}) async {
+    Future<ProcessResult> swap({
+      int? pid,
+      int ticks = 300,
+      bool resume = false,
+    }) async {
       return Process.run(
         '/bin/sh',
         [
@@ -248,6 +252,7 @@ void main() {
           'v1.0.0',
           opener,
           '$ticks',
+          if (resume) 'resume',
         ],
         environment: {'PATH': '$fakeBin:/usr/bin:/bin:/usr/sbin:/sbin'},
       );
@@ -275,6 +280,14 @@ void main() {
       expect(File(marker).existsSync(), isFalse);
       expect(Directory('$marker.lock').existsSync(), isFalse);
       expect(openedApp(), app);
+    });
+
+    test('resumes an active connection only on the update launch', () async {
+      await File(
+        opener,
+      ).writeAsString('#!/bin/sh\nprintf "%s" "\$*" > "$opened"\n');
+      expect((await swap(resume: true)).exitCode, 0);
+      expect(openedApp(), '--env FLCLASH_RESUME_AFTER_UPDATE=1 $app');
     });
 
     test('updates past a leftover it cannot delete', () async {

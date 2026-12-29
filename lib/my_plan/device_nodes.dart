@@ -94,7 +94,11 @@ class _DeviceNodesState extends ConsumerState<MyPlanDeviceNodes> {
             key: const Key('my_plan_ipv6_master_toggle'),
             title: Text(zh ? '本机 IPv6' : 'IPv6 on this device'),
             subtitle: ipv6
-                ? null
+                ? Text(
+                    zh
+                        ? '跟随订阅和节点的地址偏好'
+                        : 'Follow subscription and node preferences',
+                  )
                 : Text(zh ? '所有节点仅使用 IPv4' : 'All nodes use IPv4 only'),
             value: ipv6,
             onChanged: (enabled) {

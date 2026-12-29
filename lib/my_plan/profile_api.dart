@@ -144,11 +144,13 @@ class MyPlanProfileApi implements MyPlanProfileRepository {
   }) : _directDio = directDio,
        _cacheStore = cacheStore;
 
-  Future<Response<T>> _send<T>(
-    Future<Response<T>> Function(Dio client) call,
-  ) => sendMyPlanRequest(_dio, _directDio, call);
+  Future<Response<T>> _send<T>(Future<Response<T>> Function(Dio client) call) =>
+      sendMyPlanRequest(_dio, _directDio, call);
 
   String _cacheKey(MyPlanSession session) {
+    if (session.grant case final grant?) {
+      return 'my_plan_routing_profiles_device_${jsonEncode([grant.issuer, grant.accountId, grant.deviceId])}';
+    }
     final raw = '${session.server.authority}_${session.username}';
     final safe = raw.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
     return 'my_plan_routing_profiles_v1_$safe';
@@ -375,9 +377,7 @@ class MyPlanProfileApi implements MyPlanProfileRepository {
     final updatedList = <MyPlanRoutingProfile>[];
     var replaced = false;
     for (final item in existing) {
-      final target = next.isDefault
-          ? item.copyWith(isDefault: false)
-          : item;
+      final target = next.isDefault ? item.copyWith(isDefault: false) : item;
       if (item.slug == next.slug || (oldSlug != null && item.slug == oldSlug)) {
         if (!replaced) {
           updatedList.add(next);

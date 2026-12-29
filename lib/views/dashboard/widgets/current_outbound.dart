@@ -165,10 +165,15 @@ class _CurrentOutboundCardState extends ConsumerState<CurrentOutboundCard> {
                         glyph: AppGlyphs.status,
                         title: appLocalizations.status,
                         leading: [
-                          DashboardChip(
-                            label: chipLabel,
-                            tone: chipTone,
-                            dot: isStart,
+                          Flexible(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: DashboardChip(
+                                label: chipLabel,
+                                tone: chipTone,
+                                dot: isStart,
+                              ),
+                            ),
                           ),
                         ],
                       ),

@@ -1,8 +1,12 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:fl_clash/common/app_ports.dart';
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/my_plan/cf_selection.dart';
+import 'package:fl_clash/my_plan/connect_home.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/my_plan/cf_auto_selection.dart';
 import 'package:fl_clash/my_plan/managed_dashboard.dart';
 import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/my_plan/models.dart';
@@ -13,9 +17,10 @@ import 'package:fl_clash/my_plan/state.dart';
 import 'package:fl_clash/my_plan/subscription_sync.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/ui.dart';
-import 'package:fl_clash/views/dashboard/widgets/outbound_mode.dart';
-import 'package:fl_clash/views/dashboard/widgets/profiles.dart';
-import 'package:fl_clash/views/dashboard/widgets/proxy_groups.dart';
+import 'package:fl_clash/state.dart';
+import 'package:fl_clash/views/dashboard/dashboard.dart';
+import 'package:fl_clash/views/navigation.dart';
+import 'package:fl_clash/views/tools.dart';
 import 'package:fl_clash/views/profiles/profiles.dart';
 import 'package:flutter/services.dart' show FontLoader;
 import 'package:flutter/rendering.dart';
@@ -24,6 +29,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../helpers/app_paths.dart';
 import '../helpers/test_app.dart';
 import '../helpers/test_profiles.dart';
 
@@ -75,12 +81,19 @@ final tree = MyPlanRoutingTree.fromJson({
   ],
   'preferences': {
     'revision': 12,
+    'dns': {
+      'default': ['https://dns.example.test/dns-query'],
+      'direct': ['192.0.2.1'],
+      'ipv6': true,
+    },
     'template_revision': 5,
     'policy_revision': 9,
     'candidates': {
       for (final scene in ['Default', ...myPlanRoutingTreeSceneKeys])
         scene: {
           'editable': true,
+          if (scene == 'AdBlock') 'actions': ['reject', 'direct'],
+          if (scene == 'CN-Direct') 'actions': ['direct', 'custom'],
           'entry': ['entry', if (scene == 'Default') 'reserve'],
           'exit': ['home', 'sg', 'ph'],
           'plans': {
@@ -171,6 +184,11 @@ void main() {
     );
   });
   setUpAll(() async {
+    final temp = Directory.systemTemp.createTempSync('connect-home-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    await useAppPaths(temp);
+    globalState.lastConfigCounts = (groups: 0, proxies: 0, rules: 0);
+    addTearDown(() => globalState.lastConfigCounts = null);
     if (fontPath.isEmpty) return;
     final font = FontLoader('Preview')
       ..addFont(
@@ -225,6 +243,82 @@ void main() {
   );
 
   testWidgets(
+    'first launch can skip setup persistently and reopen without changing profiles',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      Future<void> mount({
+        bool safe = false,
+        List<Profile> profiles = const [],
+      }) async {
+        final container = ProviderContainer(
+          overrides: [
+            safeModeProvider.overrideWithValue(safe),
+            profilesProvider.overrideWith(() => TestProfiles(profiles)),
+          ],
+        );
+        globalState.container = container;
+        addTearDown(container.dispose);
+        container.read(viewSizeProvider.notifier).value =
+            tester.view.physicalSize;
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            key: UniqueKey(),
+            container: container,
+            child: TestApp(
+              locale: const Locale('zh', 'CN'),
+              theme: ThemeData(
+                fontFamily: fontPath.isEmpty ? null : 'Preview',
+                colorScheme: seededColorScheme(
+                  seedColor: const Color(0xff007aff),
+                  brightness: Brightness.light,
+                ),
+              ),
+              child: RepaintBoundary(key: boundary, child: const ConnectHome()),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+
+      await mount(safe: true);
+      expect(find.byType(DashboardView), findsOneWidget);
+      await mount(profiles: [other]);
+      expect(find.byType(DashboardView), findsOneWidget);
+      await mount();
+      expect(find.text('扫码添加'), findsOneWidget);
+      await capture(tester, 'guide-390');
+      await tester.tap(find.text('使用经典版 FlClash'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(DashboardView), findsOneWidget);
+      await mount();
+      expect(find.byType(DashboardView), findsOneWidget);
+      expect(find.text('Horizon'), findsNothing);
+      await capture(tester, 'classic-390');
+      final container = globalState.container;
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const TestApp(locale: Locale('zh', 'CN'), child: ToolsView()),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      final guide = find.text('重新打开使用引导');
+      await tester.ensureVisible(guide);
+      await tester.tap(guide);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(SubscriptionGuide), findsOneWidget);
+      expect(container.read(profilesProvider), isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 5));
+    },
+  );
+  testWidgets(
     'source grouping and temporary modes preserve the ordinary profile',
     (tester) async {
       tester.view.devicePixelRatio = 1;
@@ -254,6 +348,8 @@ void main() {
       );
       final container = ProviderContainer(
         overrides: [
+          safeModeProvider.overrideWithValue(false),
+          isStartProvider.overrideWithValue(true),
           profilesProvider.overrideWith(() => TestProfiles([other, profile])),
           currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
           myPlanProfileIntegrityStoreProvider.overrideWithValue(store),
@@ -265,6 +361,9 @@ void main() {
         ],
       );
       addTearDown(container.dispose);
+      navigationPort = navigation;
+      addTearDown(() => navigationPort = null);
+      globalState.container = container;
       container.read(myPlanSessionProvider.notifier).signIn(session);
       container
           .read(myPlanLocalWorkspaceModeProvider.notifier)
@@ -288,13 +387,21 @@ void main() {
       expect(container.read(effectiveOutboundModeProvider), Mode.global);
       container.read(currentProfileIdProvider.notifier).value = profile.id;
       expect(container.read(effectiveOutboundModeProvider), Mode.rule);
-      Future<void> render(Widget child) async {
+      Future<void> render(Widget child, {bool dark = false}) async {
+        container.read(viewSizeProvider.notifier).value =
+            tester.view.physicalSize;
         await tester.pumpWidget(
           UncontrolledProviderScope(
             container: container,
             child: TestApp(
               locale: const Locale('zh', 'CN'),
-              theme: ThemeData(fontFamily: fontPath.isEmpty ? null : 'Preview'),
+              theme: ThemeData(
+                fontFamily: fontPath.isEmpty ? null : 'Preview',
+                colorScheme: seededColorScheme(
+                  seedColor: const Color(0xff007aff),
+                  brightness: dark ? Brightness.dark : Brightness.light,
+                ),
+              ),
               child: RepaintBoundary(key: boundary, child: child),
             ),
           ),
@@ -302,49 +409,125 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      await render(
-        Scaffold(
-          title: '仪表盘',
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 88, 16, 16),
-            children: const [
-              OutboundModeCard(),
-              SizedBox(height: 10),
-              ProfilesCard(),
-              SizedBox(height: 10),
-              ProxyGroupsCard(),
-            ],
-          ),
-        ),
-      );
-      expect(find.byType(ManagedDashboardCard), findsNWidgets(3));
-      await capture(tester, 'home-390');
-      await tester.tap(find.byKey(const Key('dashboard_scene_Media')));
+      container
+          .read(trafficsProvider.notifier)
+          .addTraffic(const Traffic(up: 1024 * 80, down: 1024 * 1024 * 6));
+      container
+          .read(cfActivityProvider.notifier)
+          .record('东京  42 ms', at: DateTime(2026, 12, 12, 14, 36));
+      for (final width in [320, 820, 1200, 390]) {
+        tester.view.physicalSize = Size(
+          width.toDouble(),
+          width == 320 ? 720 : 844,
+        );
+        await render(const ConnectHome(), dark: width == 320 || width == 1200);
+        expect(find.byType(ManagedDashboard), findsOneWidget);
+        expect(find.textContaining('42 ms'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await capture(tester, 'home-$width');
+      }
+      final media = find.byKey(const Key('dashboard_scene_Media'));
+      await tester.ensureVisible(media);
+      await tester.tap(media);
       expect(container.read(routeShortcutProvider).$2, 'Media');
-      await render(
-        Scaffold(
-          title: '仪表盘',
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 88, 16, 16),
-            children: const [
-              SizedBox(height: 56, child: OutboundModeBar()),
-              SizedBox(height: 12),
-              SizedBox(height: 152, child: ProfilesCard()),
-              SizedBox(height: 12),
-              SizedBox(height: 194, child: ProxyGroupsCard()),
-              SizedBox(height: 12),
-              SizedBox(height: 112, child: ProxyGroupsSummaryCard()),
-            ],
-          ),
-        ),
+      expect(container.read(shownPageLabelProvider), PageLabel.myPlan);
+      container.read(currentProfileIdProvider.notifier).value = other.id;
+      await tester.pump();
+      expect(find.byType(DashboardView), findsOneWidget);
+      expect(container.read(shownPageLabelProvider), PageLabel.dashboard);
+      expect(
+        container
+            .read(navigationItemsStateProvider)
+            .value
+            .map((item) => item.label),
+        isNot(contains(PageLabel.myPlan)),
       );
-      expect(find.byType(ManagedDashboardCard), findsNWidgets(4));
+      container.read(currentProfileIdProvider.notifier).value = profile.id;
+      await tester.pump();
+      expect(find.byType(ManagedDashboard), findsOneWidget);
+      container.read(myPlanSessionProvider.notifier).signOut();
+      await tester.pumpAndSettle();
+      expect(find.text('重新连接订阅服务'), findsOneWidget);
+      expect(find.text('我的订阅'), findsNothing);
+      expect(find.textContaining('42 ms'), findsNothing);
+      await capture(tester, 'restricted-390');
       await render(const ProfilesView(picker: true));
       expect(find.text('其他配置'), findsOneWidget);
       expect(container.read(profilesProvider), [other, profile]);
       await capture(tester, 'profiles-390');
+      await render(const ProfilesView());
+      await tester.tap(find.byTooltip('添加配置'));
+      await tester.pumpAndSettle();
+      expect(find.text('连接订阅服务'), findsOneWidget);
+      expect(find.text('文件'), findsOneWidget);
+      expect(find.text('链接'), findsOneWidget);
+      await tester.tap(find.text('连接订阅服务'));
+      await tester.pumpAndSettle();
+      expect(find.text('订阅服务地址'), findsOneWidget);
+      expect(container.read(profilesProvider), [other, profile]);
     },
   );
+
+  testWidgets('ads and China sites present only allowed destinations', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    final draft = RouteDraft()..scene = 'AdBlock';
+    await tester.pumpWidget(
+      TestApp(
+        wrapInProviderScope: true,
+        locale: const Locale('zh', 'CN'),
+        theme: ThemeData(fontFamily: fontPath.isEmpty ? null : 'Preview'),
+        child: RepaintBoundary(
+          key: boundary,
+          child: Scaffold(
+            title: 'Horizon',
+            body: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 80, 16, 16),
+              children: [
+                MyPlanRoutingTreeSection(
+                  tree: tree,
+                  nodes: const [],
+                  draft: draft,
+                  isAdvancedMode: false,
+                  onSaveTree: (_) async => true,
+                  cfShortcut: const CfShortcut(
+                    profile: profile,
+                    advanced: false,
+                    cidrs: [],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('reject')), findsOneWidget);
+    expect(find.byKey(const Key('direct')), findsOneWidget);
+    expect(find.byKey(const Key('pick_entry_auto_')), findsNothing);
+    await tester.tap(find.text('切换场景'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('scene_DNS')));
+    await tester.pumpAndSettle();
+    expect(find.text('192.0.2.1'), findsOneWidget);
+    Navigator.of(tester.element(find.text('192.0.2.1'))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('scene_CN-Direct')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('选择来源和去向'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('reject')), findsNothing);
+    expect(find.byKey(const Key('inherit_default')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('inherit_default')));
+    await tester.pumpAndSettle();
+    expect(draft.edits['CN-Direct']?['source'], 'default');
+    expect(find.byKey(const Key('overview_cf')), findsOneWidget);
+    await capture(tester, 'cf-390');
+  });
 
   testWidgets('relay intent requires an eligible plan, not a literal plan ID', (
     tester,
@@ -406,6 +589,80 @@ void main() {
       expect(find.text(relay ? '自动中转' : '方案不可用'), findsOneWidget);
       if (relay) await capture(tester, 'relay');
     }
+  });
+
+  testWidgets('expanded scenes scroll without pushing the editor off screen', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1100, 680);
+    addTearDown(tester.view.reset);
+    final draft = RouteDraft()..expanded = 'entry';
+    draft.replace(tree.preferences!, 'Default', {
+      ...route,
+      'access': {'protocol': 'auto', 'entry_plan_id': 'direct'},
+      'exit': {'kind': 'managed', 'id': 'home', 'fallbacks': []},
+    });
+    await tester.pumpWidget(
+      TestApp(
+        wrapInProviderScope: true,
+        locale: const Locale('zh', 'CN'),
+        theme: ThemeData(fontFamily: fontPath.isEmpty ? null : 'Preview'),
+        child: RepaintBoundary(
+          key: boundary,
+          child: Scaffold(
+            title: 'Horizon',
+            body: AppBarClearance(
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  MyPlanRoutingTreeSection(
+                    tree: tree,
+                    draft: draft,
+                    nodes: const [],
+                    isAdvancedMode: true,
+                    onSaveTree: (_) async => false,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final save = find.byKey(const Key('routing_save'));
+    final entry = find.byKey(const Key('pick_entry_managed_reserve'));
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(draft.edits['Default']!['entry']['id'], 'reserve');
+    expect(draft.edits['Default']!['access'], {'protocol': 'auto'});
+    expect(draft.edits['Default']!['exit']['id'], 'home');
+    final sidebar = find.byKey(const Key('route_scene_scroll'));
+    double editorHeight() =>
+        tester.getTopLeft(save).dy - tester.getTopLeft(sidebar).dy;
+    final start = editorHeight();
+    for (final group in [
+      'ai_overseas',
+      'google_services',
+      'work_dev',
+      'social_media',
+    ]) {
+      final tile = find.byKey(Key('group_$group'));
+      await tester.ensureVisible(tile);
+      await tester.pumpAndSettle();
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+    }
+    await tester.ensureVisible(find.byKey(const Key('scene_Media')));
+    await tester.pumpAndSettle();
+    expect(editorHeight(), closeTo(start, 1));
+    expect(tester.getBottomLeft(save).dy, lessThanOrEqualTo(680));
+    expect(
+      tester.getTopLeft(entry).dy,
+      greaterThan(tester.getBottomLeft(find.text('Horizon').first).dy),
+    );
+    await capture(tester, 'horizon-scenes');
   });
 
   testWidgets('only the edited exit survives map, list and width changes', (

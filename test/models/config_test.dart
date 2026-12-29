@@ -795,7 +795,7 @@ void main() {
     test('a legacy config keeps overriding what it used to, defaults '
         'included', () {
       final config = PatchClashConfig.fromJson(
-        savedBefore({'tcp-concurrent': false}),
+        savedBefore({'tcp-concurrent': false, 'ipv6': false}),
       );
 
       expect(config.generalOverrideKeys, {
@@ -807,6 +807,13 @@ void main() {
       expect(config.tcpConcurrent, false);
       expect(config.ipv6, false);
       expect(config.unifiedDelay, true);
+    });
+
+    test('IPv6 follows the profile until explicitly disabled', () {
+      expect(defaultClashConfig.ipv6, isTrue);
+      expect(defaultClashConfig.generalOverrideKeys, isNot(contains(GeneralOverrideKey.ipv6)));
+      expect(PatchClashConfig.fromJson({'general-override-keys': []}).ipv6, isTrue);
+      expect(PatchClashConfig.fromJson({'general-override-keys': [], 'ipv6': false}).ipv6, isFalse);
     });
 
     test('saved keys are taken as they are', () {
@@ -859,7 +866,7 @@ void main() {
         findProcessMode: FindProcessMode.always,
         mode: Mode.global,
         logLevel: LogLevel.debug,
-        ipv6: true,
+        ipv6: false,
         tcpConcurrent: false,
         externalController: ExternalControllerStatus.open,
         secret: 'secret',

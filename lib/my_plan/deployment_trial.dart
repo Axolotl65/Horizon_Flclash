@@ -99,6 +99,7 @@ class ActiveTrial {
 
 final deploymentTrialsProvider = FutureProvider.autoDispose
     .family<List<DeploymentTrial>, MyPlanSession>((ref, session) async {
+      if (session.grant != null) return const [];
       final cancel = CancelToken();
       ref.onDispose(cancel.cancel);
       final response = await sendMyPlanRequest(
@@ -170,6 +171,9 @@ class ActiveTrialNotifier extends AsyncNotifier<ActiveTrial?> {
       }
 
       check();
+      if (session.grant != null) {
+        throw StateError('Unsupported for device sessions');
+      }
       final options = myPlanAuthOptions(session)
         ..followRedirects = false
         ..responseType = ResponseType.bytes;

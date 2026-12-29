@@ -187,7 +187,13 @@ Future<Response<T>> sendMyPlanRequest<T>(
 }
 
 Options myPlanAuthOptions(MyPlanSession session) => Options(
-  headers: {'Authorization': 'Bearer ${session.userAccessToken}'},
+  headers: session.grant == null
+      ? {'Authorization': 'Bearer ${session.userAccessToken}'}
+      : null,
+  extra: session.grant == null
+      ? null
+      : {'connectDevice': session.grant!.deviceId},
+  followRedirects: session.grant == null ? null : false,
   responseType: ResponseType.json,
 );
 
@@ -312,6 +318,10 @@ class MyPlanApi implements MyPlanRepository {
     final subscriptionUrl = mihomoUrl is String && mihomoUrl.isNotEmpty
         ? resolveMyPlanSubscriptionUrl(session.server, mihomoUrl)
         : null;
+    if (session.grant != null &&
+        subscriptionUrl?.toString() != session.grant!.profileUrl) {
+      throw const FormatException('Unexpected device subscription');
+    }
     final rawNodes = body['nodes'];
     final nodes = rawNodes is List
         ? [for (final item in rawNodes) _nodeSummary(_map(item))]

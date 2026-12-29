@@ -44,8 +44,8 @@ class _CachedUpdateAsset {
   });
 }
 
-typedef MyPlanTargetPlatformResolver = ({String platform, String arch})
-    Function();
+typedef MyPlanTargetPlatformResolver =
+    ({String platform, String arch}) Function();
 
 class HorizonUpdateBridge implements UpdateSourceDelegate {
   HorizonUpdateBridge({
@@ -96,7 +96,7 @@ class HorizonUpdateBridge implements UpdateSourceDelegate {
 
   MyPlanSession _requireSession() {
     final session = _container.read(myPlanSessionProvider);
-    if (session == null) {
+    if (session == null || session.grant != null) {
       throw MyPlanUpdateException(_l10n().updateSignInRequired);
     }
     return session;

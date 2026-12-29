@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yaml/yaml.dart';
 
+import 'connect_access.dart';
 import 'models.dart';
 import 'profile_integrity.dart';
 import 'state.dart';
@@ -19,7 +20,16 @@ final _version = RegExp(r'^[0-9a-f]{64}$');
 
 String myPlanAccountKey(MyPlanSession session) => sha256
     .convert(
-      utf8.encode(jsonEncode([session.server.toString(), session.username])),
+      utf8.encode(
+        jsonEncode([
+          session.server.toString(),
+          if (session.grant case final grant?) ...[
+            grant.accountId,
+            grant.deviceId,
+          ] else
+            session.username,
+        ]),
+      ),
     )
     .toString();
 
@@ -109,6 +119,17 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
   int _selection = 0;
   int get selection => _selection;
 
+  // The caller awaits fullSetup itself and can roll back a rejected switch.
+  bool selectingForSetup = false;
+  void selectForSetup(int? id) {
+    selectingForSetup = true;
+    try {
+      ref.read(currentProfileIdProvider.notifier).value = id;
+    } finally {
+      selectingForSetup = false;
+    }
+  }
+
   @override
   MyPlanApplyOutcome? build() {
     ref.listen(currentProfileIdProvider, (before, after) {
@@ -129,6 +150,7 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
   download(
     Profile profile, {
     required ValidateConfig validate,
+    MyPlanSession? connecting,
     bool importing = false,
     bool restore = false,
   }) async {
@@ -162,7 +184,9 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
           : null;
       if (trust != null) checkCurrent();
       final session =
-          current ?? (trust == null ? null : login.trustedSession(trust));
+          connecting ??
+          current ??
+          (trust == null ? null : login.trustedSession(trust));
       final dashboard = session == null
           ? null
           : myPlanDashboardProvider(session);
@@ -186,8 +210,15 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
           dashboardSubscription.close();
         }
       }
+      final grant = session?.grant;
       final matched =
-          dashboardValue?.mihomoSubscriptionUrl?.toString() == profile.url;
+          (grant?.profileUrl ??
+              dashboardValue?.mihomoSubscriptionUrl?.toString()) ==
+          profile.url;
+      if (connecting != null &&
+          (!importing || grant == null || !matched || original != null)) {
+        throw StateError('Invalid device import');
+      }
       if (!matched && !tracked) {
         return (
           profile: await profile.update(validate: validate),
@@ -214,9 +245,16 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
       var digest = '';
       var renames = const <String, String>{};
       final updated = await profile.update(
+        downloaded: await grant?.download(profile.url),
         validate: validate,
         beforeWrite: (headers, bytes) async {
           version = subscriptionVersion(headers);
+          if (grant != null) {
+            if (version.isEmpty) {
+              throw const FormatException('Missing device revision');
+            }
+            await compute(validateConnectedProfile, (bytes, grant.issuer));
+          }
           digest = sha256.convert(bytes).toString();
           if (!restore && previous != null && original != null) {
             final readBytes = ref.read(myPlanProfileBytesReaderProvider);

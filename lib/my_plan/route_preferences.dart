@@ -39,6 +39,17 @@ class RoutePreferences {
   bool editable(String scene) =>
       policyRevision != null && candidates[scene]?['editable'] == true;
 
+  bool allowsAction(String scene, String action) {
+    final actions = candidates[scene]?['actions'] as List?;
+    if (actions != null) return actions.contains(action);
+    return switch (scene) {
+      'Default' => action == 'custom',
+      'AdBlock' => action == 'reject' || action == 'direct',
+      'CN-Direct' => action == 'direct' || action == 'custom',
+      _ => !scene.startsWith('AI-') || action != 'direct',
+    };
+  }
+
   bool permits(String scene, String segment, String nodeId) =>
       editable(scene) &&
       (candidates[scene]?[segment] as List?)?.contains(nodeId) == true;

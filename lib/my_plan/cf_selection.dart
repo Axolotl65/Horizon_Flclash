@@ -88,6 +88,24 @@ final cfSelectionRouteProvider = Provider<CfSelectionRoute>((ref) {
   );
 });
 
+typedef CfActivity = ({DateTime at, String message});
+
+class CfActivityLog extends Notifier<CfActivity?> {
+  @override
+  CfActivity? build() {
+    ref.watch(cfCandidateHistoryProvider);
+    return null;
+  }
+
+  void record(String message, {DateTime? at}) {
+    state = (at: at ?? DateTime.now(), message: message);
+  }
+}
+
+final cfActivityProvider = NotifierProvider<CfActivityLog, CfActivity?>(
+  CfActivityLog.new,
+);
+
 class CfSelectionSession {
   bool manual = false;
   bool applying = false;
@@ -101,6 +119,7 @@ Future<void> openCfOptimizer(
   required Profile profile,
   required bool advanced,
   required List<String> customCidrs,
+  bool quick = false,
 }) async {
   final work = ProviderScope.containerOf(
     context,
@@ -117,6 +136,7 @@ Future<void> openCfOptimizer(
       profile: profile,
       advanced: advanced,
       customCidrs: customCidrs,
+      quick: quick,
     );
   } finally {
     work.manual = false;
@@ -128,6 +148,7 @@ Future<void> _showCfOptimizer(
   required Profile profile,
   required bool advanced,
   required List<String> customCidrs,
+  required bool quick,
 }) async {
   final container = ProviderScope.containerOf(context, listen: false);
   final read = container.read;
@@ -257,6 +278,13 @@ Future<void> _showCfOptimizer(
       selection.ip,
       selection.downloadIp,
     );
+  }
+
+  if (quick) {
+    final target = plans.length == 1
+        ? plans.single
+        : plans.where((p) => p.name == route.name).firstOrNull;
+    if (target != null) return openPlanSheet(target);
   }
 
   final ipv6MasterEnabled = read(
@@ -454,7 +482,7 @@ Future<CfApplyResult> applyCfSelection(
       },
     );
     if (result == CfApplyResult.stale && !work.manual) return result;
-    dialogs.showBanner(switch (result) {
+    final message = switch (result) {
       CfApplyResult.stale =>
         confirmationError ?? staleReason?.call() ?? '传输方案已变化，请重新打开优选',
       CfApplyResult.rejected => '候选线路未通过连通性或延迟对照，保留当前地址',
@@ -465,7 +493,17 @@ Future<CfApplyResult> applyCfSelection(
       CfApplyResult.unknown => '配置状态待确认，请检查当前连接',
       CfApplyResult.restored => '优选失败，已恢复原配置',
       CfApplyResult.restoreFailed => '恢复失败，请检查当前配置',
-    });
+    };
+    if (result != CfApplyResult.stale && current()) {
+      final origin = work.manual ? '手动' : '自动';
+      final target = next.upload == null && next.download == null
+          ? '域名'
+          : '优选 IP';
+      read(
+        cfActivityProvider.notifier,
+      ).record('${plan.name} · $origin$target · $message');
+    }
+    dialogs.showBanner(message);
     return result;
   } catch (_) {
     dialogs.showBanner('无法确认应用结果，请检查当前配置');

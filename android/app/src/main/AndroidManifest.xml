@@ -35,6 +35,8 @@
 
     <application
         android:name=".FlClashApplication"
+        android:fullBackupContent="@xml/subscription_backup"
+        android:dataExtractionRules="@xml/subscription_transfer"
         android:banner="@mipmap/ic_banner"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
@@ -75,6 +77,13 @@
                 <data android:scheme="flclash" />
 
                 <data android:host="install-config" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="flclash-sub" android:host="connect" />
+                <data android:scheme="flclash-sub" android:host="return" />
             </intent-filter>
         </activity>
 

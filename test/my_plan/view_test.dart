@@ -1635,6 +1635,8 @@ void main() {
 
       await openAccount(tester);
       expect(find.text('普通模式'), findsOneWidget);
+      expect(find.byKey(const Key('my_plan_check_update')), findsOneWidget);
+      expect(find.text('自动检查更新'), findsOneWidget);
 
       await tester.tap(
         find.byKey(const ValueKey('my_plan_workspace_mode_setting')),

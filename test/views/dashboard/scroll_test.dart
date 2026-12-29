@@ -49,6 +49,13 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   }
 
+  testWidgets('classic dashboard keeps its native toolbar', (tester) async {
+    await pumpDashboard(tester, const Size(320, 700), SupportPlatform.Android);
+    expect(find.text('Horizon'), findsNothing);
+    expect(find.byKey(const Key('dashboard_horizon')), findsNothing);
+    await teardown(tester);
+  });
+
   testWidgets('the phone cards keep their scroll end while scrolling', (
     tester,
   ) async {

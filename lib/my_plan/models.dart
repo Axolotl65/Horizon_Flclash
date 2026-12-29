@@ -2,6 +2,8 @@ import 'package:collection/collection.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 
+import 'connect_access.dart';
+
 class MyPlanSummary {
   final String id;
   final String label;
@@ -15,6 +17,7 @@ class MyPlanSummary {
 }
 
 class MyPlanSession {
+  final ConnectAccess? grant;
   final Uri server;
   final String username;
   final String userAccessToken;
@@ -23,6 +26,7 @@ class MyPlanSession {
   final bool mfaVerified;
 
   const MyPlanSession({
+    this.grant,
     required this.server,
     required this.username,
     required this.userAccessToken,
@@ -355,8 +359,7 @@ class MyPlanTrafficBreakdownProtocol {
   int get hashCode => Object.hash(protocol, bytes);
 }
 
-const _breakdownProtocolListEq =
-    ListEquality<MyPlanTrafficBreakdownProtocol>();
+const _breakdownProtocolListEq = ListEquality<MyPlanTrafficBreakdownProtocol>();
 const _breakdownSegmentListEq = ListEquality<MyPlanTrafficBreakdownSegment>();
 
 class MyPlanTrafficBreakdownSegment {
@@ -521,7 +524,9 @@ class MyPlanTrafficBreakdown {
             ),
     ];
     return MyPlanTrafficBreakdown(
-      periodStart: rawStart is String ? DateTime.tryParse(rawStart.trim()) : null,
+      periodStart: rawStart is String
+          ? DateTime.tryParse(rawStart.trim())
+          : null,
       periodEnd: rawEnd is String ? DateTime.tryParse(rawEnd.trim()) : null,
       quotaBytes: quotaBytes,
       usedBytes: usedBytes,
@@ -534,7 +539,8 @@ class MyPlanTrafficBreakdown {
   }
 
   Map<String, Object?> toJson() => {
-    if (periodStart != null) 'period_start': periodStart!.toUtc().toIso8601String(),
+    if (periodStart != null)
+      'period_start': periodStart!.toUtc().toIso8601String(),
     if (periodEnd != null) 'period_end': periodEnd!.toUtc().toIso8601String(),
     'quota_bytes': quotaBytes,
     'used_bytes': usedBytes,
@@ -799,7 +805,7 @@ class MyPlanSmartRouting {
     this.proxyEntries = const [],
     this.stunPolicy = 'cn_direct_else_proxy',
     this.cnGeoipMode = 'standard',
-    this.clientIpv6Enabled = false,
+    this.clientIpv6Enabled = true,
     this.privacyCheckIntervalHours = 24,
     this.ispPreference = 'auto',
     this.aiRoutes = defaultMyPlanGlobalAiRoutes,
@@ -876,7 +882,7 @@ class MyPlanSmartRouting {
       proxyEntries: _cleanEntries(value['proxy_entries']),
       stunPolicy: normalizeStunPolicy(value['stun_policy']),
       cnGeoipMode: normalizeCnGeoipMode(value['cn_geoip_mode']),
-      clientIpv6Enabled: value['client_ipv6_enabled'] == true,
+      clientIpv6Enabled: value['client_ipv6_enabled'] as bool? ?? true,
       privacyCheckIntervalHours: normalizePrivacyCheckIntervalHours(
         value['privacy_check_interval_hours'],
       ),
@@ -1088,7 +1094,9 @@ class MyPlanPrivacyAuditReport {
       hostedRulesReady: json['hosted_rules_ready'] == true,
       clientIpv6Enabled: json['client_ipv6_enabled'] == true,
       stunPolicy: MyPlanSmartRouting.normalizeStunPolicy(json['stun_policy']),
-      cnGeoipMode: MyPlanSmartRouting.normalizeCnGeoipMode(json['cn_geoip_mode']),
+      cnGeoipMode: MyPlanSmartRouting.normalizeCnGeoipMode(
+        json['cn_geoip_mode'],
+      ),
       nodeCount: json['node_count'] is int ? json['node_count'] as int : 0,
       checks: List.unmodifiable(parsedChecks),
     );

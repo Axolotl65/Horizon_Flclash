@@ -6,7 +6,7 @@ List<({String id, String title, List<String> scenes})> _routingGroups(
   (
     id: 'basic_cn',
     title: strings.advancedGroupBasic,
-    scenes: const ['AdBlock', 'CN-Direct'],
+    scenes: const ['DNS', 'AdBlock', 'CN-Direct'],
   ),
   (
     id: 'ai_overseas',
@@ -32,12 +32,16 @@ List<({String id, String title, List<String> scenes})> _routingGroups(
 
 class _RouteScenes extends ConsumerStatefulWidget {
   const _RouteScenes({
+    required this.sidebar,
+    this.onDns,
     required this.selected,
     required this.dirty,
     required this.available,
     required this.title,
     required this.onSelect,
   });
+  final bool sidebar;
+  final VoidCallback? onDns;
   final String selected;
   final Set<String> dirty, available;
   final String Function(String) title;
@@ -110,28 +114,31 @@ class _RouteScenesState extends ConsumerState<_RouteScenes> {
       );
     }
 
-    Widget scene(String id) => row(
-      id,
-      widget.title(id),
-      widget.onSelect == null
-          ? null
-          : () {
-              if (query.isNotEmpty) {
-                search.clear();
-                setState(() => query = '');
-              }
-              widget.onSelect!(id);
-            },
-      glyph: id == 'Default' ? AppGlyphs.split : null,
-      dirty: widget.dirty.contains(id),
-    );
+    Widget scene(String id) => id == 'DNS'
+        ? row(id, 'DNS', widget.onDns)
+        : row(
+            id,
+            widget.title(id),
+            widget.onSelect == null
+                ? null
+                : () {
+                    if (query.isNotEmpty) {
+                      search.clear();
+                      setState(() => query = '');
+                    }
+                    widget.onSelect!(id);
+                  },
+            glyph: id == 'Default' ? AppGlyphs.split : null,
+            dirty: widget.dirty.contains(id),
+          );
+    final available = {...widget.available, if (widget.onDns != null) 'DNS'};
     final results = <Widget>[];
     if (query.isNotEmpty) {
       for (final id in [
         'Default',
         for (final group in groups) ...group.scenes,
       ]) {
-        if (widget.available.contains(id) &&
+        if (available.contains(id) &&
             '${widget.title(id)} $id'.toLowerCase().contains(query)) {
           results.add(scene(id));
         }
@@ -140,7 +147,7 @@ class _RouteScenesState extends ConsumerState<_RouteScenes> {
     } else {
       if (widget.available.contains('Default')) results.add(scene('Default'));
       for (final group in groups) {
-        final ids = group.scenes.where(widget.available.contains).toList();
+        final ids = group.scenes.where(available.contains).toList();
         if (ids.isEmpty) continue;
         final current = ids.contains(widget.selected);
         final open = current ? !collapsed : expanded.contains(group.id);
@@ -197,7 +204,25 @@ class _RouteScenesState extends ConsumerState<_RouteScenes> {
               setState(() => query = value.trim().toLowerCase()),
         ),
         const SizedBox(height: 12),
-        ...results,
+        if (widget.sidebar)
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: (MediaQuery.sizeOf(context).height * .5).clamp(
+                220.0,
+                520.0,
+              ),
+            ),
+            child: SingleChildScrollView(
+              key: const Key('route_scene_scroll'),
+              primary: false,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: results,
+              ),
+            ),
+          )
+        else
+          ...results,
       ],
     );
   }

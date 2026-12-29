@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -12,21 +13,27 @@ import 'privacy_probe.dart';
 import 'profile_api.dart';
 import 'routing_tree_models.dart';
 
-final myPlanRepositoryProvider = Provider<MyPlanRepository>(
-  (ref) => MyPlanApi(request.dio, directDio: createMyPlanDirectDio(ref.read)),
-);
+final myPlanRepositoryProvider = Provider<MyPlanRepository>((ref) {
+  final grant = ref.watch(myPlanSessionProvider.select((s) => s?.grant));
+  return grant == null
+      ? MyPlanApi(request.dio, directDio: createMyPlanDirectDio(ref.read))
+      : MyPlanApi(grant.dio);
+});
 
 final myPlanProfileCacheStoreProvider = Provider<MyPlanProfileCacheStore>(
   (ref) => const SharedPreferencesProfileCacheStore(),
 );
 
-final myPlanProfileRepositoryProvider = Provider<MyPlanProfileRepository>(
-  (ref) => MyPlanProfileApi(
-    request.dio,
-    directDio: createMyPlanDirectDio(ref.read),
+final myPlanProfileRepositoryProvider = Provider<MyPlanProfileRepository>((
+  ref,
+) {
+  final grant = ref.watch(myPlanSessionProvider.select((s) => s?.grant));
+  return MyPlanProfileApi(
+    grant?.dio ?? request.dio,
+    directDio: grant == null ? createMyPlanDirectDio(ref.read) : null,
     cacheStore: ref.watch(myPlanProfileCacheStoreProvider),
-  ),
-);
+  );
+});
 
 class MyPlanSessionNotifier extends Notifier<MyPlanSession?> {
   @override
@@ -59,8 +66,19 @@ class MyPlanSessionNotifier extends Notifier<MyPlanSession?> {
     state = saved;
   }
 
+  Future<void> restoreConnectedSession(MyPlanDeviceTrustStore store) async {
+    if (!_canRestore) return;
+    final saved = await store.restoreConnectedSession();
+    if (!_canRestore || !ref.mounted || saved == null) return;
+    signIn(saved);
+    _restored = saved;
+  }
+
   void signIn(MyPlanSession session) {
     cancelRestore();
+    session.grant?.onExpired = () {
+      if (ref.mounted) signOut(session);
+    };
     state = session;
   }
 
@@ -70,6 +88,12 @@ class MyPlanSessionNotifier extends Notifier<MyPlanSession?> {
       return;
     }
     cancelRestore();
+    final grant = session?.grant;
+    if (grant != null) {
+      grant.onExpired = null;
+      // A provisional grant is still needed to roll back a failed activation.
+      if (grant.onCredentialsChanged != null) unawaited(grant.closeLocal());
+    }
     state = null;
   }
 }

@@ -99,6 +99,18 @@ class CommonAction extends _$CommonAction {
     }
   }
 
+  Future<void> checkForUpdates(BuildContext context) async {
+    if (ref.read(loadingProvider(LoadingTag.checkUpdate))) return;
+    final channel = ref.read(appSettingProvider).updateChannel;
+    final result = await globalState.loadingRun(
+      () async => (release: await request.checkForUpdate(channel)),
+      title: context.appLocalizations.checkUpdate,
+      tag: LoadingTag.checkUpdate,
+    );
+    if (result == null) return;
+    unawaited(checkUpdateResultHandle(data: result.release, isUser: true));
+  }
+
   Future<bool> autoCheckUpdate() async {
     final setting = ref.read(appSettingProvider);
     if (!setting.autoCheckUpdate) return false;
@@ -333,6 +345,7 @@ class CommonAction extends _$CommonAction {
         staged: download.path,
         tag: download.tag,
         marker: await macosInstallFailurePath,
+        resumeConnection: ref.read(isStartProvider),
       );
       if (!started) return;
     } catch (error) {

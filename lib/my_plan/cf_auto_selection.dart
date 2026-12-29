@@ -5,6 +5,10 @@ import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
+import 'package:fl_clash/ui/icons/icons.dart';
+import 'package:fl_clash/ui/ui.dart';
+import 'package:fl_clash/widgets/widgets.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -76,6 +80,114 @@ final _cfAutoProvider = Provider<_CfWatcher?>((ref) {
   return watcher;
 });
 
+class CfShortcut extends ConsumerWidget {
+  const CfShortcut({
+    super.key,
+    required this.profile,
+    required this.advanced,
+    required this.cidrs,
+  });
+  final Profile profile;
+  final bool advanced;
+  final List<String> cidrs;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final active = ref.watch(currentProfileIdProvider) == profile.id;
+    final activity = active ? ref.watch(cfActivityProvider) : null;
+    final status = !active
+        ? '请先切换到此订阅'
+        : ref.watch(safeModeProvider)
+        ? '安全模式下暂停优选'
+        : !ref.watch(isStartProvider) || ref.watch(suspendProvider)
+        ? '启动代理后可自动复测'
+        : ref.watch(localIpProvider) == ''
+        ? '网络已断开'
+        : ref.watch(cfSelectionRouteProvider).mode == Mode.direct
+        ? '直连模式下暂停优选'
+        : ref.watch(myPlanAppliedSubscriptionProvider)?.profileId != profile.id
+        ? '等待订阅应用确认'
+        : ref
+              .watch(_cfStatusProvider)
+              .when(
+                data: (message) => message,
+                loading: () => '正在核对当前接入地址',
+                error: (_, _) => '无法确认当前接入地址',
+              );
+    return ListItem(
+      key: const Key('overview_cf'),
+      leading: const GlyphIcon(AppGlyphs.bolt),
+      title: const Text('接入方式 · CF 优选'),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(status),
+          if (activity != null)
+            Text(
+              '${activity.at.toLocal().toString().substring(5, 16)}  ${activity.message}',
+              style: AppTextStyle.footnote.of(context).toTabular,
+            ),
+        ],
+      ),
+      trailing: active ? const GlyphIcon(AppGlyphs.chevronForward) : null,
+      onTap: active
+          ? () => openCfOptimizer(
+              context,
+              profile: profile,
+              advanced: advanced,
+              customCidrs: cidrs,
+              quick: true,
+            )
+          : null,
+    );
+  }
+}
+
+final _cfStatusProvider = FutureProvider.autoDispose<String>((ref) async {
+  final watcher = ref.watch(_cfAutoProvider);
+  if (watcher == null) return '等待前台网络连接';
+  final plans = watcher._plans;
+  if (plans.isEmpty) return watcher.waiting;
+  final plan = plans[watcher.route.name];
+  if (plan == null) {
+    return watcher.route.mode == Mode.global
+        ? '当前全局线路不使用 CF 优选'
+        : '分流命中 CF 线路后，连接持续异常时自动复测';
+  }
+  final settings = ref.watch(myPlanPortSettingsProvider);
+  final selected = settings.choiceFor(watcher.id, plan);
+  final local = resolveCfOverrideForNode(
+    settings: settings.cfOptimizerSettings,
+    nodeId: cfNodeIdOfPlan(plan.plan),
+    ipv6MasterEnabled: ref.watch(
+      patchClashConfigProvider.select((c) => c.ipv6),
+    ),
+  );
+  final expected = local.override
+      ? cfChoice(watcher.id, plan, CfMode.fixed, local.ip)
+      : selected ?? cfChoice(watcher.id, plan, CfMode.auto, null);
+  ref.watch(cfActivityProvider);
+  final running = await ref
+      .watch(coreHandlerProvider)
+      .getProxyDefinition(plan.name);
+  if (!matchesCfChoice(running, plan, expected)) {
+    return '${plan.name} · 接入地址与设置不一致，待确认';
+  }
+  final pinned = expected.mode != CfMode.auto;
+  final domain = expected.upload == null && expected.download == null;
+  final target = domain
+      ? '使用域名'
+      : pinned
+      ? '已应用固定 IP'
+      : '已应用优选 IP';
+  final reason = pinned
+      ? '自动优选已停用'
+      : watcher._snapshot.active?.isEmpty == true
+      ? '没有有效候选地址'
+      : '前台连接持续异常时自动复测';
+  return '${plan.name} · $target · $reason';
+});
+
 class _CfWatcher {
   _CfWatcher(this.ref, this.id, this.route);
 
@@ -91,6 +203,7 @@ class _CfWatcher {
   Timer? _expiry;
   late CfSnapshot _snapshot;
   Map<String, Map> _definitions = {};
+  String waiting = '正在读取优选设置';
   bool _reading = false;
   bool _running = false;
   String? _active;
@@ -127,9 +240,14 @@ class _CfWatcher {
       try {
         final raw = await ref.read(coreHandlerProvider).readConfig(id);
         final proxies = raw['proxies'];
-        if (!_current(applied) || proxies is! List) return;
+        if (!_current(applied)) return;
+        if (proxies is! List) throw const FormatException('Missing proxies');
         final plans = cfPlans(proxies);
-        if (plans.isEmpty) return;
+        if (plans.isEmpty) {
+          waiting = '订阅没有可优选的方向';
+          ref.notifyListeners();
+          return;
+        }
         final prefs = await SharedPreferences.getInstance();
         if (!_current(applied)) return;
         _prefs = prefs;
@@ -139,12 +257,26 @@ class _CfWatcher {
             if (plans.containsKey(item['name'])) item['name'] as String: item,
         };
         _plans = plans;
+        ref.notifyListeners();
+        if (ref.read(cfActivityProvider) == null) {
+          final plan = plans[route.name] ?? plans.values.first;
+          final last = CfAutoBudget(prefs, id, plan).lastAttempt;
+          if (last != null) {
+            ref
+                .read(cfActivityProvider.notifier)
+                .record('${plan.name} · 上次自动复测，应用结果未知', at: last);
+          }
+        }
         _watchExpiry(applied);
         _quality.clear();
         _track(route.name);
         await _readQuality();
       } catch (_) {
-        if (_current(applied)) dialogs.showBanner('无法读取优选设置，请检查订阅');
+        if (_current(applied)) {
+          waiting = '无法读取优选设置，请检查订阅';
+          ref.notifyListeners();
+          dialogs.showBanner(waiting);
+        }
       }
     });
   }
@@ -398,6 +530,10 @@ class _CfWatcher {
         !work.manual &&
         !work.applying &&
         ref.read(myPlanPortSettingsProvider).choiceFor(id, plan) == previous;
+    final activity = ref.read(cfActivityProvider.notifier);
+    var reason = '线路或设置变化，已停止复测';
+    final started = DateTime.now();
+    activity.record('${plan.name} · 连接质量下降，已开始自动复测', at: started);
     try {
       // Mode can be changed by a hot update without a full profile push.
       // Compare the running definition with the receipt and local choice.
@@ -441,15 +577,21 @@ class _CfWatcher {
         if (!current()) return;
       }
       final delay = await cfProxyDelay(ref.container, plan, verifyHttps: true);
-      if (!current() || delay == null || delay == 0) return;
+      if (!current()) return;
+      if (delay == null || delay == 0) {
+        reason = '未取得延迟，未切换';
+        return;
+      }
       final completelyDead = delay < 0;
       if (!completelyDead) {
         // A recovered route must not cause an edge scan.
         final history = _quality[plan.name]?.baseline;
         if (history == null || delay < history * 2 || delay < history + 150) {
+          reason = '未确认持续变慢，保留当前地址';
           return;
         }
       }
+      reason = '未确认线路持续异常，保留当前地址';
       if (!cooldownDue) {
         if (completelyDead) {
           final latest = await core.cfQuality(
@@ -495,6 +637,7 @@ class _CfWatcher {
           requests.length,
         );
         if (!current()) return;
+        reason = '未找到通过检测的地址，未切换';
         if (ips == null) return;
         if (ips.isEmpty) {
           if (completelyDead) await fallbackToDomain('没有通过检测的地址');
@@ -507,6 +650,7 @@ class _CfWatcher {
         }
       }
       if (!await matchesRunning()) return;
+      reason = '候选地址未通过下载对照，未切换';
       final trial = await core.checkCfCandidate(
         profileId: id,
         name: plan.name,
@@ -572,7 +716,12 @@ class _CfWatcher {
         'CF auto trial failed: ${error.runtimeType}',
         logLevel: LogLevel.warning,
       );
-      if (current()) dialogs.showBanner('自动测速未完成，请检查网络或手动测速');
+      reason = '自动测速失败，请检查网络或手动测速';
+      if (current()) dialogs.showBanner(reason);
+    } finally {
+      if (ref.mounted && ref.read(cfActivityProvider)?.at == started) {
+        activity.record('${plan.name} · 自动复测 · $reason');
+      }
     }
   }
 }

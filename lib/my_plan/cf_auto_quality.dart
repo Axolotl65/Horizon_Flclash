@@ -54,6 +54,11 @@ class CfAutoBudget {
   final String _key;
   final Duration cooldown;
 
+  DateTime? get lastAttempt {
+    final value = _prefs.getInt(_key);
+    return value == null ? null : DateTime.fromMillisecondsSinceEpoch(value);
+  }
+
   bool due(DateTime now, {required bool degraded}) {
     if (!degraded) return false;
     final last = _prefs.getInt(_key);

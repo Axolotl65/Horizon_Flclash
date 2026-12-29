@@ -12,6 +12,9 @@ import 'package:shared_preferences_platform_interface/method_channel_shared_pref
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import 'cf_optimizer.dart';
+import 'connect_access.dart';
+import 'connect_protocol.dart';
+import 'connect_storage.dart';
 import 'deployment_trial.dart';
 import 'models.dart';
 import 'profile_integrity.dart';
@@ -153,8 +156,17 @@ MyPlanSession? decodeMyPlanSessionFromTrustStore(String? raw) {
 }
 
 class MyPlanDeviceTrustStore {
-  MyPlanDeviceTrustStore({Future<SharedPreferences?> Function()? prefsProvider})
-    : _prefsProvider = prefsProvider ?? _defaultPrefsProvider;
+  MyPlanDeviceTrustStore({
+    Future<SharedPreferences?> Function()? prefsProvider,
+    ConnectStorage secureStorage = const PlatformConnectStorage(),
+  }) : _prefsProvider = prefsProvider ?? _defaultPrefsProvider,
+       _secureStorage = secureStorage;
+
+  // Use the same preference slot as legacy sign-in so only one can be restored.
+  // Removing this marker disables recovery even when the keyring is locked.
+  static const _connected = '{"device":true}';
+  final ConnectStorage _secureStorage;
+  ConnectAccess? _owner;
 
   static final MyPlanDeviceTrustStore instance = MyPlanDeviceTrustStore();
 
@@ -300,9 +312,119 @@ class MyPlanDeviceTrustStore {
     });
   }
 
-  Future<void> saveTrustedSession(MyPlanSession session) {
+  Future<void> _forgetDevice(SharedPreferences? prefs) async {
+    final owned = _owner != null;
+    _owner?.onCredentialsChanged = null;
+    _owner = null;
+    if (prefs != null &&
+        _readString(prefs, myPlanSavedSessionPrefKey) == _connected) {
+      try {
+        await prefs.remove(myPlanSavedSessionPrefKey);
+      } on Exception {
+        // Still attempt keyring deletion if preferences are unavailable.
+      }
+    } else if (!owned) {
+      return;
+    }
+    try {
+      await _secureStorage.delete();
+    } on Exception {
+      // The marker has already been removed. No fallback to plain storage.
+    }
+  }
+
+  void _bind(ConnectAccess grant, SharedPreferences prefs) {
+    _owner = grant;
+    grant.onCredentialsChanged = () => _enqueue(() async {
+      if (_owner != grant) return;
+      if (!grant.closed) {
+        try {
+          await _secureStorage.write(grant.secureRecord);
+          return;
+        } on Exception {
+          // The old refresh credential was consumed. Retain only live access.
+        }
+      }
+      await _forgetDevice(prefs);
+    });
+  }
+
+  Future<bool> saveConnectedSession(
+    ConnectAccess grant, {
+    bool remember = true,
+  }) {
     return _enqueue(() async {
       final prefs = await _safePrefs();
+      await _forgetDevice(prefs);
+      if (prefs == null) return false;
+      try {
+        if (!await prefs.remove(myPlanSavedSessionPrefKey) ||
+            !remember ||
+            grant.closed ||
+            _readBool(prefs, myPlanWipeProfilesOnExitPrefKey)) {
+          return false;
+        }
+        _bind(grant, prefs);
+        await _secureStorage.write(grant.secureRecord);
+        if (!grant.closed &&
+            await prefs.setString(myPlanSavedSessionPrefKey, _connected)) {
+          return true;
+        }
+      } on Exception {
+        // Persistence is optional. Never copy a device token into preferences.
+      }
+      await _forgetDevice(prefs);
+      return false;
+    });
+  }
+
+  Future<MyPlanSession?> restoreConnectedSession({ConnectClient? client}) {
+    return _enqueue(() async {
+      final prefs = await _safePrefs();
+      if (prefs == null ||
+          _readString(prefs, myPlanSavedSessionPrefKey) != _connected ||
+          _readBool(prefs, myPlanWipeProfilesOnExitPrefKey)) {
+        return null;
+      }
+      var grant = _owner;
+      if (grant == null) {
+        final String? record;
+        try {
+          record = await _secureStorage.read();
+        } on Exception {
+          // A locked keyring can become available on the next startup.
+          return null;
+        }
+        try {
+          if (record == null) throw const FormatException();
+          grant = ConnectAccess(
+            client ?? ConnectClient(),
+            ConnectTokens.restore(record),
+          );
+        } on FormatException {
+          await _forgetDevice(prefs);
+          return null;
+        }
+        _bind(grant, prefs);
+      }
+      if (grant.closed) return null;
+      return MyPlanSession(
+        server: Uri.parse(grant.issuer),
+        username: grant.username,
+        userAccessToken: '',
+        plan: null,
+        grant: grant,
+      );
+    });
+  }
+
+  Future<void> saveTrustedSession(MyPlanSession session) {
+    if (session.grant case final grant?) {
+      return saveConnectedSession(grant).then((_) {});
+    }
+    return _enqueue(() async {
+      final prefs = await _safePrefs();
+      await _forgetDevice(prefs);
       if (prefs == null) {
         return;
       }
@@ -322,6 +444,7 @@ class MyPlanDeviceTrustStore {
   Future<void> markUntrustedSession() {
     return _enqueue(() async {
       final prefs = await _safePrefs();
+      await _forgetDevice(prefs);
       if (prefs == null) {
         return;
       }
@@ -338,6 +461,7 @@ class MyPlanDeviceTrustStore {
   Future<void> clearSavedSession() {
     return _enqueue(() async {
       final prefs = await _safePrefs();
+      await _forgetDevice(prefs);
       if (prefs == null) {
         return;
       }
@@ -429,6 +553,7 @@ class MyPlanDeviceTrustStore {
 
     await _enqueue(() async {
       final prefs = await _safePrefs();
+      await _forgetDevice(prefs);
       if (prefs == null) {
         return;
       }

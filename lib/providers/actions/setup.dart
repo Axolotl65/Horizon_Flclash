@@ -196,7 +196,10 @@ class SetupAction extends _$SetupAction {
     if (running) {
       globalState.lastConfigMd5 = digest;
       await _run(true, initialize: true, resume: true);
-    } else if (ref.read(appSettingProvider).autoRun) {
+    } else if (ref.read(appSettingProvider).autoRun ||
+        (Platform.isMacOS &&
+            !ref.read(safeModeProvider) &&
+            Platform.environment['FLCLASH_RESUME_AFTER_UPDATE'] == '1')) {
       await setRunning(true, initialize: true);
     } else {
       await globalState.safeRun(() => applyProfile(force: true));
@@ -904,7 +907,11 @@ class SetupAction extends _$SetupAction {
     final profileFailed = realProfile == null;
     if (profileFailed && ref.read(myPlanManagedActiveProvider)) {
       // A blocked script must not replace the running config with an empty file.
-      await subscription.complete(candidate, success: false, selection: selection);
+      await subscription.complete(
+        candidate,
+        success: false,
+        selection: selection,
+      );
       return _SetupTaskResult.failed;
     }
     final setupParams = _setupParams.copyWith(base: realProfile?.base);

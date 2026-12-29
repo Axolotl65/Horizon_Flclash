@@ -1,7 +1,5 @@
 import 'dart:math' as math;
 
-import 'package:fl_clash/my_plan/managed_dashboard.dart';
-import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
@@ -73,10 +71,6 @@ class ProfilesCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (ref.watch(myPlanManagedActiveProvider)) {
-      return const ManagedDashboardCard(DashboardWidget.profiles);
-    }
-
     final density = DashboardDensityScope.of(context);
     final mobile = !density.isDesktop;
     final compact = density.isCompact;

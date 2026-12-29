@@ -16,6 +16,7 @@ import 'package:fl_clash/my_plan/port_state.dart';
 import 'package:fl_clash/my_plan/state.dart';
 import 'package:fl_clash/my_plan/subscription_sync.dart';
 import 'package:fl_clash/providers/providers.dart';
+import 'package:fl_clash/ui/ui.dart' show Scaffold;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -480,6 +481,24 @@ void main() {
         await switchTo(Mode.rule);
       }
       if (change == 'healthy-domain') {
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: TestApp(
+              child: Scaffold(
+                title: 'Horizon',
+                body: CfShortcut(
+                  profile: profile,
+                  advanced: false,
+                  cidrs: const [],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('使用域名'), findsOneWidget);
+        expect(find.textContaining('已应用优选 IP'), findsNothing);
         verifyNever(() => core.testDelay(any(), verifyHttps: true));
         expect(calls, 0);
         expect(budget.due(DateTime.now(), degraded: true), isTrue);
@@ -514,6 +533,9 @@ void main() {
         return;
       }
       if (change == 'recovered' || change == 'only-url') {
+        final activity = container.read(cfActivityProvider)!;
+        expect(activity.message, contains('保留当前地址'));
+        expect(activity.at.isAfter(DateTime.now()), isFalse);
         expect(calls, 0);
         verify(() => core.testDelay(any(), verifyHttps: true)).called(1);
         expect(budget.due(DateTime.now(), degraded: true), isFalse);

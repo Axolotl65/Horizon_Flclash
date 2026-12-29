@@ -2,6 +2,7 @@ import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/l10n/l10n.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/my_plan/connect_home.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/about.dart';
@@ -71,6 +72,16 @@ class _ToolViewState extends ConsumerState<ToolsView> {
         const _BackupItem(),
         const _AdvancedConfigItem(),
         const _GeneralItem(),
+        if (!ref.watch(safeModeProvider))
+          ListItem.open(
+            leading: const GlyphIcon(AppGlyphs.link),
+            title: Text(
+              Localizations.localeOf(context).languageCode == 'zh'
+                  ? '重新打开使用引导'
+                  : 'Reopen setup guide',
+            ),
+            widget: const SubscriptionGuide(reopened: true),
+          ),
       ],
     );
   }

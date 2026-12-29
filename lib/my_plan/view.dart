@@ -17,6 +17,7 @@ import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+import 'cf_auto_selection.dart';
 import 'cf_optimizer.dart';
 import 'cf_selection.dart';
 import 'deployment_trial.dart';
@@ -445,8 +446,19 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
   }
 
   void _signOut() {
-    final hadSession = ref.read(myPlanSessionProvider) != null;
-    final shouldWipeUntrusted = !_trustDevice && hadSession;
+    final active = ref.read(myPlanSessionProvider);
+    final hadSession = active != null;
+    if (active?.grant case final grant?) {
+      unawaited(
+        grant.revoke().then((ok) {
+          if (!ok) {
+            dialogs.showBanner('已退出本机，请在网页确认撤销设备。', level: BannerLevel.warning);
+          }
+        }),
+      );
+    }
+    final shouldWipeUntrusted =
+        !_trustDevice && hadSession && active.grant == null;
     final container = ProviderScope.containerOf(context, listen: false);
     _loginAttempt++;
     _loginCancelToken?.cancel();
@@ -1104,7 +1116,8 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
             logLevel: LogLevel.warning,
           );
         }
-        if (error is DioException &&
+        if (session.grant == null &&
+            error is DioException &&
             error.response?.statusCode == 401 &&
             ref.read(myPlanSessionProvider) == session) {
           final container = ProviderScope.containerOf(context, listen: false);
@@ -1136,36 +1149,38 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
                     : () => unawaited(_syncAll(session, subscriptionUrl)),
               ),
             ],
-      body: Builder(
-        builder: (bodyContext) {
-          if (session == null) {
-            return ListView(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                bodyContext.contentTopPadding,
-                16,
-                32 + bodyContext.bottomInset,
+      body: AppBarClearance(
+        child: Builder(
+          builder: (bodyContext) {
+            if (session == null) {
+              return ListView(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  bodyContext.contentTopPadding,
+                  16,
+                  32 + bodyContext.bottomInset,
+                ),
+                children: [_buildSignIn(localizations)],
+              );
+            }
+            if (dashboard == null) {
+              return const SizedBox.shrink();
+            }
+            return dashboard.when(
+              data: (value) => ListView(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  bodyContext.contentTopPadding,
+                  16,
+                  32 + bodyContext.bottomInset,
+                ),
+                children: [_buildPlan(session, value)],
               ),
-              children: [_buildSignIn(localizations)],
+              error: (_, _) => _buildLoadError(session, localizations),
+              loading: () => const SizedBox.shrink(),
             );
-          }
-          if (dashboard == null) {
-            return const SizedBox.shrink();
-          }
-          return dashboard.when(
-            data: (value) => ListView(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                bodyContext.contentTopPadding,
-                16,
-                32 + bodyContext.bottomInset,
-              ),
-              children: [_buildPlan(session, value)],
-            ),
-            error: (_, _) => _buildLoadError(session, localizations),
-            loading: () => const SizedBox.shrink(),
-          );
-        },
+          },
+        ),
       ),
     );
   }
@@ -1524,6 +1539,13 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
               switch (effectiveTab) {
                 MyPlanTab.routing when needsCheck => const SizedBox.shrink(),
                 MyPlanTab.routing => _buildRoutingTab(
+                  cfShortcut: effectiveCfMode != 'off' && matchedProfile != null
+                      ? CfShortcut(
+                          profile: matchedProfile,
+                          advanced: isAdvancedMode,
+                          cidrs: cfMeta!.customCidrs,
+                        )
+                      : null,
                   tabs: tabs,
                   session: session,
                   dashboard: dashboard,
@@ -1587,6 +1609,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
   }
 
   Widget _buildRoutingTab({
+    required Widget? cfShortcut,
     required Widget tabs,
     required MyPlanSession session,
     required MyPlanDashboard dashboard,
@@ -1606,6 +1629,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
       return MyPlanRoutingTreeSection(
         key: ObjectKey(_routingDraft),
         navigation: tabs,
+        cfShortcut: cfShortcut,
         draft: _routingDraft,
         tree: tree,
         nodes: dashboard.nodes,

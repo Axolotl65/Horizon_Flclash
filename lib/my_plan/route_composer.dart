@@ -6,6 +6,7 @@ const _routeShape = RoundedRectangleBorder(
 
 class _RouteComposer extends StatefulWidget {
   const _RouteComposer({
+    this.cfShortcut,
     required this.tree,
     required this.draft,
     required this.advanced,
@@ -13,6 +14,7 @@ class _RouteComposer extends StatefulWidget {
     required this.save,
     required this.saveFavorite,
   });
+  final Widget? cfShortcut;
   final MyPlanRoutingTree tree;
   final RouteDraft draft;
   final bool advanced, list;
@@ -74,6 +76,23 @@ class _RouteComposerState extends State<_RouteComposer> {
     if (value != null) {
       if (terminal) next['action'] = 'custom';
       next[key] = value;
+    }
+    if (key == 'entry' && entry != null) {
+      final access = next['access'];
+      final plan = access?['entry_plan_id'] as String?;
+      final selected = draft.preview(prefs, scene, override: next)['entry'];
+      final newId = selected?['kind'] == 'managed'
+          ? selected['id'] as String
+          : null;
+      if (newId != entry!.nodeId &&
+          plan != null &&
+          plan.isNotEmpty &&
+          !isEntryPlanIntent(plan) &&
+          access['xhttp_transport'] == null &&
+          access['xhttp_directions'] == null &&
+          (newId == null || !prefs.permitsPlan(scene, newId, 'plans', plan))) {
+        next['access'] = {'protocol': 'auto'};
+      }
     }
     change(next);
   }
@@ -201,11 +220,43 @@ class _RouteComposerState extends State<_RouteComposer> {
     detail: widget.list ? summary(id) : null,
   );
 
+  bool get canProxy => prefs.allowsAction(scene, 'custom');
+
+  Future<void> showDns() async {
+    final dns = routeFields(prefs.json['dns']);
+    await showFormSheet<void>(
+      context: context,
+      builder: (context) => Scaffold(
+        title: '订阅 DNS',
+        body: ListView(
+          shrinkWrap: true,
+          padding: EdgeInsets.fromLTRB(16, context.contentTopPadding, 16, 24),
+          children: [
+            for (final (field, label) in [
+              ('default', '默认线路'),
+              ('direct', '国内直连'),
+            ])
+              DecorationListItem(
+                title: Text(label),
+                subtitle: Text((dns[field] as List).join('\n')),
+              ),
+            DecorationListItem(
+              title: const Text('IPv6'),
+              subtitle: Text(dns['ipv6'] == true ? '已开启' : '已关闭'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget scenes() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (prefs.editable('Default')) sceneItem('Default'),
+        if (prefs.json['dns'] != null)
+          item('scene_DNS', 'DNS', showDns, selected: false),
         for (final id in prefs.resolved.keys)
           if (id != 'Default' && prefs.editable(id)) sceneItem(id),
       ],
@@ -432,52 +483,54 @@ class _RouteComposerState extends State<_RouteComposer> {
       const ['entry', 'access', 'exit'].any(intent.containsKey);
 
   List<(String, String, bool, VoidCallback)> get sourceOptions => [
-    (
-      'inherit',
-      '跟随推荐',
-      intent['source'] == null && !terminal,
-      () => source(null),
-    ),
-    if (scene != 'Default')
+    if (canProxy) ...[
       (
-        'inherit_default',
-        '跟随我的默认',
-        intent['source'] == 'default',
-        () => source('default'),
+        'inherit',
+        '跟随推荐',
+        intent['source'] == null && !terminal,
+        () => source(null),
       ),
-    for (final rec in prefs.recommendations)
-      if (rec['visible'] == true &&
-          prefs.deniedNode(scene, routeFields(rec['choice'])) == null)
+      if (scene != 'Default')
         (
-          'recommendation_${rec['id']}',
-          rec['name'] as String,
-          intent['source'] == 'recommendation' &&
-              intent['source_id'] == rec['id'],
-          () => source('recommendation', rec['id'] as String),
+          'inherit_default',
+          scene == 'CN-Direct' ? '代理 · 跟随我的默认' : '跟随我的默认',
+          intent['source'] == 'default',
+          () => source('default'),
         ),
-    for (final ob in prefs.favorites)
-      if (tree.canSelectOutbound(ob) &&
-          prefs.deniedNode(scene, favoriteChoice(ob)) == null)
-        (
-          'favorite_${ob.id}',
-          ob.name,
-          intent['source'] == 'favorite' && intent['source_id'] == ob.id,
-          () => source('favorite', ob.id),
-        ),
-    if (scene != 'Default') ...[
+      for (final rec in prefs.recommendations)
+        if (rec['visible'] == true &&
+            prefs.deniedNode(scene, routeFields(rec['choice'])) == null)
+          (
+            'recommendation_${rec['id']}',
+            rec['name'] as String,
+            intent['source'] == 'recommendation' &&
+                intent['source_id'] == rec['id'],
+            () => source('recommendation', rec['id'] as String),
+          ),
+      for (final ob in prefs.favorites)
+        if (tree.canSelectOutbound(ob) &&
+            prefs.deniedNode(scene, favoriteChoice(ob)) == null)
+          (
+            'favorite_${ob.id}',
+            ob.name,
+            intent['source'] == 'favorite' && intent['source_id'] == ob.id,
+            () => source('favorite', ob.id),
+          ),
+    ],
+    if (prefs.allowsAction(scene, 'direct'))
       (
         'direct',
         '本机直连',
         choice['action'] == 'direct',
         () => change({'action': 'direct'}),
       ),
+    if (prefs.allowsAction(scene, 'reject'))
       (
         'reject',
         '拦截',
         choice['action'] == 'reject',
         () => change({'action': 'reject'}),
       ),
-    ],
   ];
 
   Widget sourcePanel() => Column(
@@ -490,7 +543,9 @@ class _RouteComposerState extends State<_RouteComposer> {
   );
 
   Widget scenePicker({BuildContext? sheet}) => _RouteScenes(
+    sidebar: sheet == null,
     selected: scene,
+    onDns: prefs.json['dns'] == null ? null : showDns,
     dirty: draft.edits.keys.toSet(),
     available: prefs.resolved.keys.where(prefs.editable).toSet(),
     title: title,
@@ -615,31 +670,32 @@ class _RouteComposerState extends State<_RouteComposer> {
                       ],
                     ),
                   ),
-                  PopupAnchor(
-                    targetBuilder: (open) => IconButton(
-                      tooltip: '更多操作',
-                      key: const Key('route_more'),
-                      icon: const GlyphIcon(AppGlyphs.more),
-                      onPressed: saving ? null : open,
-                    ),
-                    popupBuilder: (_) => PopupMenu(
-                      items: [
-                        PopupMenuItem(
-                          label: fixed ? '取消固定' : '固定当前组合',
-                          glyph: fixed ? AppGlyphs.lockOpen : AppGlyphs.lock,
-                          onPressed: fixed
-                              ? () => change({...intent}..remove('source'))
-                              : fixRoute,
-                        ),
-                        if (canCopy)
+                  if (canProxy)
+                    PopupAnchor(
+                      targetBuilder: (open) => IconButton(
+                        tooltip: '更多操作',
+                        key: const Key('route_more'),
+                        icon: const GlyphIcon(AppGlyphs.more),
+                        onPressed: saving ? null : open,
+                      ),
+                      popupBuilder: (_) => PopupMenu(
+                        items: [
                           PopupMenuItem(
-                            label: '另存为常用',
-                            glyph: AppGlyphs.star,
-                            onPressed: saveFavorite,
+                            label: fixed ? '取消固定' : '固定当前组合',
+                            glyph: fixed ? AppGlyphs.lockOpen : AppGlyphs.lock,
+                            onPressed: fixed
+                                ? () => change({...intent}..remove('source'))
+                                : fixRoute,
                           ),
-                      ],
+                          if (canCopy)
+                            PopupMenuItem(
+                              label: '另存为常用',
+                              glyph: AppGlyphs.star,
+                              onPressed: saveFavorite,
+                            ),
+                        ],
+                      ),
                     ),
-                  ),
                 ],
               ),
               if (scene == 'AI-Anthropic' && tree.anthropicGuard.autoBlocked)
@@ -647,12 +703,17 @@ class _RouteComposerState extends State<_RouteComposer> {
                   guard: tree.anthropicGuard,
                   strings: myPlanRoutingStrings(context),
                 ),
-              if (widget.list)
-                for (final key in parts.keys) listPart(key)
-              else
-                LayoutBuilder(
-                  builder: (context, box) => pathDiagram(box.maxWidth),
-                ),
+              if (canProxy)
+                if (widget.list)
+                  for (final key in parts.keys) listPart(key)
+                else
+                  LayoutBuilder(
+                    builder: (context, box) => pathDiagram(box.maxWidth),
+                  ),
+              if (canProxy &&
+                  !terminal &&
+                  (widget.list || draft.expanded == 'access'))
+                ?widget.cfShortcut,
               Wrap(
                 alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
@@ -1101,8 +1162,8 @@ class _RouteComposerState extends State<_RouteComposer> {
             ? const <Widget>[]
             : <Widget>[
                 if (wide) scenes(),
-                segment('entry', 1, wide),
-                segment('exit', 2, wide),
+                if (canProxy) segment('entry', 1, wide),
+                if (canProxy) segment('exit', 2, wide),
               ];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1126,10 +1187,11 @@ class _RouteComposerState extends State<_RouteComposer> {
               Wrap(
                 spacing: 8,
                 children: [
-                  TextButton(
-                    onPressed: () => setState(() => sources = !sources),
-                    child: const Text('选择来源和去向'),
-                  ),
+                  if (canProxy)
+                    TextButton(
+                      onPressed: () => setState(() => sources = !sources),
+                      child: const Text('选择来源和去向'),
+                    ),
                   if (intent.isNotEmpty)
                     TextButton(
                       key: const Key('route_reset'),
@@ -1138,8 +1200,11 @@ class _RouteComposerState extends State<_RouteComposer> {
                     ),
                 ],
               ),
-              if (sources) sourcePanel(),
-              if (wide)
+              if (sources || !canProxy) sourcePanel(),
+              if (canProxy && !terminal) ?widget.cfShortcut,
+              if (wide && !canProxy)
+                scenes()
+              else if (wide)
                 CustomPaint(
                   key: panel,
                   painter: _RouteLines(
