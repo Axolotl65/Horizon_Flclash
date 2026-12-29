@@ -16,8 +16,6 @@
 
 ### 最小侵入上游接点清单
 
-`lib/views/about.dart`、`lib/common/constant.dart`、`arb/`、`lib/l10n/`、`lib/common/preferences.dart`、`lib/providers/generated/state.g.dart` 与 `core/profile_base_test.go` 等上游文件均已保持与上游 `v0.9.5` **0 差异**。
-
 相对 `v0.9.5` 仍保留修改的上游接点如下（按类别划分）：
 
 #### 1. Dart 启动、导航与生命周期接点
@@ -44,12 +42,12 @@
 
 `lib/my_plan/` 中的 `managed_surface.dart`、`managed_dashboard.dart` 负责归属、模式与首页展示。`route_preferences.dart` 与 `route_composer.dart` 使用服务端返回的账号和模板版本，仅提交修改字段。导图和列表共用草稿。保存结果不明时先回读，已保存后的本机重试只更新订阅。
 
-#### 2. 应用内更新委托接点
+#### 2. 版本检查
 
 | 文件路径 | 作用说明 |
 | --- | --- |
-| `lib/common/request.dart` | 新增 `UpdateSourceDelegate` 抽象接口与 `Request.updateSource` 委托钩子，接管 `checkForUpdate`、`newestRelease` 与 `downloadVerifiedRelease` |
-| `lib/common/app_update.dart` | 新增 `openReleasePageOverride` 钩子，拦截发布页跳转并交由 Horizon 桥接层处理 |
+| `lib/common/request.dart`、`lib/my_plan/update_bridge.dart` | 用独立的 HTTPS 客户端检查本仓库的正式发布，解析版本并构造固定发布页 |
+| `lib/providers/actions/common.dart`、`lib/views/about.dart`、`lib/my_plan/plan_sections.dart` | 共用版本提示、手动检查和自动检查偏好 |
 
 #### 3. 订阅叠加、状态传递与 Core 模型接点
 
@@ -91,10 +89,11 @@
 - **低流量两阶段 Cloudflare ASN / CIDR 优选**：内置官方双栈与 Horizon 自定义网段；默认仅执行阶段一轻量探测，可选开启阶段二 Top 3 测速（单节点上限 `<= 1 MB`），并在应用覆盖时保护 XHTTP 拆分下行直连配置。
 - **动态可视化分流与网络自检**：支持 15 场景动态自动排版分流导图（分组默认全折叠、状态持久记忆与损坏回退、重心纵向对齐、边端分流防挤叠与多跳路径聚焦高亮）、统一节点出站（`自动 / XHTTP (+5 项传输来源含 HTTP/3) / Mieru`）、外部自定义节点、云端自定义规则、本机端口管理以及 STUN / DNS 隐私自检。
 
-### 应用内更新与仓库隐私机制
+### 应用内更新
 
-- **控制面托管更新**：`myPlanBootstrap` 在启动阶段通过 `request.updateSource = HorizonUpdateBridge(...)` 与 `openReleasePageOverride` 接管全部应用内更新检查（`checkForUpdate` / `newestRelease`）、安装包下载与 SHA-256 校验（`downloadVerifiedRelease`）以及发布页跳转，完全指向已登录的 Horizon 控制面（`/api/v1/user/client-apps/flclash-myplan/update`）。
-- **彻底屏蔽上游 GitHub 与 Fork 地址**：客户端运行时不再请求 `api.github.com` 或 `github.com` 检查更新，也不在关于页或任何客户端界面暴露本 Fork 仓库地址，确保私有分发与更新链路闭环可控。
+经典模式与已连接的设备都可在「关于」手动检查版本。开启自动检查后，应用启动时检查，距离自动检查至少六小时后回到前台再检查。自动检查失败时保留当前版本。
+
+客户端访问 `api.github.com/repos/Axolotl65/Horizon_Flclash/releases/latest`，仅提示更新的正式版本。点击「查看」才会打开对应的 GitHub 发布页。客户端不接收订阅服务指定的安装包或跳转地址，也不自动安装。发布构建需传入与制品一致的 `RELEASE_TAG`。
 
 ## 开发与发布
 
@@ -112,7 +111,7 @@
 | `windows-amd64-candidate` | x64 安装器与清单 | 核对来源、安装结果和摘要 |
 | `windows-amd64-verification` | 安装验证报告 | 要求 passed 为真且安装器摘要与候选一致 |
 
-macOS arm64 使用同一提交和构建号在本机打包。以下命令用于独立的干净构建副本，安装 Flutter 3.50.1、Go 1.27.1、Rust、appdmg 和 Android SDK Build Tools 后执行。先将同一次成功运行的 Linux 和 Android 制品分别解压到 `dist/linux` 与 `dist/android`，保留原清单和校验文件。将 `tag`、`build` 设置为运行输入，`sha` 设置为该运行的完整提交号。
+macOS arm64 使用同一提交和构建号在本机打包。先在用户主目录之外的临时目录准备干净副本。打包前会检查应用内是否残留本机主目录路径，命中时停止生成镜像。以下命令用于该副本，安装 Flutter 3.50.1、Go 1.27.1、Rust、appdmg 和 Android SDK Build Tools 后执行。先将同一次成功运行的 Linux 和 Android 制品分别解压到 `dist/linux` 与 `dist/android`，保留原清单和校验文件。将 `tag`、`build` 设置为运行输入，`sha` 设置为该运行的完整提交号。
 
 ```bash
 set -euo pipefail

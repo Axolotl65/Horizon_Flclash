@@ -8,6 +8,27 @@ import 'steps.dart';
 
 const macosProductsPath = 'build/macos/Build/Products/Release';
 
+// Xcode symbols and the Dart plugin registrant can embed absolute paths.
+Future<void> checkMacBundlePaths(String bundle) async {
+  final home = Platform.environment['HOME'];
+  if (home == null || home.isEmpty) {
+    throw const PackageError('HOME is required to check macOS build paths');
+  }
+  final scan = await Process.run(
+    '/usr/bin/grep',
+    ['-ralF', '--', '$home/', bundle],
+    environment: const {'LC_ALL': 'C'},
+  );
+  if (scan.exitCode == 0) {
+    throw const PackageError(
+      'Bundle contains a home directory path. Rebuild in a clean temporary directory outside HOME.',
+    );
+  }
+  if (scan.exitCode != 1) {
+    throw const PackageError('Could not inspect macOS bundle paths');
+  }
+}
+
 /// appdmg writes the window layout into `.DS_Store` itself, so packaging
 /// never drives Finder.
 TargetPlan planDmg(PackageContext context) {
@@ -31,6 +52,7 @@ TargetPlan planDmg(PackageContext context) {
               '$macosProductsPath holds ${apps.length} .app bundles, expected 1',
             );
           }
+          await checkMacBundlePaths(apps.single.path);
           await Command('cp', [
             '-RH',
             apps.single.path,
