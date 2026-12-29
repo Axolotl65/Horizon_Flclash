@@ -185,7 +185,9 @@ jobs:
           [[ "$("$apkanalyzer" manifest version-code "$apk")" == "$((BUILD_NUMBER + 2000))" ]]
           version="${TAG#v}"
           [[ "$("$apkanalyzer" manifest version-name "$apk")" == "${version%%-*}" ]]
-          "$apkanalyzer" manifest print "$apk" | python3 -B tool/check_android_connect.py
+          aapt2="$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -1)"
+          test -x "$aapt2"
+          python3 -B tool/check_android_connect.py "$apk" "$apkanalyzer" "$aapt2"
           cp "$RUNNER_TEMP/build.json" dist/android/
           df -h .
 
