@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
-import 'package:fl_clash/common/request.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'api.dart';
@@ -15,9 +14,8 @@ import 'routing_tree_models.dart';
 
 final myPlanRepositoryProvider = Provider<MyPlanRepository>((ref) {
   final grant = ref.watch(myPlanSessionProvider.select((s) => s?.grant));
-  return grant == null
-      ? MyPlanApi(request.dio, directDio: createMyPlanDirectDio(ref.read))
-      : MyPlanApi(grant.dio);
+  if (grant == null) throw StateError('Device authorization required');
+  return MyPlanApi(grant.dio);
 });
 
 final myPlanProfileCacheStoreProvider = Provider<MyPlanProfileCacheStore>(
@@ -28,9 +26,9 @@ final myPlanProfileRepositoryProvider = Provider<MyPlanProfileRepository>((
   ref,
 ) {
   final grant = ref.watch(myPlanSessionProvider.select((s) => s?.grant));
+  if (grant == null) throw StateError('Device authorization required');
   return MyPlanProfileApi(
-    grant?.dio ?? request.dio,
-    directDio: grant == null ? createMyPlanDirectDio(ref.read) : null,
+    grant.dio,
     cacheStore: ref.watch(myPlanProfileCacheStoreProvider),
   );
 });
@@ -42,28 +40,10 @@ class MyPlanSessionNotifier extends Notifier<MyPlanSession?> {
   MyPlanSession? _restored;
   MyPlanSession? get restoredSession => _restored;
   bool _canRestore = true;
-  Future<MyPlanDeviceTrustState>? _startupTrust;
-
-  Future<MyPlanDeviceTrustState> loadTrust() {
-    if (!_canRestore) return MyPlanDeviceTrustStore.instance.load();
-    return _startupTrust ??= MyPlanDeviceTrustStore.instance.load();
-  }
 
   void cancelRestore() {
     _restored = null;
     _canRestore = false;
-    _startupTrust = null;
-  }
-
-  MyPlanSession? trustedSession(MyPlanDeviceTrustState trust) =>
-      _canRestore && trust.trustedDevice ? trust.savedSession : null;
-
-  void restoreTrustedSession(MyPlanDeviceTrustState trust) {
-    final saved = trustedSession(trust);
-    if (saved == null) return;
-    cancelRestore();
-    _restored = saved;
-    state = saved;
   }
 
   Future<void> restoreConnectedSession(MyPlanDeviceTrustStore store) async {

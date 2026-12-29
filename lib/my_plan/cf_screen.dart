@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'cf_trial_budget.dart';
 
 import 'package:fl_clash/core/controller.dart';
 
@@ -7,8 +7,7 @@ import 'cf_download_history.dart';
 import 'cf_settings.dart';
 import 'cf_snapshot.dart';
 
-/// A separate request for each physical CF endpoint. ALPN is taken from the
-/// authorized transport, never inferred from the edge address.
+/// Each physical endpoint uses its own subscription transport and origin.
 class CfScreen {
   final CfPlan plan;
   final CfTarget target;
@@ -16,6 +15,7 @@ class CfScreen {
   final List<String> protocols;
   final String? currentIp;
   final bool download;
+  final bool automaticTransport;
 
   const CfScreen(
     this.plan,
@@ -23,18 +23,40 @@ class CfScreen {
     this.origin,
     this.protocols,
     this.currentIp,
-    this.download,
-  );
+    this.download, {
+    this.automaticTransport = false,
+  });
 
   static List<CfScreen> directions(
     CfPlan plan,
     Map proxy,
-    CfPreference? current,
-  ) {
+    CfPreference? current, {
+    bool automatic = false,
+  }) {
     final meta = proxy['x-horizon-cf'] as Map;
     final opts = proxy['xhttp-opts'] as Map;
     final separate = opts['download-settings'] as Map?;
+    final downAlpn = separate?.containsKey('alpn') == true
+        ? separate!['alpn']
+        : proxy['alpn'];
+    // Mirror the adapter's transport requirements. cfPlans already validated
+    // the TLS targets, host names and independent direction flags.
+    bool onlyH2(Object? value) =>
+        value is List && value.length == 1 && value.first == 'h2';
+    final auto =
+        meta['transport'] == 'auto' &&
+        const {'packet-up', 'stream-up'}.contains(opts['mode']) &&
+        (proxy['dialer-proxy']?.toString().trim().isEmpty ?? true) &&
+        proxy['skip-cert-verify'] != true &&
+        (plan.upload == null ||
+            plan.upload!.port == 443 && onlyH2(proxy['alpn'])) &&
+        (!plan.split ||
+            plan.download == null ||
+            plan.download!.port == 443 &&
+                separate?['skip-cert-verify'] != true &&
+                onlyH2(downAlpn));
     List<String> allowed(Object? alpn) {
+      if (auto) return const ['h3', 'h2'];
       // The XHTTP transport selects QUIC only for an exclusive h3 ALPN.
       if (alpn == null) return const ['h2'];
       if (alpn is! List) return const [];
@@ -44,7 +66,7 @@ class CfScreen {
 
     String? origin(String field) =>
         meta[field] is String ? meta[field] as String : null;
-    return [
+    final screens = [
       if (plan.upload case final target?)
         CfScreen(
           plan,
@@ -53,16 +75,33 @@ class CfScreen {
           allowed(proxy['alpn']),
           current?.upload,
           false,
+          automaticTransport: auto,
         ),
       if (plan.split && plan.download != null)
         CfScreen(
           plan,
           plan.download!,
           origin('download_origin_region'),
-          allowed(separate?['alpn'] ?? proxy['alpn']),
+          allowed(downAlpn),
           current?.download,
           true,
+          automaticTransport: auto,
         ),
+    ];
+    if (!auto || automatic) return screens;
+    // A manual action runs one trace protocol on one endpoint.
+    return [
+      for (final screen in screens)
+        for (final protocol in screen.protocols)
+          CfScreen(
+            plan,
+            screen.target,
+            screen.origin,
+            [protocol],
+            screen.currentIp,
+            screen.download,
+            automaticTransport: true,
+          ),
     ];
   }
 
@@ -73,23 +112,26 @@ class CfScreen {
     List<String> customCidrs,
     bool dualStack,
     int directions,
-    CfDownloadHistory history,
-  ) async {
+    CfDownloadHistory history, {
+    CfTrialBudget? budget,
+    CfObservationRound? round,
+  }) async {
     final ips = snapshot.active;
     if (protocols.isEmpty || (ips != null && ips.isEmpty)) return const [];
-    // No additional network permissions. Use the smaller budget on mobile.
-    final mobile = Platform.isAndroid || Platform.isIOS;
-    final requests = (mobile ? 48 : 288) ~/ directions;
+    final small = budget?.large != true;
+    final requests = (budget?.screenRequests ?? 48) ~/ directions;
     final raw = await core.cfSweep(
       ipv6: false,
       dualStack: dualStack,
-      candidateIps: ips,
+      candidateIps: ips == null
+          ? null
+          : history.screenOrder(plan, download, protocols, ips, DateTime.now()),
       protocols: protocols,
       originRegion: origin,
-      metered: mobile,
+      metered: small,
       maxRequests: requests,
       maxTotalBytes: requests * 4096,
-      timeoutMs: (mobile ? 12000 : 35000) ~/ directions,
+      timeoutMs: (small ? 12000 : 35000) ~/ directions,
       concurrency: 6,
       maxSubnets: 0,
       sni: target.sni,
@@ -109,31 +151,47 @@ class CfScreen {
       targetPerRegion: 1,
       earlyExitOnCname: false,
     );
+    budget?.charge(raw['downloadBytes'] as int, requests * 4096);
+    final observations = raw['observations'] as List?;
+    if (round != null && observations != null) {
+      for (final entry in observations.whereType<Map>()) {
+        round.edge.add((download: download, sample: entry));
+      }
+    }
     if (raw['budgetExhausted'] == true) return null;
     final results = raw['results'];
     if (results is! List) {
       throw const FormatException('Missing CF screening results');
     }
-    final observations = raw['observations'] as List?;
-    final eligible = <String, String>{
-      for (final entry in [...results, ...?observations].whereType<Map>())
+    final eligible = <String, String>{};
+    final byProtocol = <String, String>{};
+    // Prefer the H3 measurement for each address. A successful H2 trace
+    // can reach a different colo and must not replace that region.
+    for (final protocol in protocols) {
+      for (final entry in [...results, ...?observations].whereType<Map>()) {
+        final ip = entry['ip'];
         if (entry['successCount'] == 2 &&
             entry['failure'] == null &&
-            entry['actualProtocol'] == entry['protocol'] &&
-            protocols.contains(entry['protocol']) &&
+            entry['actualProtocol'] == protocol &&
+            entry['protocol'] == protocol &&
             const {'HK', 'JP', 'SG', 'US', 'OTHER'}.contains(entry['region']) &&
-            entry['ip'] is String &&
-            entry['ip'] != currentIp &&
-            (dualStack || !(entry['ip'] as String).contains(':')) &&
-            snapshot.allows(entry['ip'], null))
-          entry['ip'] as String: entry['region'] as String,
-    };
+            ip is String &&
+            ip != currentIp &&
+            !eligible.containsKey(ip) &&
+            (dualStack || !ip.contains(':')) &&
+            snapshot.allows(ip, null)) {
+          eligible[ip] = entry['region'] as String;
+          byProtocol[ip] = protocol;
+        }
+      }
+    }
     return history.shortlist(
       plan,
       download,
-      protocols.single,
+      protocols.first,
       eligible,
       DateTime.now(),
+      byProtocol: byProtocol,
     );
   }
 }

@@ -12,7 +12,9 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'cf_auto_probe.dart';
+import 'cf_screen.dart';
 import 'cf_snapshot.dart';
+import 'cf_trial_budget.dart';
 import 'cf_optimizer.dart';
 import 'cf_optimizer_sheet.dart';
 import 'cf_settings_page.dart';
@@ -33,6 +35,10 @@ class _CfNetworkEpoch extends Notifier<int> {
       if (!Platform.isMacOS || address == null) state++;
     });
     if (Platform.isMacOS) {
+      cfPathChannel.setMethodCallHandler((call) async {
+        if (call.method == 'changed' && ref.mounted) state++;
+      });
+      ref.onDispose(() => cfPathChannel.setMethodCallHandler(null));
       ref.listen(localIpProvider, (_, next) {
         if (next == null || next == address) return;
         address = next;
@@ -56,25 +62,35 @@ final cfAccountProvider = Provider((ref) {
   return session == null ? null : myPlanAccountKey(session);
 });
 
-final cfCandidateHistoryProvider = Provider((ref) {
+final _cfEdgeScopeProvider = Provider((ref) {
   ref.watch(cfNetworkEpochProvider);
   ref.watch(cfAccountProvider);
   ref.watch(currentProfileProvider.select((p) => (p?.id, p?.url)));
-  ref.watch(myPlanAppliedSubscriptionProvider);
-  return CfCandidateHistory();
+  CfCandidateHistory? lastApplied;
+  return () {
+    final history = CfCandidateHistory();
+    if (lastApplied case final previous?) history.inheritEdges(previous);
+    lastApplied = history;
+    return history;
+  };
+});
+
+final cfCandidateHistoryProvider = Provider((ref) {
+  final next = ref.watch(_cfEdgeScopeProvider);
+  final applied = ref.watch(myPlanAppliedSubscriptionProvider);
+  return applied == null ? CfCandidateHistory() : next();
 });
 
 typedef CfSelectionRoute = ({Mode mode, String? name, int epoch});
 
 final cfSelectionRouteProvider = Provider<CfSelectionRoute>((ref) {
   final mode = ref.watch(effectiveOutboundModeProvider);
-  // Managed subscriptions route MATCH through PROXY. The group currently
-  // displayed on the proxies page does not determine the traffic path.
   final group = switch (mode) {
     Mode.direct => null,
     Mode.global when !ref.watch(myPlanManagedActiveProvider) =>
       GroupName.GLOBAL.name,
-    Mode.global || Mode.rule => 'PROXY',
+    Mode.rule => ref.watch(ruleCatchAllGroupProvider),
+    Mode.global => 'PROXY',
   };
   return (
     mode: mode,
@@ -104,8 +120,23 @@ final cfActivityProvider = NotifierProvider<CfActivityLog, CfActivity?>(
 );
 
 class CfSelectionSession {
-  bool manual = false;
-  bool applying = false;
+  Completer<void>? _manual, _applying;
+  bool get manual => _manual != null;
+  bool get applying => _applying != null;
+  Future<void>? get pending => (_manual ?? _applying)?.future;
+
+  set manual(bool active) {
+    if (!active) _manual?.complete();
+    _manual = active ? Completer<void>() : null;
+  }
+
+  set applying(bool active) {
+    if (!active) _applying?.complete();
+    _applying = active ? Completer<void>() : null;
+  }
+
+  // Keep the DNS answers checked just before save available to the expiry watcher.
+  ({int id, CfSnapshot snapshot})? applyingSnapshot;
   final independent = <(int, String, int)>{};
 }
 
@@ -192,10 +223,21 @@ Future<void> _showCfOptimizer(
   }
   final core = read(coreHandlerProvider);
   final List<CfPlan> plans;
+  final screens = <CfScreen>[];
+  final CfSnapshot snapshot;
   try {
     final raw = await core.readConfig(id);
+    snapshot = CfSnapshot.fromConfig(raw);
     final proxies = raw['proxies'];
-    plans = proxies is List ? cfPlans(proxies).values.toList() : [];
+    final byName = proxies is List ? cfPlans(proxies) : <String, CfPlan>{};
+    plans = byName.values.toList();
+    if (proxies is List) {
+      for (final proxy in proxies.whereType<Map>()) {
+        if (byName[proxy['name']] case final plan?) {
+          screens.addAll(CfScreen.directions(plan, proxy, null));
+        }
+      }
+    }
   } catch (_) {
     dialogs.showBanner('读取订阅失败，请重新同步');
     return;
@@ -256,6 +298,7 @@ Future<void> _showCfOptimizer(
       context: context,
       builder: (_) => MyPlanCfOptimizerSheet(
         plan: targetPlan,
+        defaultRoute: route.name,
         previous: previous,
         advanced: advanced,
         independentAuto: work.independent.contains(key),
@@ -310,6 +353,9 @@ Future<void> _showCfOptimizer(
       advanced: advanced,
       profileId: id,
       plans: plans,
+      screens: screens,
+      snapshot: snapshot,
+      defaultRoute: route.name,
       initialSettings: read(myPlanPortSettingsProvider).optimizerFor(device),
       ipv6MasterEnabled: ipv6MasterEnabled,
       choiceFor: (targetPlan) =>
@@ -370,6 +416,12 @@ Future<int?> cfProxyDelay(
   return delay.value;
 }
 
+// Only the exact probe URL enables the core's bounded confirmation download.
+const cfTrialDownloadUrl = 'https://speed.cloudflare.com/__down?bytes=4096';
+
+// Three screening waves and a final comparison share the core's 30 s limit.
+int cfTrialTimeout(int delayTimeout) => (4 * delayTimeout).clamp(2000, 30000);
+
 Future<CfApplyResult> applyCfSelection(
   ProviderContainer container, {
   required CfPlan plan,
@@ -418,12 +470,15 @@ Future<CfApplyResult> applyCfSelection(
           if (proxies is List) {
             final parsed = cfPlans(proxies);
             if (parsed[plan.name] == plan) {
-              if (next.mode == CfMode.auto &&
-                  !CfSnapshot.fromConfig(
-                    raw,
-                  ).allows(next.upload, next.download)) {
-                confirmationError = '候选地址已过期，请重新检测';
-                return false;
+              if (next.mode == CfMode.auto) {
+                final snapshot = CfSnapshot.fromConfig(raw);
+                if (!snapshot.allows(next.upload, next.download)) {
+                  confirmationError = '候选地址已过期，请重新检测';
+                  return false;
+                }
+                if (snapshot.hasDomains) {
+                  work.applyingSnapshot = (id: id, snapshot: snapshot);
+                }
               }
               return true;
             }
@@ -442,6 +497,7 @@ Future<CfApplyResult> applyCfSelection(
                 if (precheckedHealthy != null) {
                   return (accepted: true, previousHealthy: precheckedHealthy);
                 }
+                final history = read(cfCandidateHistoryProvider);
                 final result = await core.checkCfCandidate(
                   profileId: id,
                   customCidrs:
@@ -454,11 +510,27 @@ Future<CfApplyResult> applyCfSelection(
                   revision: plan.revision,
                   upload: next.upload,
                   download: next.download,
-                  url: read(realTestUrlProvider(null)),
-                  timeout: read(appSettingProvider).delayTestTimeout,
+                  url: cfTrialDownloadUrl,
+                  timeout: cfTrialTimeout(
+                    read(appSettingProvider).delayTestTimeout,
+                  ),
                 );
+                if (current() &&
+                    history == read(cfCandidateHistoryProvider) &&
+                    result['samples'] is List) {
+                  history.downloads.record(
+                    plan,
+                    const {},
+                    result['samples'],
+                    DateTime.now(),
+                  );
+                }
                 return (
-                  accepted: result['accepted'] == true,
+                  accepted:
+                      result['accepted'] == true &&
+                      result['downloadVerified'] == true &&
+                      result['upload'] == next.upload &&
+                      result['download'] == next.download,
                   previousHealthy: result['previousHealthy'] == true,
                 );
               } catch (_) {
@@ -494,7 +566,7 @@ Future<CfApplyResult> applyCfSelection(
     final message = switch (result) {
       CfApplyResult.stale =>
         confirmationError ?? staleReason?.call() ?? '传输方案已变化，请重新打开优选',
-      CfApplyResult.rejected => '候选线路未通过连通性或延迟对照，保留当前地址',
+      CfApplyResult.rejected => '代理下载未确认改善，保留当前地址',
       CfApplyResult.unchanged => '保留当前地址',
       CfApplyResult.applied => '配置已应用，连通性待验证',
       CfApplyResult.verified => '已应用，代理连通性检查通过',
@@ -512,12 +584,20 @@ Future<CfApplyResult> applyCfSelection(
         cfActivityProvider.notifier,
       ).record('${plan.name} · $origin$target · $message');
     }
-    dialogs.showBanner(message);
+    final offRoute = read(cfSelectionRouteProvider).name != plan.name;
+    dialogs.showBanner(
+      offRoute &&
+              (result == CfApplyResult.verified ||
+                  result == CfApplyResult.applied)
+          ? '已更新 ${plan.name} 的地址，默认线路未切换'
+          : message,
+    );
     return result;
   } catch (_) {
     dialogs.showBanner('无法确认应用结果，请检查当前配置');
     return CfApplyResult.unknown;
   } finally {
+    work.applyingSnapshot = null;
     work.applying = false;
   }
 }

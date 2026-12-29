@@ -43,12 +43,7 @@ class _FakeRepository implements MyPlanRepository {
     this.edgeBillableBytes = 0,
     this.egressBillableBytes = 0,
     this.trafficBreakdownValue,
-    this.loginError,
     this.dashboardError,
-    this.loginCompleter,
-    this.mfaChallenge,
-    this.verifyError,
-    this.verifyCompleter,
   });
 
   final MyPlanSummary? plan;
@@ -59,19 +54,7 @@ class _FakeRepository implements MyPlanRepository {
   final int edgeBillableBytes;
   final int egressBillableBytes;
   final MyPlanTrafficBreakdown? trafficBreakdownValue;
-  final Exception? loginError;
   final Exception? dashboardError;
-  final Completer<MyPlanSession>? loginCompleter;
-  MyPlanMfaChallenge? mfaChallenge;
-  Exception? verifyError;
-  Completer<MyPlanSession>? verifyCompleter;
-  Uri? loginServer;
-  CancelToken? loginCancelToken;
-  Uri? verifyServer;
-  String? verifiedChallengeToken;
-  String? verifiedCode;
-  CancelToken? verifyCancelToken;
-  var verifyCalls = 0;
   CancelToken? dashboardCancelToken;
   var dashboardCalls = 0;
   var trafficBreakdownCalls = 0;
@@ -109,52 +92,6 @@ class _FakeRepository implements MyPlanRepository {
   final savedSmartRoutings = <MyPlanSmartRouting>[];
   final savedRoutingTrees = <MyPlanRoutingTree>[];
   var runPrivacyAuditCalls = 0;
-
-  @override
-  Future<MyPlanSession> login({
-    required Uri server,
-    required String username,
-    required String password,
-    CancelToken? cancelToken,
-  }) async {
-    loginServer = server;
-    loginCancelToken = cancelToken;
-    if (loginError case final error?) throw error;
-    if (loginCompleter != null) return loginCompleter!.future;
-    if (mfaChallenge case final challenge?) {
-      throw MyPlanMfaRequiredException(challenge);
-    }
-    return MyPlanSession(
-      server: server,
-      username: username,
-      userAccessToken: 'memory-token',
-      plan: plan,
-    );
-  }
-
-  @override
-  Future<MyPlanSession> verifyTwoFactorLogin({
-    required Uri server,
-    required String challengeToken,
-    required String code,
-    CancelToken? cancelToken,
-  }) async {
-    verifyCalls++;
-    verifyServer = server;
-    verifiedChallengeToken = challengeToken;
-    verifiedCode = code;
-    verifyCancelToken = cancelToken;
-    if (verifyError case final error?) throw error;
-    if (verifyCompleter != null) return verifyCompleter!.future;
-    return MyPlanSession(
-      server: server,
-      username: mfaChallenge?.username ?? 'alice',
-      userAccessToken: 'mfa-memory-token',
-      plan: plan,
-      totpEnabled: true,
-      mfaVerified: true,
-    );
-  }
 
   @override
   Future<MyPlanDashboard> dashboard(
@@ -550,11 +487,11 @@ void main() {
   }
 
   Future<void> signIn(WidgetTester tester, String server) async {
-    final fields = find.byType(EditableText);
-    await tester.enterText(fields.at(0), server);
-    await tester.enterText(fields.at(1), 'alice');
-    await tester.enterText(fields.at(2), 'secret');
-    await tester.tap(find.text(MyPlanL10n.current.signIn));
+    final container = globalState.container;
+    final repo = container.read(myPlanRepositoryProvider) as _FakeRepository;
+    container.read(myPlanSessionProvider.notifier).signIn(
+      MyPlanSession(server: Uri.parse(server), username:'alice', plan:repo.plan),
+    );
     await tester.pumpAndSettle();
   }
 
@@ -602,7 +539,6 @@ void main() {
               MyPlanSession(
                 server: Uri.parse(grant.issuer),
                 username: grant.username,
-                userAccessToken: '',
                 plan: null,
                 grant: grant,
               ),
@@ -637,7 +573,6 @@ void main() {
     expect(find.text('Import'), findsNothing);
     expect(find.textContaining('Unlimited'), findsNothing);
     expect(container.read(myPlanSessionProvider)?.plan, isNull);
-    expect(repository.loginServer, Uri.parse('https://proxy.example'));
     expect(tester.takeException(), isNull);
   });
 
@@ -713,97 +648,6 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('expires an unauthorized dashboard session', (tester) async {
-    final repository = _FakeRepository(
-      dashboardError: DioException(
-        requestOptions: RequestOptions(path: '/api/v1/user/dashboard'),
-        response: Response(
-          requestOptions: RequestOptions(path: '/api/v1/user/dashboard'),
-          statusCode: 401,
-        ),
-      ),
-    );
-    final container = buildContainer(tester, repository: repository);
-    await pumpView(tester, container);
-    await signIn(tester, 'https://proxy.example');
-
-    expect(container.read(myPlanSessionProvider), isNull);
-    expect(find.text(MyPlanL10n.current.sessionExpired), findsOneWidget);
-    expect(find.text(MyPlanL10n.current.signIn), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('discards and cancels a login after the view is disposed', (
-    tester,
-  ) async {
-    final loginCompleter = Completer<MyPlanSession>();
-    final repository = _FakeRepository(loginCompleter: loginCompleter);
-    final container = buildContainer(tester, repository: repository);
-    await pumpView(tester, container);
-    final fields = find.byType(EditableText);
-    await tester.enterText(fields.at(0), 'https://proxy.example');
-    await tester.enterText(fields.at(1), 'alice');
-    await tester.enterText(fields.at(2), 'secret');
-    await tester.tap(find.text(MyPlanL10n.current.signIn));
-    await tester.pump();
-
-    await tester.pumpWidget(const SizedBox());
-    expect(repository.loginCancelToken?.isCancelled, isTrue);
-    loginCompleter.complete(
-      MyPlanSession(
-        server: Uri.parse('https://proxy.example'),
-        username: 'alice',
-        userAccessToken: 'late-token',
-        plan: null,
-      ),
-    );
-    await tester.pump();
-
-    expect(container.read(myPlanSessionProvider), isNull);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('does not restore a pending login after the session changes', (
-    tester,
-  ) async {
-    final loginCompleter = Completer<MyPlanSession>();
-    final repository = _FakeRepository(loginCompleter: loginCompleter);
-    final container = buildContainer(tester, repository: repository);
-    await pumpView(tester, container);
-    final fields = find.byType(EditableText);
-    await tester.enterText(fields.at(0), 'https://proxy.example');
-    await tester.enterText(fields.at(1), 'alice');
-    await tester.enterText(fields.at(2), 'secret');
-    await tester.tap(find.text(MyPlanL10n.current.signIn));
-    await tester.pump();
-
-    final replacement = MyPlanSession(
-      server: Uri.parse('https://proxy.example'),
-      username: 'bob',
-      userAccessToken: 'replacement-token',
-      plan: null,
-    );
-    container.read(myPlanSessionProvider.notifier).signIn(replacement);
-    await tester.pump();
-    container.read(myPlanSessionProvider.notifier).signOut(replacement);
-    await tester.pump();
-    expect(repository.loginCancelToken?.isCancelled, isTrue);
-
-    loginCompleter.complete(
-      MyPlanSession(
-        server: Uri.parse('https://proxy.example'),
-        username: 'alice',
-        userAccessToken: 'stale-token',
-        plan: null,
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(container.read(myPlanSessionProvider), isNull);
-    expect(find.text(MyPlanL10n.current.signIn), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
-
   testWidgets('prevents repeated taps while importing a subscription', (
     tester,
   ) async {
@@ -853,69 +697,6 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('clears a failed login password and reports the error', (
-    tester,
-  ) async {
-    final repository = _FakeRepository(
-      loginError: DioException(
-        requestOptions: RequestOptions(path: '/api/v1/auth/login'),
-      ),
-    );
-    final container = buildContainer(tester, repository: repository);
-    await pumpView(tester, container);
-    final fields = find.byType(EditableText);
-    await tester.enterText(fields.at(0), 'https://proxy.example');
-    await tester.enterText(fields.at(1), 'alice');
-    await tester.enterText(fields.at(2), 'secret');
-    await tester.tap(find.text(MyPlanL10n.current.signIn));
-    await tester.pumpAndSettle();
-
-    expect(find.text(MyPlanL10n.current.loginFailed), findsOneWidget);
-    expect(tester.widget<EditableText>(fields.at(2)).controller.text, isEmpty);
-    expect(container.read(myPlanSessionProvider), isNull);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets(
-    'marks server row invalid and renders ErrorBanner on invalid server URL, then clears invalid on edit',
-    (tester) async {
-      final repository = _FakeRepository();
-      final container = buildContainer(tester, repository: repository);
-      await pumpView(tester, container);
-      await signIn(tester, 'http://insecure.example');
-
-      expect(find.byType(ErrorBanner), findsOneWidget);
-      expect(
-        find.text(MyPlanL10n.current.invalidServerAddress),
-        findsOneWidget,
-      );
-      expect(
-        tester
-            .widget<FormRow>(
-              find.widgetWithText(FormRow, currentAppLocalizations.server),
-            )
-            .invalid,
-        isTrue,
-      );
-
-      await tester.enterText(
-        find.byType(EditableText).at(0),
-        'https://proxy.example',
-      );
-      await tester.pump();
-
-      expect(
-        tester
-            .widget<FormRow>(
-              find.widgetWithText(FormRow, currentAppLocalizations.server),
-            )
-            .invalid,
-        isFalse,
-      );
-      expect(tester.takeException(), isNull);
-    },
-  );
-
   testWidgets(
     'renders native NullStatus on non-401 dashboard load failure and supports retry and sign-out',
     (tester) async {
@@ -943,7 +724,7 @@ void main() {
       await tester.tap(find.text(MyPlanL10n.current.signOut));
       await tester.pumpAndSettle();
       expect(container.read(myPlanSessionProvider), isNull);
-      expect(find.text(MyPlanL10n.current.signIn), findsOneWidget);
+      expect(find.text('Connect subscription service'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -1357,278 +1138,6 @@ void main() {
   );
 
   testWidgets(
-    'transitions to 2FA step, distinguishes 401/429 errors, submits on done action, and completes login',
-    (tester) async {
-      final challenge = MyPlanMfaChallenge(
-        server: Uri.parse('https://proxy.example'),
-        username: 'alice',
-        challengeToken: 'mfa-challenge-token-xyz',
-        methods: const ['totp', 'recovery_code'],
-      );
-      final repository = _FakeRepository(
-        mfaChallenge: challenge,
-        plan: const MyPlanSummary(
-          id: 'pro-1t',
-          label: '1T 套餐',
-          periodQuotaBytes: 1099511627776,
-        ),
-      );
-      final container = buildContainer(tester, repository: repository);
-      await pumpView(tester, container, locale: const Locale('zh'));
-      await signIn(tester, 'https://proxy.example');
-
-      expect(find.text('二次验证'), findsOneWidget);
-      expect(find.text('alice'), findsOneWidget);
-      expect(find.textContaining('6 位验证码'), findsOneWidget);
-      expect(find.textContaining('XXXX-XXXX'), findsOneWidget);
-      expect(find.textContaining('secret'), findsNothing);
-      expect(find.textContaining('mfa-challenge-token-xyz'), findsNothing);
-      expect(find.text('验证并登录'), findsOneWidget);
-      expect(find.text('返回登录'), findsOneWidget);
-
-      // 空验证码提交被本地拦截
-      await tester.tap(find.byKey(const ValueKey('my_plan_mfa_verify_btn')));
-      await tester.pumpAndSettle();
-      expect(find.text('请输入验证码或恢复码'), findsOneWidget);
-      expect(repository.verifyCalls, 0);
-
-      // 400 invalid_totp_code (格式有误如 5 位数字)
-      final codeInput = find.byKey(const ValueKey('my_plan_totp_code_input'));
-      repository.verifyError = DioException(
-        requestOptions: RequestOptions(path: '/api/v1/auth/login/2fa'),
-        type: DioExceptionType.badResponse,
-        response: Response<Object?>(
-          requestOptions: RequestOptions(path: '/api/v1/auth/login/2fa'),
-          statusCode: 400,
-          data: const {'error': 'invalid_totp_code'},
-        ),
-      );
-      await tester.enterText(codeInput, '12345');
-      await tester.tap(find.byKey(const ValueKey('my_plan_mfa_verify_btn')));
-      await tester.pumpAndSettle();
-
-      expect(find.text('验证码或恢复码有误，请重试'), findsOneWidget);
-      expect(
-        tester.widget<FormRow>(find.widgetWithText(FormRow, '验证码')).invalid,
-        isTrue,
-      );
-
-      // 401 totp_auth_failed
-      repository.verifyError = const MyPlanAuthException(
-        kind: MyPlanAuthFailureKind.invalidTotpCode,
-        errorCode: 'totp_auth_failed',
-        statusCode: 401,
-      );
-      await tester.enterText(codeInput, '000000');
-      await tester.tap(find.byKey(const ValueKey('my_plan_mfa_verify_btn')));
-      await tester.pumpAndSettle();
-
-      expect(find.text('验证码或恢复码有误，请重试'), findsOneWidget);
-      expect(
-        tester.widget<FormRow>(find.widgetWithText(FormRow, '验证码')).invalid,
-        isTrue,
-      );
-      expect(
-        tester
-            .widget<EditableText>(
-              find.descendant(
-                of: codeInput,
-                matching: find.byType(EditableText),
-              ),
-            )
-            .controller
-            .text,
-        isEmpty,
-      );
-
-      // 401 unauthorized (挑战过期)
-      repository.verifyError = const MyPlanAuthException(
-        kind: MyPlanAuthFailureKind.invalidTotpCode,
-        errorCode: 'unauthorized',
-        statusCode: 401,
-      );
-      await tester.enterText(codeInput, '111111');
-      await tester.tap(find.byKey(const ValueKey('my_plan_mfa_verify_btn')));
-      await tester.pumpAndSettle();
-      expect(find.text('验证已过期，请重新登录'), findsOneWidget);
-
-      // 429 totp_rate_limited
-      repository.verifyError = const MyPlanAuthException(
-        kind: MyPlanAuthFailureKind.rateLimited,
-        errorCode: 'totp_rate_limited',
-        statusCode: 429,
-      );
-      await tester.enterText(codeInput, '222222');
-      await tester.tap(find.byKey(const ValueKey('my_plan_mfa_verify_btn')));
-      await tester.pumpAndSettle();
-      expect(find.text('尝试次数过多，请 5 分钟后再试'), findsOneWidget);
-
-      // 恢复码通过 TextInputAction.done 回车提交成功
-      repository.verifyError = null;
-      await tester.enterText(codeInput, 'ABCD-EFGH');
-      await tester.testTextInput.receiveAction(TextInputAction.done);
-      await tester.pumpAndSettle();
-
-      expect(repository.verifyServer, Uri.parse('https://proxy.example'));
-      expect(repository.verifiedChallengeToken, 'mfa-challenge-token-xyz');
-      expect(repository.verifiedCode, 'ABCD-EFGH');
-      expect(container.read(myPlanSessionProvider)?.mfaVerified, isTrue);
-      await openAccount(tester);
-      expect(find.textContaining('pro-1t'), findsOneWidget);
-
-      // 登出后回到账号密码登录页，不残留 2FA 挑战状态
-      await tapVisible(tester, find.text('退出'));
-      await tester.pumpAndSettle();
-      expect(container.read(myPlanSessionProvider), isNull);
-      expect(find.text('二次验证'), findsNothing);
-      expect(find.text('登录'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
-    'prevents duplicate 2FA submissions, cancels stale verification on back navigation, and clears code',
-    (tester) async {
-      final challenge = MyPlanMfaChallenge(
-        server: Uri.parse('https://proxy.example'),
-        username: 'alice',
-        challengeToken: 'mfa-tok-stale',
-        methods: const ['totp'],
-      );
-      final verifyCompleter = Completer<MyPlanSession>();
-      final repository = _FakeRepository(
-        mfaChallenge: challenge,
-        verifyCompleter: verifyCompleter,
-      );
-      final container = buildContainer(tester, repository: repository);
-      await pumpView(tester, container, locale: const Locale('zh'));
-      await signIn(tester, 'https://proxy.example');
-
-      // 只有 totp 方法时提示动态口令
-      expect(find.textContaining('6 位验证码'), findsOneWidget);
-
-      final codeInput = find.byKey(const ValueKey('my_plan_totp_code_input'));
-      await tester.enterText(codeInput, '654321');
-      await tester.tap(find.byKey(const ValueKey('my_plan_mfa_verify_btn')));
-      await tester.pump();
-
-      // 请求进行中再次触发提交不会重复调用接口
-      await tester.tap(find.byKey(const ValueKey('my_plan_mfa_verify_btn')));
-      await tester.testTextInput.receiveAction(TextInputAction.done);
-      await tester.pump();
-      expect(repository.verifyCalls, 1);
-
-      // 点击返回登录：取消请求并切回第一页
-      await tester.tap(find.byKey(const ValueKey('my_plan_mfa_back_btn')));
-      await tester.pumpAndSettle();
-
-      expect(repository.verifyCancelToken?.isCancelled, isTrue);
-      expect(find.text('二次验证'), findsNothing);
-      expect(find.text('登录'), findsOneWidget);
-
-      // 延迟完成的旧 2FA 响应不得恢复登录状态
-      verifyCompleter.complete(
-        MyPlanSession(
-          server: Uri.parse('https://proxy.example'),
-          username: 'alice',
-          userAccessToken: 'late-2fa-jwt',
-          plan: null,
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(container.read(myPlanSessionProvider), isNull);
-
-      // 重新进入 2FA 时输入框必须为空
-      repository.verifyCompleter = null;
-      await tester.enterText(find.byType(EditableText).at(2), 'secret');
-      await tester.tap(find.text('登录'));
-      await tester.pumpAndSettle();
-      expect(find.text('二次验证'), findsOneWidget);
-      expect(
-        tester
-            .widget<EditableText>(
-              find.descendant(
-                of: find.byKey(const ValueKey('my_plan_totp_code_input')),
-                matching: find.byType(EditableText),
-              ),
-            )
-            .controller
-            .text,
-        isEmpty,
-      );
-
-      // 验证销毁时安全清理而不抛出异常
-      await tester.enterText(
-        find.byKey(const ValueKey('my_plan_totp_code_input')),
-        '123',
-      );
-      await tester.pumpWidget(const SizedBox());
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
-    'renders English 2FA copy, clears invalid highlight on edit, and handles network/server errors',
-    (tester) async {
-      final repository = _FakeRepository(
-        mfaChallenge: MyPlanMfaChallenge(
-          server: Uri.parse('https://proxy.example'),
-          username: 'alice',
-          challengeToken: 'mfa-en-tok',
-          methods: const ['totp', 'recovery_code'],
-        ),
-        verifyError: const MyPlanAuthException(
-          kind: MyPlanAuthFailureKind.networkOrServer,
-          statusCode: 503,
-        ),
-      );
-      final container = buildContainer(tester, repository: repository);
-      await pumpView(tester, container, locale: const Locale('en'));
-      await signIn(tester, 'https://proxy.example');
-
-      expect(find.text('Two-Factor Authentication'), findsOneWidget);
-      expect(find.text('Verify and Sign In'), findsOneWidget);
-      expect(find.text('Back to Password Sign In'), findsOneWidget);
-
-      final codeInput = find.byKey(const ValueKey('my_plan_totp_code_input'));
-      await tester.enterText(codeInput, '123456');
-      await tester.tap(find.byKey(const ValueKey('my_plan_mfa_verify_btn')));
-      await tester.pumpAndSettle();
-
-      expect(
-        find.text('Network or server error. Please try again later.'),
-        findsOneWidget,
-      );
-
-      // 401 后标记 invalid，重新输入字符即清除 invalid
-      repository.verifyError = const MyPlanAuthException(
-        kind: MyPlanAuthFailureKind.invalidTotpCode,
-        errorCode: 'totp_auth_failed',
-        statusCode: 401,
-      );
-      await tester.enterText(codeInput, '000000');
-      await tester.tap(find.byKey(const ValueKey('my_plan_mfa_verify_btn')));
-      await tester.pumpAndSettle();
-      expect(
-        tester
-            .widget<FormRow>(find.widgetWithText(FormRow, 'Verification Code'))
-            .invalid,
-        isTrue,
-      );
-
-      await tester.enterText(codeInput, '1');
-      await tester.pump();
-      expect(
-        tester
-            .widget<FormRow>(find.widgetWithText(FormRow, 'Verification Code'))
-            .invalid,
-        isFalse,
-      );
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
     'renders mind-map by default without inline mode switcher and unlocks advanced mode from Settings AlertDialog',
     (tester) async {
       final repository = _FakeRepository(
@@ -1961,67 +1470,6 @@ void main() {
   );
 
   testWidgets(
-    'surfaces HTTP status and sanitized server error code on failed login without leaking secrets',
-    (tester) async {
-      final repository = _FakeRepository(
-        loginError: DioException.badResponse(
-          statusCode: 404,
-          requestOptions: RequestOptions(path: '/api/v1/auth/login'),
-          response: Response(
-            requestOptions: RequestOptions(path: '/api/v1/auth/login'),
-            statusCode: 404,
-            data: const {
-              'error': 'account_not_found',
-              'message': 'account 不存在',
-            },
-          ),
-        ),
-      );
-      final container = buildContainer(tester, repository: repository);
-      await pumpView(tester, container);
-      final fields = find.byType(EditableText);
-      await tester.enterText(fields.at(0), 'https://proxy.example');
-      await tester.enterText(fields.at(1), 'admin');
-      await tester.enterText(fields.at(2), 'super-secret-password');
-      await tester.tap(find.text(MyPlanL10n.current.signIn));
-      await tester.pumpAndSettle();
-
-      expect(
-        find.text(
-          '${MyPlanL10n.current.loginFailed} (HTTP 404 (account_not_found): account 不存在)',
-        ),
-        findsOneWidget,
-      );
-      expect(
-        tester.widget<EditableText>(fields.at(2)).controller.text,
-        isEmpty,
-      );
-      expect(container.read(myPlanSessionProvider), isNull);
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets('surfaces FormatException reason on malformed login response', (
-    tester,
-  ) async {
-    final repository = _FakeRepository(
-      loginError: const FormatException('Missing traffic_plan'),
-    );
-    final container = buildContainer(tester, repository: repository);
-    await pumpView(tester, container);
-    await signIn(tester, 'https://proxy.example');
-
-    expect(
-      find.text(
-        '${MyPlanL10n.current.loginFailed} (响应解析失败: Missing traffic_plan)',
-      ),
-      findsOneWidget,
-    );
-    expect(container.read(myPlanSessionProvider), isNull);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets(
     'places Horizon item immediately below dashboard in navigation and uses Horizon title in zh and en',
     (tester) async {
       final items = Navigation().getItems(hasProxies: true);
@@ -2036,6 +1484,8 @@ void main() {
         expect(PageLabel.myPlan.label, 'Horizon');
         expect(MyPlanL10n.current.myPlan, 'Horizon');
         expect(find.text('Horizon'), findsOneWidget);
+        expect(find.byType(EditableText), findsNothing);
+        expect(find.text(locale.languageCode == 'zh' ? '连接订阅服务' : 'Connect subscription service'), findsOneWidget);
         expect(find.text('我的套餐'), findsNothing);
         expect(find.text('My plan'), findsNothing);
         expect(tester.takeException(), isNull);
@@ -2492,7 +1942,6 @@ void main() {
       final session = MyPlanSession(
         server: Uri.parse('https://proxy.example'),
         username: 'alice',
-        userAccessToken: 'tok',
         plan: null,
       );
       final usage = MyPlanUsage(
@@ -2584,75 +2033,4 @@ void main() {
     },
   );
 
-  testWidgets(
-    'widens MyPlanSignInSection & MyPlanTwoFactorSection to 540, sets last: true on 2FA footer, and applies 32 + bottomInset ListView padding',
-    (tester) async {
-      final challenge = MyPlanMfaChallenge(
-        server: Uri.parse('https://proxy.example'),
-        username: 'alice',
-        challengeToken: 'tok-540',
-        methods: const ['totp'],
-      );
-      final repository = _FakeRepository(mfaChallenge: challenge);
-
-      // 1. Wide desktop sign-in card has maxWidth == 540 and >= 32 bottom ListView padding.
-      final desktopContainer = buildContainer(
-        tester,
-        repository: repository,
-        size: const Size(1200, 900),
-      );
-      await pumpView(tester, desktopContainer, locale: const Locale('zh'));
-
-      final signInBox = tester
-          .widgetList<ConstrainedBox>(
-            find.ancestor(
-              of: find.byKey(const Key('my_plan_trust_device_switch')),
-              matching: find.byType(ConstrainedBox),
-            ),
-          )
-          .firstWhere((box) => box.constraints.maxWidth == 540);
-      expect(signInBox.constraints.maxWidth, 540);
-      expect(find.text('未开启时，退出应用或下次启动会删除本机配置文件。'), findsOneWidget);
-
-      final signInListView = tester.widget<ListView>(
-        find.byType(ListView).first,
-      );
-      final signInPadding = signInListView.padding as EdgeInsets;
-      expect(signInPadding.bottom, greaterThanOrEqualTo(32));
-
-      // 2. 2FA card also has maxWidth == 540 and ListFooter(last: true) without overlapping verify button.
-      await signIn(tester, 'https://proxy.example');
-      final twoFaBox = tester
-          .widgetList<ConstrainedBox>(
-            find.ancestor(
-              of: find.byKey(const ValueKey('my_plan_totp_code_input')),
-              matching: find.byType(ConstrainedBox),
-            ),
-          )
-          .firstWhere((box) => box.constraints.maxWidth == 540);
-      expect(twoFaBox.constraints.maxWidth, 540);
-
-      final twoFaFooterFinder = find.byType(ListFooter);
-      expect(twoFaFooterFinder, findsOneWidget);
-      expect(tester.widget<ListFooter>(twoFaFooterFinder).last, isTrue);
-      final footerRect = tester.getRect(twoFaFooterFinder);
-      final verifyBtnRect = tester.getRect(
-        find.byKey(const ValueKey('my_plan_mfa_verify_btn')),
-      );
-      expect(footerRect.bottom, lessThanOrEqualTo(verifyBtnRect.top));
-
-      // 3. Narrow mobile viewport also renders sign-in cleanly without overflow.
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pumpAndSettle();
-      final narrowRepo = _FakeRepository();
-      final narrowContainer = buildContainer(
-        tester,
-        repository: narrowRepo,
-        size: const Size(360, 800),
-      );
-      await pumpView(tester, narrowContainer, locale: const Locale('zh'));
-      expect(find.byType(MyPlanSignInSection), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
 }

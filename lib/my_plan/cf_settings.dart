@@ -1,10 +1,31 @@
 import 'package:collection/collection.dart';
 
-const defaultCloudflarePreferredCnames = <String>[
+const _oldDefaultCnames = <String>[
   'www.wto.org',
   'icook.hk',
   'cfsaas.080112.xyz',
 ];
+
+// DNS sources only. The core validates the addresses before dialing.
+const defaultCloudflarePreferredCnames = <String>[
+  ..._oldDefaultCnames,
+  'www.cloudflare.com',
+  'nodejs.org',
+  'cf.090227.xyz',
+  'cloudflare.182682.xyz',
+  'skk.moe',
+  'www.mplus.org.hk',
+  'www.caritas.org.hk',
+  'ralphlauren.com.sg',
+  'www.pcone.com.tw',
+];
+
+List<String> _readCnames(Object? raw) {
+  if (raw is! List || const ListEquality().equals(raw, _oldDefaultCnames)) {
+    return defaultCloudflarePreferredCnames;
+  }
+  return normalizePreferredCnames(raw.whereType<String>());
+}
 
 const allCloudflareRegionTags = <String>['HK', 'JP', 'SG', 'US'];
 const defaultCloudflarePreferredRegions = <String>['HK', 'JP', 'SG', 'US'];
@@ -158,7 +179,9 @@ class CfProfile {
         ? null
         : (pinnedIpv6 ?? this.pinnedIpv6)?.trim();
     return CfProfile(
-      id: (id ?? this.id).trim().isEmpty ? defaultCfProfileId : (id ?? this.id).trim(),
+      id: (id ?? this.id).trim().isEmpty
+          ? defaultCfProfileId
+          : (id ?? this.id).trim(),
       name: nextName.isEmpty ? defaultCfProfileName : nextName,
       preferredRegions: preferredRegions != null
           ? normalizePreferredRegions(preferredRegions)
@@ -214,9 +237,7 @@ class CfProfile {
       enableCnameHybrid: json['enableCnameHybrid'] is bool
           ? json['enableCnameHybrid'] as bool
           : true,
-      preferredCnames: rawCnames is List
-          ? normalizePreferredCnames(rawCnames.whereType<String>())
-          : defaultCloudflarePreferredCnames,
+      preferredCnames: _readCnames(rawCnames),
       pinnedIpv4: (v4 != null && v4.isNotEmpty) ? v4 : null,
       pinnedIpv6: (v6 != null && v6.isNotEmpty) ? v6 : null,
       lastColo: (json['lastColo'] as String?)?.trim(),
@@ -401,12 +422,16 @@ class CfOptimizerSettings {
     if (id == defaultCfProfileId) return this;
     final nextList = effectiveProfiles.where((p) => p.id != id).toList();
     if (nextList.isEmpty) nextList.add(const CfProfile());
-    final nextActive = activeProfileId == id ? nextList.first.id : activeProfileId;
+    final nextActive = activeProfileId == id
+        ? nextList.first.id
+        : activeProfileId;
     final nextOverrides = <String, CfNodeOverride>{
       for (final entry in nodeOverrides.entries)
         if (entry.value.mode == CfNodeOverrideMode.profile &&
             entry.value.profileId == id)
-          entry.key: const CfNodeOverride(mode: CfNodeOverrideMode.followDefault)
+          entry.key: const CfNodeOverride(
+            mode: CfNodeOverrideMode.followDefault,
+          )
         else
           entry.key: entry.value,
     }..removeWhere((_, v) => v.isDefault);
@@ -528,9 +553,7 @@ class CfOptimizerSettings {
         ? rawCooldown
         : defaultCfAutoCooldownMinutes;
     final rawCnames = json['preferredCnames'];
-    final cnames = rawCnames is List
-        ? normalizePreferredCnames(rawCnames.whereType<String>())
-        : defaultCloudflarePreferredCnames;
+    final cnames = _readCnames(rawCnames);
     final rawRegions = json['preferredRegions'];
     final regions = rawRegions is List
         ? normalizePreferredRegions(rawRegions.whereType<String>())

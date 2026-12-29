@@ -162,6 +162,15 @@ final effectiveOutboundModeProvider = Provider<Mode>(
       : ref.watch(patchClashConfigProvider.select((state) => state.mode)),
 );
 
+// An explicit MATCH override is compiled as one member of Final.
+// The ordinary default and protected global mode keep their PROXY group.
+final ruleCatchAllGroupProvider = Provider<String>((ref) {
+  final group = ref.watch(
+    groupsProvider.select((groups) => groups.getGroup('Final')),
+  );
+  return group?.all.length == 1 ? 'Final' : 'PROXY';
+});
+
 List<TrayMenuItem> buildMyPlanTrayGroupMenu({required ProviderReader read}) {
   return [
     TrayMenuAction(
@@ -183,10 +192,11 @@ class MyPlanManagedProxiesPlaceholder extends ConsumerWidget {
     final cs = context.colorScheme;
     final mode = ref.watch(effectiveOutboundModeProvider);
     final group = switch (mode) {
-      Mode.global || Mode.rule => 'PROXY',
+      Mode.rule => ref.watch(ruleCatchAllGroupProvider),
+      Mode.global => 'PROXY',
       Mode.direct => null,
     };
-    final routeName = group == null
+    final routeName = group == null || !ref.watch(horizonAdvancedProvider)
         ? null
         : ref.watch(realSelectedProxyStateProvider(group)).proxyName;
     final modeLabel = switch (mode) {

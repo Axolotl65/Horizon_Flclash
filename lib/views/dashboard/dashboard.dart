@@ -10,6 +10,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
+import 'package:fl_clash/my_plan/managed_dashboard.dart';
+
 import 'edit.dart';
 import 'layout.dart';
 import 'style.dart';
@@ -23,7 +25,9 @@ const _servicePairColumnMin = 290.0;
 const _maxColumnWidth = 440.0;
 
 class DashboardView extends ConsumerStatefulWidget {
-  const DashboardView({super.key, this.platform});
+  const DashboardView({super.key, this.platform, this.managed = false});
+
+  final bool managed;
 
   /// The host's platform when null.
   final SupportPlatform? platform;
@@ -63,7 +67,7 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
     final sideWidth = ref.watch(sideWidthProvider);
     final scale = math.max(1.0, MediaQuery.textScalerOf(context).scale(1));
     final size = Size(viewSize.width - sideWidth, viewSize.height) / scale;
-    final editable = !DashboardDensity.of(size).isDesktop;
+    final editable = !widget.managed && !DashboardDensity.of(size).isDesktop;
     if (!editable) {
       _editing = false;
     }
@@ -103,12 +107,14 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
             scale: scale,
             child: layout.isDesktop
                 ? _DesktopDashboard(
+                    managed: widget.managed,
                     platform: platform,
                     columns: dashboardColumnsOf(room.width),
                     gap: gap,
                   )
                 : _MobileDashboard(
                     controller: _controller,
+                    managed: widget.managed,
                     platform: platform,
                     gap: gap,
                     editing: editing,
@@ -127,11 +133,13 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
 /// the summary cards instead, so no list scrolls inside a page that scrolls.
 class _DesktopDashboard extends StatelessWidget {
   const _DesktopDashboard({
+    required this.managed,
     required this.platform,
     required this.columns,
     required this.gap,
   });
 
+  final bool managed;
   final SupportPlatform platform;
   final int columns;
   final double gap;
@@ -184,9 +192,17 @@ class _DesktopDashboard extends StatelessWidget {
               ]
             : const [(2, VpnTile())];
         final half = columns ~/ 2;
+        final outbound = managed
+            ? const ManagedSubscriptionCard()
+            : const OutboundModeBar();
         final summaries = row([
           (half, const ConnectionStatsCard()),
-          (half, const ProxyGroupsSummaryCard()),
+          (
+            half,
+            managed
+                ? const ManagedRoutesCard()
+                : const ProxyGroupsSummaryCard(),
+          ),
         ]);
         if (columns == 2) {
           return SingleChildScrollView(
@@ -206,10 +222,7 @@ class _DesktopDashboard extends StatelessWidget {
                     (1, SpeedCard(direction: TrafficDirection.download)),
                   ]),
                 ),
-                sized(
-                  controlHeight,
-                  const RepaintBoundary(child: OutboundModeBar()),
-                ),
+                sized(controlHeight, RepaintBoundary(child: outbound)),
                 sized(controlHeight, row(switches)),
                 sized(
                   middleHeight,
@@ -233,10 +246,7 @@ class _DesktopDashboard extends StatelessWidget {
               (1, SpeedCard(direction: TrafficDirection.download)),
             ]),
           ),
-          sized(
-            controlHeight,
-            row([(2, const OutboundModeBar()), ...switches]),
-          ),
+          sized(controlHeight, row([(2, outbound), ...switches])),
           sized(
             middleHeight,
             row([
@@ -275,8 +285,8 @@ class _DesktopDashboard extends StatelessWidget {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         spacing: gap,
-                        children: const [
-                          Expanded(
+                        children: [
+                          const Expanded(
                             flex: 3,
                             child: RepaintBoundary(
                               child: ConnectionsTableCard(),
@@ -284,7 +294,11 @@ class _DesktopDashboard extends StatelessWidget {
                           ),
                           Expanded(
                             flex: 2,
-                            child: RepaintBoundary(child: ProxyGroupsCard()),
+                            child: RepaintBoundary(
+                              child: managed
+                                  ? const ManagedRoutesCard()
+                                  : const ProxyGroupsCard(),
+                            ),
                           ),
                         ],
                       ),
@@ -306,6 +320,7 @@ class _DesktopDashboard extends StatelessWidget {
 class _MobileDashboard extends ConsumerWidget {
   const _MobileDashboard({
     required this.controller,
+    required this.managed,
     required this.platform,
     required this.gap,
     required this.editing,
@@ -314,6 +329,7 @@ class _MobileDashboard extends ConsumerWidget {
   });
 
   final ScrollController controller;
+  final bool managed;
   final SupportPlatform platform;
   final double gap;
   final bool editing;
@@ -339,7 +355,11 @@ class _MobileDashboard extends ConsumerWidget {
             final side = dashboardMobileSideOf(constraints.crossAxisExtent);
             final widgets = [
               for (final widget in saved)
-                if (widget.platforms.contains(platform)) widget,
+                if (widget.platforms.contains(platform) &&
+                    (!managed ||
+                        (widget != DashboardWidget.outboundMode &&
+                            widget != DashboardWidget.proxyGroups)))
+                  widget,
             ];
             if (editing) {
               return DashboardEditor(
@@ -360,13 +380,17 @@ class _MobileDashboard extends ConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   spacing: gap,
                   children: [
-                    for (final widget in widgets)
+                    for (final widget in widgets) ...[
                       _OnScreen(
                         child: RepaintBoundary(
                           key: cardKeyOf(widget),
                           child: widget.card,
                         ),
                       ),
+                      if (managed && widget == DashboardWidget.currentOutbound)
+                        const ManagedSubscriptionCard(),
+                    ],
+                    if (managed) const ManagedRoutesCard(),
                   ],
                 ),
               ),

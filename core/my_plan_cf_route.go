@@ -26,6 +26,7 @@ type cfEndpoint struct {
 	address string
 	cf      bool
 	quic    bool
+	auto    bool
 }
 
 // Keep the subscription's direction contract even when the two transports
@@ -48,6 +49,7 @@ func cfEndpoints(m map[string]any) []cfEndpoint {
 	if up && !cfTLSEndpoint(m, cfText(opts, "host"), nil) || split && down && !cfTLSEndpoint(dl, cfText(dl, "host"), m["reality-opts"]) {
 		return nil
 	}
+	auto := meta["transport"] == "auto" && (opts["mode"] == "packet-up" || opts["mode"] == "stream-up") && m["skip-cert-verify"] != true
 	endpoint := func(m map[string]any, cf bool, fallback map[string]any) cfEndpoint {
 		port, _ := m["port"].(int)
 		alpn, ok := m["alpn"]
@@ -55,11 +57,22 @@ func cfEndpoints(m map[string]any) []cfEndpoint {
 			alpn = fallback["alpn"]
 		}
 		protocols, _ := alpn.([]any)
-		return cfEndpoint{address: net.JoinHostPort(cfText(m, "server"), strconv.Itoa(port)), cf: cf, quic: len(protocols) == 1 && protocols[0] == "h3"}
+		if cf && (port != 443 || len(protocols) != 1 || protocols[0] != "h2" || cfText(m, "server") == "" || m["skip-cert-verify"] == true) {
+			auto = false
+		}
+		return cfEndpoint{address: net.JoinHostPort(cfText(m, "server"), strconv.Itoa(port)), cf: cf,
+			quic: len(protocols) == 1 && protocols[0] == "h3"}
 	}
 	targets := []cfEndpoint{endpoint(m, up, nil)}
 	if split {
 		targets = append(targets, endpoint(dl, down, m))
+	}
+	if auto {
+		for i := range targets {
+			if targets[i].cf {
+				targets[i].auto, targets[i].quic = true, true
+			}
+		}
 	}
 	return targets
 }
@@ -105,6 +118,10 @@ func cfPublicIP(ip netip.Addr) bool {
 	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !cfBenchmark.Contains(ip)
 }
 
+var errCFUnverifiedQUICRoute = errors.New("no verified physical route for QUIC address")
+
+type cfQUICEndpointKey struct{}
+
 type cfMacDialer struct {
 	targets  []cfEndpoint
 	ordinary C.Dialer
@@ -122,6 +139,14 @@ func (d cfMacDialer) DialContext(ctx context.Context, network, address string) (
 func (d cfMacDialer) ListenPacket(ctx context.Context, network, address string, remote netip.AddrPort) (net.PacketConn, error) {
 	// Mihomo's QUIC path resolves before calling ListenPacket. Confirm the
 	// result against scoped DNS before binding a UDP socket for a CF leg.
+	if endpoint, ok := ctx.Value(cfQUICEndpointKey{}).(cfEndpoint); ok {
+		// Only this leg can verify the address. The other leg may be a
+		// non-CF endpoint sharing the same IP and port.
+		if !cfPublicIP(remote.Addr()) {
+			return nil, errCFUnverifiedQUICRoute
+		}
+		d.targets = []cfEndpoint{endpoint}
+	}
 	verifyCF := false
 	for _, e := range d.targets {
 		if e.cf && e.quic {
@@ -160,7 +185,7 @@ func (d cfMacDialer) ListenPacket(ctx context.Context, network, address string, 
 			return d.ordinary.ListenPacket(ctx, network, address, remote)
 		}
 	}
-	return nil, errors.New("no verified physical route for QUIC address")
+	return nil, errCFUnverifiedQUICRoute
 }
 
 func cfPhysicalDial(ctx context.Context, network, address string) (net.Conn, error) {

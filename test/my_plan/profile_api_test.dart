@@ -57,7 +57,6 @@ void main() {
   final session = MyPlanSession(
     server: Uri.parse('https://panel.example'),
     username: 'alice',
-    userAccessToken: 'jwt-token',
     plan: null,
   );
 
@@ -112,7 +111,7 @@ void main() {
     final listed = await api.listProfiles(session);
     expect(listed.fromCache, isFalse);
     expect(listed.profiles.single.slug, 'default');
-    expect(adapter.requests.last.headers['Authorization'], 'Bearer jwt-token');
+    expect(adapter.requests.last.headers['Authorization'], isNull);
 
     final created = await api.createProfile(
       session,

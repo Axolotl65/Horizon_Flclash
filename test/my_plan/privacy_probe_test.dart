@@ -940,7 +940,6 @@ void main() {
     final session = MyPlanSession(
       server: Uri.parse('https://panel.example'),
       username: 'alice',
-      userAccessToken: 'tok',
       plan: null,
     );
 
@@ -1184,50 +1183,77 @@ void main() {
     );
   });
 
-  test('retry only the result read once with the original DNS query id', () async {
-    const leak = '[{"type":"dns","ip":"192.0.2.17","country":"cn"}]';
-    for (final first in <Object>[
-      (200, '[]'),
-      (503, ''),
-      const SocketException('unreachable'),
-      TimeoutException('timeout'),
+  test(
+    'retry only the result read once with the original DNS query id',
+    () async {
+      const leak = '[{"type":"dns","ip":"192.0.2.17","country":"cn"}]';
+      for (final first in <Object>[
+        (200, '[]'),
+        (200, '{"error":"No DNS servers found. Try again..."}'),
+        (503, ''),
+        const SocketException('unreachable'),
+        TimeoutException('timeout'),
+      ]) {
+        final triggered = <String>[];
+        final reads = <Uri>[];
+        final report = await defaultMyPlanBashWsDnsLeakCheck(
+          const Duration(seconds: 3),
+          trigger: (id) async {
+            triggered.add(id);
+            return [null];
+          },
+          readResult: (url) async {
+            reads.add(url);
+            if (reads.length > 1) return (200, leak);
+            if (first is Exception) throw first;
+            return first as (int, String);
+          },
+        );
+        expect(reads, hasLength(2));
+        expect(reads.first, reads.last);
+        expect(reads.first.pathSegments.last, triggered.single);
+        expect(triggered.single, matches(r'^[0-9a-f]{16}$'));
+        expect(report?.status, PrivacyProbeStatus.fail);
+      }
+    },
+  );
+
+  test('persistent service errors stop after the second read', () async {
+    for (final (response, reason) in <(Object, String)>[
+      ((503, ''), 'HTTP 503'),
+      (TimeoutException('private diagnostic'), '超时'),
+      ((200, '{"error":"No DNS servers found. Try again..."}'), '未观测到解析器记录'),
     ]) {
-      final triggered = <String>[];
-      final reads = <Uri>[];
+      var reads = 0;
       final report = await defaultMyPlanBashWsDnsLeakCheck(
         const Duration(seconds: 3),
-        trigger: (id) async {
-          triggered.add(id);
-          return [null];
-        },
-        readResult: (url) async {
-          reads.add(url);
-          if (reads.length > 1) return (200, leak);
-          if (first is Exception) throw first;
-          return first as (int, String);
+        trigger: (_) async => [null],
+        readResult: (_) async {
+          reads++;
+          if (response is Exception) throw response;
+          return response as (int, String);
         },
       );
-      expect(reads, hasLength(2));
-      expect(reads.first, reads.last);
-      expect(reads.first.pathSegments.last, triggered.single);
-      expect(report?.status, PrivacyProbeStatus.fail);
+      expect(reads, 2);
+      expect(report?.status, PrivacyProbeStatus.warn);
+      expect(report?.summary, contains(reason));
+      expect(report?.summary, isNot(contains('private diagnostic')));
     }
   });
 
-  test('persistent service errors stop after the second read', () async {
-    var reads = 0;
-    final report = await defaultMyPlanBashWsDnsLeakCheck(
-      const Duration(seconds: 3),
-      trigger: (_) async => [null],
-      readResult: (_) async {
-        reads++;
-        return (503, '');
-      },
-    );
-    expect(reads, 2);
-    expect(report?.status, PrivacyProbeStatus.warn);
-    expect(report?.summary, contains('HTTP 503'));
-  });
+  test(
+    'a failed trigger connection still reads authoritative DNS records',
+    () async {
+      final report = await defaultMyPlanBashWsDnsLeakCheck(
+        const Duration(seconds: 3),
+        trigger: (_) async => throw const HandshakeException('probe name'),
+        readResult: (_) async =>
+            (200, '[{"type":"dns","ip":"192.0.2.17","country":"sg"}]'),
+      );
+      expect(report?.status, PrivacyProbeStatus.pass);
+      expect(report?.resolvers.single.country.toUpperCase(), 'SG');
+    },
+  );
 
   test('a resolver sighting, TLS, format or client error is final', () async {
     const leak = '[{"type":"dns","ip":"192.0.2.17","country":"cn"}]';

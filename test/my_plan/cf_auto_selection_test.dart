@@ -8,9 +8,11 @@ import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/my_plan/cf_auto_probe.dart';
 import 'package:fl_clash/my_plan/cf_auto_quality.dart';
 import 'package:fl_clash/my_plan/cf_auto_selection.dart';
+import 'package:fl_clash/my_plan/cf_download_history.dart';
 import 'package:fl_clash/my_plan/cf_optimizer.dart';
 import 'package:fl_clash/my_plan/cf_optimizer_sheet.dart';
 import 'package:fl_clash/my_plan/cf_selection.dart';
+import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/my_plan/models.dart' show MyPlanSession;
 import 'package:fl_clash/my_plan/port_state.dart';
 import 'package:fl_clash/my_plan/state.dart';
@@ -18,6 +20,7 @@ import 'package:fl_clash/my_plan/subscription_sync.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/ui.dart' show Scaffold;
 import 'package:flutter/widgets.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -60,11 +63,53 @@ const _proxy = <String, dynamic>{
 };
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   final plan = cfPlans([_proxy]).values.single;
   setUp(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('fl_clash/cf_path'),
+          (_) async => null,
+        );
     SharedPreferences.setMockInitialValues({});
     MyPlanCfHeaderCache.instance.clearMemory();
   });
+
+  testWidgets(
+    'rule catch-all follows Final while managed global follows PROXY',
+    (tester) async {
+      await useAppPaths(Directory.systemTemp);
+      final container = ProviderContainer(
+        overrides: [
+          myPlanManagedActiveProvider.overrideWithValue(true),
+          groupsProvider.overrideWithBuild(
+            (_, _) => const [
+              Group(
+                name: 'Final',
+                type: GroupType.Selector,
+                now: 'special',
+                all: [Proxy(name: 'special', type: 'Selector')],
+              ),
+              Group(
+                name: 'special',
+                type: GroupType.Selector,
+                now: 'special-edge',
+              ),
+              Group(
+                name: 'PROXY',
+                type: GroupType.Selector,
+                now: 'default-edge',
+              ),
+            ],
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      expect(container.read(cfSelectionRouteProvider).name, 'special-edge');
+      container.read(horizonModeProvider.notifier).select(Mode.global);
+      expect(container.read(cfSelectionRouteProvider).name, 'default-edge');
+    },
+  );
 
   testWidgets('keep recent samples on same-route refresh, discard on switch', (
     tester,
@@ -85,7 +130,6 @@ void main() {
           MyPlanSession(
             server: Uri.parse('https://panel.example.test'),
             username: name,
-            userAccessToken: '',
             plan: null,
           ),
         );
@@ -145,6 +189,147 @@ void main() {
       greaterThan(route.epoch),
     );
     expect(container.read(cfCandidateHistoryProvider), isNot(same(switched)));
+  });
+
+  testWidgets('applied refresh keeps eligible edge hints only', (tester) async {
+    await useAppPaths(Directory.systemTemp);
+    final profile = Profile.normal(url: 'https://panel.example.test/sub');
+    MyPlanAppliedSubscription? applied = (profileId: profile.id, version: 'v1');
+    final container = ProviderContainer(
+      overrides: [
+        currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
+        profilesProvider.overrideWith(() => TestProfiles([profile])),
+        localIpProvider.overrideWithBuild((_, _) => '192.0.2.1'),
+        myPlanAppliedSubscriptionProvider.overrideWith((_) => applied),
+      ],
+    );
+    addTearDown(container.dispose);
+    void apply(String? version) {
+      applied = version == null
+          ? null
+          : (profileId: profile.id, version: version);
+      container.invalidate(myPlanAppliedSubscriptionProvider);
+    }
+
+    Map endpoint(
+      String name,
+      int revision, {
+      int up = 1,
+      int down = 1,
+      String path = '/path',
+      String server = 'up.example',
+    }) => {
+      ..._proxy,
+      'name': name,
+      'server': server,
+      'xhttp-opts': {..._proxy['xhttp-opts'] as Map, 'path': path},
+      'x-horizon-cf': {
+        ..._proxy['x-horizon-cf'] as Map,
+        'plan': 'node/plan',
+        'revision': revision,
+        'endpoints': {
+          'upload': {'id': 'plan/upload', 'revision': up},
+          'download': {'id': 'plan/download', 'revision': down},
+        },
+      },
+    };
+    final first = cfPlans([endpoint('old', 1)]).values.single;
+    final history = container.read(cfCandidateHistoryProvider);
+    final now = DateTime.now();
+    const ip = '198.51.100.4', other = '198.51.100.2';
+    final round = CfObservationRound(first, now);
+    round.edge.add((
+      download: false,
+      sample: {
+        'ip': ip,
+        'protocol': 'h3',
+        'actualProtocol': 'h3',
+        'successCount': 2,
+      },
+    ));
+    round.chain.add({
+      'upload': other,
+      'download': other,
+      'uploadProtocol': 'h2',
+      'outcome': 'complete',
+      'bytes': 4096,
+      'maxGapMs': 0,
+    });
+    history.downloads.save(round);
+    history.remember(first, CfProbeDirection.upload, false, [
+      const MyPlanCfProbeResult(
+        ip: ip,
+        cidr: 'test',
+        reachable: true,
+        probeCount: 2,
+      ),
+    ]);
+    apply(null);
+    expect(
+      container.read(cfCandidateHistoryProvider).downloads.recent(now),
+      isEmpty,
+    );
+    apply('v2');
+    final after = container.read(cfCandidateHistoryProvider);
+    expect(after, isNot(same(history)));
+    expect(after.downloads.recent(now).single.chain, isEmpty);
+    final updated = endpoint('new', 2, down: 2);
+    final next = cfPlans([updated]).values.single;
+    expect(
+      matchesCfChoice(
+        updated,
+        first,
+        cfChoice(profile.id, first, CfMode.auto, null),
+      ),
+      isFalse,
+    );
+    String leading(CfPlan p, {String proto = 'h3', bool download = false}) =>
+        after.downloads
+            .screenOrder(
+              p,
+              download,
+              [proto],
+              const [other, '198.51.100.3', ip],
+              now,
+            )
+            .first;
+    expect(leading(next), ip);
+    expect(leading(next, download: true), other);
+    expect(leading(cfPlans([endpoint('new', 2, up: 2)]).values.single), other);
+    expect(
+      leading(cfPlans([endpoint('new', 2, path: '/other')]).values.single),
+      other,
+    );
+    expect(
+      leading(
+        cfPlans([endpoint('new', 2, server: 'alt.example')]).values.single,
+      ),
+      other,
+    );
+    expect(
+      leading(
+        cfPlans([endpoint('new', 2, down: 3)]).values.single,
+        proto: 'h2',
+      ),
+      isNot(ip),
+    );
+    expect(
+      after.downloads.screenOrder(next, false, ['h3'], const [other], now),
+      [other],
+    );
+    expect(
+      after
+          .sample(
+            plan: next,
+            direction: CfProbeDirection.upload,
+            ipv6: false,
+            count: 1,
+            customCidrs: const ['198.51.100.0/24'],
+          )
+          .single
+          .cidr,
+      '近期优选',
+    );
   });
 
   testWidgets('recheck the selected plan immediately before writing', (
@@ -288,6 +473,9 @@ void main() {
     'slow',
     'preflight',
     'healthy-domain',
+    'managed-first',
+    'pinned',
+    'first-direct-down',
     'only-url',
     'direct-down',
     'changed-address',
@@ -296,9 +484,19 @@ void main() {
       tester,
     ) async {
       await useAppPaths(Directory.systemTemp);
+      final managed = change == 'managed-first';
       final profile = Profile.normal(
-        url: 'https://panel.example.test/sub',
+        url: managed
+            ? 'https://panel.example.test/api/v1/connect/profiles/device/mihomo'
+            : 'https://panel.example.test/sub',
       ).copyWith(currentGroupName: 'browse');
+      if (managed) {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+              const MethodChannel('fl_clash/cf_path'),
+              (_) async => {'epoch': 1, 'unmetered': true},
+            );
+      }
       final id = profile.id;
       await MyPlanCfHeaderCache.instance.save(
         profileId: id,
@@ -332,11 +530,12 @@ void main() {
         await budget.start(DateTime.now().subtract(const Duration(days: 2)));
       }
       final core = _Core();
-      var evidence = !degraded && change != 'healthy-domain';
+      var evidence = !degraded && change != 'healthy-domain' && !managed;
       when(() => core.cfQuality(any(), any())).thenAnswer(
         (_) async => {
           if (evidence) 'edge': true,
-          if (change == 'direct-down') 'DIRECT': true,
+          if (change == 'direct-down' || change == 'first-direct-down')
+            'DIRECT': true,
         },
       );
       const url = 'https://probe.example.test';
@@ -387,6 +586,8 @@ void main() {
           upload: null,
           download: null,
           uploadCandidates: any(named: 'uploadCandidates'),
+          bodyBudget: any(named: 'bodyBudget'),
+          largeFirstTrial: any(named: 'largeFirstTrial'),
           downloadCandidates: any(named: 'downloadCandidates'),
           customCidrs: any(named: 'customCidrs'),
           url: 'https://speed.cloudflare.com/__down?bytes=4096',
@@ -396,6 +597,7 @@ void main() {
         trials.add(invocation);
         return <String, dynamic>{
           'samples': samples,
+          'bytes': 4096,
           'accepted': true,
           'downloadVerified': false,
           'upload': '192.0.2.31',
@@ -404,10 +606,17 @@ void main() {
       });
       final pending = Completer<void>();
       var calls = 0;
+      MyPlanAppliedSubscription? receipt = managed
+          ? null
+          : (profileId: id, version: 'v1');
       final container = ProviderContainer(
         overrides: [
           currentProfileIdProvider.overrideWithBuild((_, _) => id),
           profilesProvider.overrideWith(() => TestProfiles([profile])),
+          myPlanManagedActiveProvider.overrideWithValue(managed),
+          localIpProvider.overrideWithBuild(
+            (_, _) => change == 'healthy-domain' ? null : '192.0.2.1',
+          ),
           isStartProvider.overrideWithValue(true),
           suspendProvider.overrideWithValue(false),
           groupsProvider.overrideWithBuild(
@@ -420,10 +629,7 @@ void main() {
           ),
           coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
           safeModeProvider.overrideWithValue(false),
-          myPlanAppliedSubscriptionProvider.overrideWithValue((
-            profileId: id,
-            version: 'v1',
-          )),
+          myPlanAppliedSubscriptionProvider.overrideWith((_) => receipt),
           cfAutoSweepProvider.overrideWithValue((
             screen,
             snapshot,
@@ -431,6 +637,8 @@ void main() {
             cidrs,
             dualStack,
             count,
+            body,
+            round,
           ) async {
             expectSync(
               screen.target,
@@ -451,6 +659,14 @@ void main() {
             .read(myPlanPortSettingsProvider.notifier)
             .update((s) => s.withCfChoice(prior));
       }
+      if (change == 'pinned') {
+        container
+            .read(myPlanPortSettingsProvider.notifier)
+            .update(
+              (s) =>
+                  s.withCfChoice(cfChoice(id, plan, CfMode.fixed, currentIp)),
+            );
+      }
       final visible = container.read(appVisibleProvider.notifier);
       visible.shown = false;
       registerCfAutoSelection(container);
@@ -465,14 +681,37 @@ void main() {
         await tester.pump(const Duration(seconds: 2));
       }
 
-      await switchTo(Mode.direct);
-      expect(container.read(cfSelectionRouteProvider).name, isNull);
-      expect(calls, 0);
-      await switchTo(Mode.global);
-      expect(container.read(cfSelectionRouteProvider).name, 'DIRECT');
-      expect(calls, 0);
-      await switchTo(Mode.rule);
+      if (managed) {
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+        expect(calls, 0);
+        expect(budget.lastAttempt, isNull);
+        final work = container.read(cfSelectionSessionProvider);
+        work.manual = true;
+        receipt = (profileId: id, version: 'v1');
+        container.invalidate(myPlanAppliedSubscriptionProvider);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+        expect(calls, 0);
+        expect(budget.lastAttempt, isNull);
+        work.manual = false;
+        await tester.pump();
+      } else {
+        await switchTo(Mode.direct);
+        expect(container.read(cfSelectionRouteProvider).name, isNull);
+        expect(calls, 0);
+        await switchTo(Mode.global);
+        expect(container.read(cfSelectionRouteProvider).name, 'DIRECT');
+        expect(calls, 0);
+        await switchTo(Mode.rule);
+      }
       expect(container.read(cfSelectionRouteProvider).name, 'edge');
+      if (change == 'pinned' || change == 'first-direct-down') {
+        expect(calls, 0);
+        expect(budget.lastAttempt, isNull);
+        verifyNever(() => core.getProxyDefinition('edge'));
+        return;
+      }
       if (change == 'preflight') {
         await switchTo(Mode.direct);
         preflight.complete();
@@ -502,7 +741,38 @@ void main() {
         expect(find.textContaining('已应用优选 IP'), findsNothing);
         verifyNever(() => core.testDelay(any(), verifyHttps: true));
         expect(calls, 0);
-        expect(budget.due(DateTime.now(), degraded: true), isTrue);
+        expect(budget.lastAttempt, isNull);
+        container.read(localIpProvider.notifier).value = '192.0.2.1';
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+      }
+      if (managed || change == 'healthy-domain') {
+        expect(calls, 1);
+        expect(container.read(cfActivityProvider)?.message, contains('首次自动优选'));
+        expect(budget.lastAttempt, isNotNull);
+        pending.complete();
+        await tester.pump();
+        expect(calls, 2);
+        final large = managed && Platform.isMacOS;
+        expect(trials.single.namedArguments[#largeFirstTrial], large);
+        expect(
+          trials.single.namedArguments[#bodyBudget],
+          large ? 25000000 : 448 * 1024,
+        );
+        verifyNever(() => core.testDelay(any(), verifyHttps: true));
+        expect(
+          container.read(myPlanPortSettingsProvider).choiceFor(id, plan),
+          isNull,
+        );
+        // Re-entering on a healthy route after cooldown does not repeat the first trial.
+        await budget.start(DateTime.now().subtract(const Duration(days: 2)));
+        visible.shown = false;
+        await tester.pump();
+        visible.shown = true;
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+        expect(calls, 2);
+        expect(trials, hasLength(1));
         return;
       }
       if (degraded) {
@@ -573,7 +843,11 @@ void main() {
           Group(name: 'PROXY', type: GroupType.Selector, now: 'DIRECT'),
         ];
       } else {
-        container.read(routeTrackerProvider.notifier).bumpHostEpoch();
+        if (Platform.isMacOS) {
+          container.read(localIpProvider.notifier).value = '192.0.2.2';
+        } else {
+          container.read(routeTrackerProvider.notifier).bumpHostEpoch();
+        }
       }
       await tester.pump();
       pending.complete();

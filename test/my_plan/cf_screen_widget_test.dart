@@ -1,6 +1,12 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:fl_clash/core/controller.dart';
+import 'package:fl_clash/core/interface.dart';
+import 'package:fl_clash/core/method.dart';
+import 'package:fl_clash/core/spill.dart';
+import 'package:fl_clash/my_plan/cf_screen.dart';
+import 'package:fl_clash/my_plan/cf_snapshot.dart';
 import 'package:fl_clash/my_plan/cf_auto_probe.dart';
 import 'package:fl_clash/my_plan/cf_optimizer.dart';
 import 'package:fl_clash/my_plan/cf_settings.dart';
@@ -15,6 +21,39 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../helpers/test_app.dart';
 
+class _ManualSweep extends CoreHandlerInterface {
+  late Map request;
+
+  @override
+  Future<Object?> invokeMethod({
+    required CoreMethod method,
+    Object? arguments,
+    Duration? timeout,
+    CoreResultModel? model,
+  }) async {
+    expect(method, CoreMethod.cfSweep);
+    request = arguments as Map;
+    return {
+      'results': [
+        for (final protocol in ['h3', 'h2'])
+          {
+            'ip': protocol == 'h3' ? '192.0.2.3' : '192.0.2.2',
+            'protocol': 'h3',
+            'actualProtocol': protocol,
+            'successCount': 2,
+            'probeCount': 2,
+            'ttfbMs': 42,
+            'colo': 'NRT',
+            'h3Ok': true,
+          },
+      ],
+    };
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 const _output = String.fromEnvironment('CF_SCREENSHOTS');
 const _font = String.fromEnvironment('CF_FONT');
 final _boundary = GlobalKey();
@@ -24,6 +63,7 @@ const CfPlan _plan = (
   revision: 1,
   split: false,
   server: 'edge.example.org',
+  endpoints: null,
   downloadServer: null,
   upload: (sni: 'edge.example.org', host: 'edge.example.org', port: 443),
   download: (sni: 'edge.example.org', host: 'edge.example.org', port: 443),
@@ -192,6 +232,161 @@ void main() {
         findsNothing,
       );
       expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'managed and legacy screens probe one selected protocol and reject downgrades',
+    (tester) async {
+      final api = _ManualSweep();
+      CoreController.test(api);
+      addTearDown(CoreController.resetInstance);
+      final managedScreens = CfScreen.directions(_plan, {
+        'x-horizon-cf': {'transport': 'auto'},
+        'alpn': ['h2'],
+        'xhttp-opts': {'mode': 'packet-up'},
+      }, null);
+      Future<void> showManaged(List<Map> addresses) => _show(
+        tester,
+        MyPlanCfSpeedtestPage(
+          plans: const [_plan],
+          key: const Key('managed'),
+          screens: managedScreens,
+          snapshot: CfSnapshot.fromConfig({
+            'x-horizon-cf-candidates': {
+              'revision': 'r1',
+              'addresses': addresses,
+            },
+          }),
+          settings: const CfOptimizerSettings(),
+          issue: () => null,
+        ),
+        width: 320,
+      );
+      await showManaged([
+        {'ip': '192.0.2.3', 'expires_at': '2099-01-01T00:00:00Z'},
+        {'ip': '192.0.2.4', 'expires_at': '2020-01-01T00:00:00Z'},
+      ]);
+      expect(find.text('边缘初筛'), findsOneWidget);
+      expect(find.textContaining('代理复核自动选择协议'), findsOneWidget);
+      await tester.tap(find.text('开始扫描'));
+      await tester.pumpAndSettle();
+      expect(api.request['protocols'], ['h3']);
+      expect(api.request['enableH3Probe'], true);
+      expect(api.request['enableDownload'], false);
+      expect(find.textContaining('H3 42 ms NRT'), findsOneWidget);
+      expect(api.request['candidateIps'], ['192.0.2.3']);
+      await _capture(tester, 'managed-h3');
+      await showManaged([
+        {'ip': '192.0.2.3', 'expires_at': '2020-01-01T00:00:00Z'},
+      ]);
+      await tester.tap(find.text('复测'));
+      await tester.pumpAndSettle();
+      expect(api.request['candidateIps'], isEmpty);
+      expect(find.text('192.0.2.3'), findsNothing);
+      await showManaged([]);
+      await tester.tap(find.text('H2'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('H3 42 ms NRT'), findsNothing);
+      await tester.tap(find.text('开始扫描'));
+      await tester.pumpAndSettle();
+      expect(api.request['protocols'], ['h2']);
+      expect(api.request['enableH3Probe'], false);
+      expect(api.request['candidateIps'], isEmpty);
+      await tester.tap(find.text('网段扫描'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('开始扫描'));
+      await tester.pumpAndSettle();
+      expect(api.request.containsKey('candidateIps'), isFalse);
+      expect(tester.takeException(), isNull);
+
+      final plan = (
+        name: _plan.name,
+        plan: _plan.plan,
+        revision: 1,
+        split: true,
+        server: _plan.server,
+        endpoints: null,
+        downloadServer: 'down.example.org',
+        upload: _plan.upload,
+        download: (
+          sni: 'down.example.org',
+          host: 'down.example.org',
+          port: 8443,
+        ),
+      );
+      final screens = CfScreen.directions(plan, {
+        'x-horizon-cf': {},
+        'alpn': ['h2'],
+        'xhttp-opts': {
+          'download-settings': {
+            'alpn': ['h3'],
+          },
+        },
+      }, null);
+      await _show(
+        tester,
+        MyPlanCfSpeedtestPage(
+          plans: [plan],
+          screens: screens,
+          settings: const CfOptimizerSettings(),
+          issue: () => null,
+        ),
+      );
+      Future<void> tap(String text) async {
+        await tester.tap(find.text(text));
+        await tester.pumpAndSettle();
+      }
+
+      await _capture(tester, 'protocol-auto');
+      await tap('H3');
+      expect(
+        find.byKey(const Key('cf_speedtest_download_toggle')),
+        findsNothing,
+      );
+      await tap('开始扫描');
+      expect(api.request['protocols'], ['h3']);
+      expect(api.request['enableH3Probe'], true);
+      expect(api.request['sni'], 'down.example.org');
+      expect(api.request.containsKey('candidateIps'), isFalse);
+      expect(api.request['port'], 8443);
+      expect(api.request['enableDownload'], false);
+      expect(find.text('192.0.2.2'), findsNothing);
+      expect(find.textContaining('H3 42 ms NRT'), findsOneWidget);
+      await _capture(tester, 'protocol-h3');
+      await tap('复测');
+      expect(api.request['candidateIps'], ['192.0.2.3']);
+      await tap('H2');
+      expect(find.text('192.0.2.3'), findsNothing);
+      await tap('开始扫描');
+      expect(api.request['protocols'], ['h2']);
+      expect(api.request['sni'], 'edge.example.org');
+      await tap('自动');
+      await tap('开始扫描');
+      expect(api.request.containsKey('protocols'), isFalse);
+      expect(api.request['enableDownload'], isTrue);
+      await _show(
+        tester,
+        MyPlanCfSpeedtestPage(
+          key: const Key('single-protocol'),
+          plans: [_plan, plan],
+          initialPlan: plan,
+          defaultRoute: 'Direct choice',
+          screens: [
+            CfScreen(_plan, _plan.upload!, null, const ['h3'], null, false),
+            screens.first,
+          ],
+          settings: const CfOptimizerSettings(),
+          issue: () => null,
+        ),
+        width: 1600,
+        dark: true,
+      );
+      expect(find.text('H3'), findsNothing);
+      expect(find.textContaining('订阅仅提供 H2'), findsOneWidget);
+      expect(find.textContaining('默认线路仍为 Direct choice'), findsOneWidget);
+      expect(find.byKey(const Key('cf_speedtest_plan')), findsOneWidget);
+      expect(find.text('H2'), findsOneWidget);
+      await _capture(tester, 'protocol-single');
     },
   );
   testWidgets(

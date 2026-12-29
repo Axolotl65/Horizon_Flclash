@@ -11,7 +11,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'connect_entry.dart';
-import 'managed_dashboard.dart';
 import 'managed_surface.dart';
 
 const _classicKey = 'subscription.guide.skipped';
@@ -25,7 +24,9 @@ class ConnectHome extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (ref.watch(myPlanManagedActiveProvider)) return const ManagedDashboard();
+    if (ref.watch(myPlanManagedActiveProvider)) {
+      return const DashboardView(managed: true);
+    }
     if (ref.watch(safeModeProvider) ||
         ref.watch(profilesProvider.select((profiles) => profiles.isNotEmpty))) {
       return const DashboardView();

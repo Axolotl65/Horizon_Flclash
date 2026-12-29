@@ -123,7 +123,6 @@ Future<void> _connect(WidgetRef ref, ConnectIntent intent) async {
     final session = MyPlanSession(
       server: Uri.parse(grant.issuer),
       username: grant.username,
-      userAccessToken: '',
       plan: null,
       grant: grant,
     );

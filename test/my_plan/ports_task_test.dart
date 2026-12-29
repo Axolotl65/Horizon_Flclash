@@ -231,10 +231,32 @@ void main() {
     });
   });
 
+  test('safe mode never reapplies live ports or changes core settings', () {
+    final setupAction = _RecordingSetupAction();
+    final container = ProviderContainer(
+      overrides: [
+        safeModeProvider.overrideWithValue(true),
+        setupActionProvider.overrideWith(() => setupAction),
+        profilesProvider.overrideWith(TestProfiles.new),
+      ],
+    );
+    addTearDown(container.dispose);
+    registerMyPlanListeners(container);
+    container
+        .read(myPlanPortSettingsProvider.notifier)
+        .update((state) => state.copyWith(ruleEnabled: true));
+    container
+        .read(patchClashConfigProvider.notifier)
+        .update((state) => state.copyWith(mode: Mode.global));
+    expect(setupAction.applyDebounceCalls, 0);
+    expect(setupAction.updateConfigDebounceCalls, 0);
+  });
+
   test('listeners trigger overlay rebuild and mode coercion only while rule port is enabled', () {
     final setupAction = _RecordingSetupAction();
     final container = ProviderContainer(
       overrides: [
+        safeModeProvider.overrideWithValue(false),
         setupActionProvider.overrideWith(() => setupAction),
         profilesProvider.overrideWith(TestProfiles.new),
       ],
@@ -476,6 +498,7 @@ void main() {
       final setupAction = _RecordingSetupAction();
       final container = ProviderContainer(
         overrides: [
+          safeModeProvider.overrideWithValue(false),
           setupActionProvider.overrideWith(() => setupAction),
           profilesProvider.overrideWith(TestProfiles.new),
         ],

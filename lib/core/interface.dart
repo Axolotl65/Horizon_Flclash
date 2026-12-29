@@ -292,6 +292,8 @@ abstract class CoreHandlerInterface {
   Future<Map<String, dynamic>> checkCfCandidate({
     required int profileId,
     List<String>? uploadCandidates,
+    int? bodyBudget,
+    bool? largeFirstTrial,
     List<String>? downloadCandidates,
     List<String> customCidrs = const [],
     required String name,
@@ -307,6 +309,8 @@ abstract class CoreHandlerInterface {
     arguments: {
       'profileId': profileId,
       'uploadCandidates': ?uploadCandidates,
+      'bodyBudget': ?bodyBudget,
+      'largeFirstTrial': ?largeFirstTrial,
       'downloadCandidates': ?downloadCandidates,
       'customCidrs': customCidrs,
       'name': name,

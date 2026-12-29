@@ -13,7 +13,6 @@ import '../helpers/test_profiles.dart';
 final _session = MyPlanSession(
   server: Uri.parse('https://example.invalid'),
   username: 'demo',
-  userAccessToken: 'test',
   plan: null,
 );
 

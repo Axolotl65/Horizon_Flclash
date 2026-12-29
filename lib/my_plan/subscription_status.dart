@@ -68,7 +68,8 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
     final group = !active
         ? null
         : switch (ref.watch(effectiveOutboundModeProvider)) {
-            Mode.global || Mode.rule => 'PROXY',
+            Mode.rule => ref.watch(ruleCatchAllGroupProvider),
+            Mode.global => 'PROXY',
             Mode.direct => null,
           };
     final route = group == null
@@ -93,7 +94,7 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
       'personal' => zh ? '个人方案' : 'Personal plan',
       _ => null,
     };
-    final protocol = tree?.effectiveDefaultProtocol;
+    final protocol = group == 'Final' ? null : tree?.effectiveDefaultProtocol;
     final metaParts = <String>[
       if (session.grant != null &&
           version.isNotEmpty &&
@@ -112,13 +113,18 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
           baseline!.appliedVersion.length == 64)
         '${zh ? '上次' : 'Prev'} #${baseline.appliedVersion.substring(0, 8)}',
     ];
-    final showRoute = running && route != null && route.isNotEmpty;
+    final showRoute = advanced && running && route != null && route.isNotEmpty;
     final detail = [
-      if (!running && route != null && route.isNotEmpty)
+      if (advanced && !running && route != null && route.isNotEmpty)
         zh ? '当前线路 $route' : 'Route $route',
       if (metaParts.isNotEmpty) metaParts.join(' / '),
     ];
-    final check = showRoute && group != null
+    final check =
+        running &&
+            group != null &&
+            route != null &&
+            route.isNotEmpty &&
+            !const {'DIRECT', 'REJECT', 'REJECT-DROP'}.contains(route)
         ? _RouteCheck(
             key: ValueKey((
               applied,

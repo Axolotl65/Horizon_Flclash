@@ -62,84 +62,8 @@ void main() {
   final session = MyPlanSession(
     server: Uri.parse('https://proxy.example'),
     username: 'alice',
-    userAccessToken: 'user-jwt',
     plan: null,
   );
-
-  test('login keeps the assigned plan summary and user access token', () async {
-    final adapter = _Adapter(
-      (_) => _jsonResponse({
-        'account': {'username': 'alice'},
-        'user_access_jwt': 'user-jwt',
-        'traffic_plan': {
-          'id': 'basic-300g',
-          'label': '300G 月套餐',
-          'period_quota_bytes': 322122547200,
-        },
-      }),
-    );
-    final api = MyPlanApi(Dio()..httpClientAdapter = adapter);
-    final cancelToken = CancelToken();
-    final loggedIn = await api.login(
-      server: Uri.parse('https://proxy.example'),
-      username: 'alice',
-      password: 'secret',
-      cancelToken: cancelToken,
-    );
-
-    expect(adapter.requests.single.method, 'POST');
-    expect(adapter.requests.single.uri.path, '/api/v1/auth/login');
-    expect(adapter.requests.single.headers['X-Client-Channel'], 'flclash');
-    expect(adapter.requests.single.cancelToken, cancelToken);
-    expect(loggedIn.username, 'alice');
-    expect(loggedIn.userAccessToken, 'user-jwt');
-    expect(loggedIn.plan?.id, 'basic-300g');
-    expect(loggedIn.plan?.periodQuotaBytes, 322122547200);
-  });
-
-  test(
-    'login uses browser_access_jwt for the dashboard when both tokens are returned',
-    () async {
-      final adapter = _Adapter(
-        (_) => _jsonResponse({
-          'account': {'username': 'alice'},
-          'browser_access_jwt': 'browser-jwt',
-          'user_access_jwt': 'user-jwt',
-          'traffic_plan': null,
-        }),
-      );
-      final api = MyPlanApi(Dio()..httpClientAdapter = adapter);
-      final loggedIn = await api.login(
-        server: Uri.parse('https://proxy.example'),
-        username: 'alice',
-        password: 'secret',
-      );
-      expect(
-        myPlanAuthOptions(loggedIn).headers?['Authorization'],
-        'Bearer browser-jwt',
-      );
-    },
-  );
-
-  test('browser-only login keeps the plan unset', () async {
-    final adapter = _Adapter(
-      (_) => _jsonResponse({
-        'account': {'username': 'alice'},
-          'browser_access_jwt': 'browser-jwt',
-        'traffic_plan': null,
-      }),
-    );
-    final api = MyPlanApi(Dio()..httpClientAdapter = adapter);
-
-    final loggedIn = await api.login(
-      server: Uri.parse('https://proxy.example'),
-      username: 'alice',
-      password: 'secret',
-    );
-
-    expect(loggedIn.plan, isNull);
-    expect(loggedIn.userAccessToken, 'browser-jwt');
-  });
 
   test('dashboard parses nodes, telemetry fields, and keeps missing quota null', () async {
     final adapter = _Adapter(
@@ -199,7 +123,7 @@ void main() {
     expect(adapter.requests.single.method, 'GET');
     expect(adapter.requests.single.uri.path, '/api/v1/user/dashboard');
     expect(adapter.requests.single.cancelToken, cancelToken);
-    expect(adapter.requests.single.headers['Authorization'], 'Bearer user-jwt');
+    expect(adapter.requests.single.headers['Authorization'], isNull);
     expect(dashboard.usage.periodUsedBillableBytes, 1024);
     expect(dashboard.usage.edgeRawBytes, 256);
     expect(dashboard.usage.edgeBillableBytes, 512);
@@ -424,25 +348,6 @@ void main() {
     }
   });
 
-  test('server address allows HTTPS and loopback HTTP only', () {
-    expect(
-      parseMyPlanServer(' https://proxy.example/ '),
-      Uri.parse('https://proxy.example'),
-    );
-    expect(
-      parseMyPlanServer('http://localhost:8000'),
-      Uri.parse('http://localhost:8000'),
-    );
-    for (final value in [
-      'http://proxy.example',
-      'https://alice@proxy.example',
-      'https://proxy.example/base',
-      'https://proxy.example/?token=x',
-    ]) {
-      expect(() => parseMyPlanServer(value), throwsFormatException);
-    }
-  });
-
   test('reads and updates extended Tier-1 smart routing contract', () async {
     Object? putPayload;
     final adapter = _Adapter((options) {
@@ -489,7 +394,7 @@ void main() {
     final api = MyPlanApi(Dio()..httpClientAdapter = adapter);
 
     final loaded = await api.smartRouting(session);
-    expect(adapter.requests.first.headers['Authorization'], 'Bearer user-jwt');
+    expect(adapter.requests.first.headers['Authorization'], isNull);
     expect(loaded.bypassManagedNodeIps, isTrue);
     expect(loaded.sshPort22Direct, isTrue);
     expect(loaded.directEntries, [
@@ -550,244 +455,6 @@ void main() {
     expect(updated.updatedAt, '2026-11-24T15:00:00Z');
   });
 
-  test('login parses optional 2FA metadata on direct AuthMeResponse', () async {
-    final adapter = _Adapter(
-      (_) => _jsonResponse({
-        'account': {'username': 'alice'},
-        'browser_access_jwt': 'browser-jwt',
-        'user_access_jwt': 'user-jwt',
-        'traffic_plan': null,
-        'totp_enabled': true,
-        'mfa_verified': true,
-        'access_policy': {'mode': 'standard'},
-      }),
-    );
-    final api = MyPlanApi(Dio()..httpClientAdapter = adapter);
-
-    final loggedIn = await api.login(
-      server: Uri.parse('https://proxy.example'),
-      username: 'alice',
-      password: 'secret',
-    );
-
-    expect(loggedIn.totpEnabled, isTrue);
-    expect(loggedIn.mfaVerified, isTrue);
-    expect(loggedIn.userAccessToken, 'browser-jwt');
-  });
-
-  test(
-    'login throws MyPlanMfaRequiredException when mfa_required is true and guards empty token',
-    () async {
-      final challengeAdapter = _Adapter(
-        (_) => _jsonResponse({
-          'mfa_required': true,
-          'mfa_challenge_token': 'challenge-secret-123',
-          'mfa_methods': ['totp', 'recovery_code'],
-        }),
-      );
-      final api = MyPlanApi(Dio()..httpClientAdapter = challengeAdapter);
-
-      MyPlanMfaRequiredException? caught;
-      try {
-        await api.login(
-          server: Uri.parse('https://proxy.example'),
-          username: 'alice',
-          password: 'secret',
-        );
-      } on MyPlanMfaRequiredException catch (error) {
-        caught = error;
-      }
-
-      expect(caught, isNotNull);
-      expect(caught!.challenge.server, Uri.parse('https://proxy.example'));
-      expect(caught.challenge.username, 'alice');
-      expect(caught.challenge.challengeToken, 'challenge-secret-123');
-      expect(caught.challenge.methods, ['totp', 'recovery_code']);
-      expect(caught.toString(), isNot(contains('challenge-secret-123')));
-      expect(
-        caught.challenge.toString(),
-        isNot(contains('challenge-secret-123')),
-      );
-
-      for (final badBody in [
-        {'mfa_required': true},
-        {'mfa_required': true, 'mfa_challenge_token': ''},
-        {'mfa_required': true, 'mfa_challenge_token': null},
-      ]) {
-        final badApi = MyPlanApi(
-          Dio()..httpClientAdapter = _Adapter((_) => _jsonResponse(badBody)),
-        );
-        await expectLater(
-          badApi.login(
-            server: Uri.parse('https://proxy.example'),
-            username: 'alice',
-            password: 'secret',
-          ),
-          throwsFormatException,
-        );
-      }
-    },
-  );
-
-  test('verifyTwoFactorLogin sends exact payload and parses MyPlanSession', () async {
-    final adapter = _Adapter(
-      (_) => _jsonResponse({
-        'account': {'username': 'alice'},
-        'browser_access_jwt': 'browser-2fa-jwt',
-        'user_access_jwt': 'user-2fa-jwt',
-        'traffic_plan': {
-          'id': 'pro-1t',
-          'label': '1T 套餐',
-          'period_quota_bytes': 1099511627776,
-        },
-        'totp_enabled': true,
-        'mfa_verified': true,
-      }),
-    );
-    final api = MyPlanApi(Dio()..httpClientAdapter = adapter);
-    final cancelToken = CancelToken();
-
-    final loggedIn = await api.verifyTwoFactorLogin(
-      server: Uri.parse('https://proxy.example'),
-      challengeToken: 'mfa-tok-1',
-      code: '123456',
-      cancelToken: cancelToken,
-    );
-
-    expect(adapter.requests.single.method, 'POST');
-    expect(adapter.requests.single.uri.path, '/api/v1/auth/login/2fa');
-    expect(adapter.requests.single.cancelToken, cancelToken);
-    expect(adapter.requests.single.data, {
-      'mfa_challenge_token': 'mfa-tok-1',
-      'code': '123456',
-    });
-    expect(loggedIn.username, 'alice');
-    expect(loggedIn.userAccessToken, 'browser-2fa-jwt');
-    expect(loggedIn.plan?.id, 'pro-1t');
-    expect(loggedIn.totpEnabled, isTrue);
-    expect(loggedIn.mfaVerified, isTrue);
-  });
-
-  test('verifyTwoFactorLogin classifies 401, 429, and server/network failures safely', () async {
-    Future<MyPlanAuthException> captureAuthError({
-      required int statusCode,
-      required Object body,
-    }) async {
-      final adapter = _ErrorAdapter(
-        (options) => DioException(
-          requestOptions: options,
-          type: DioExceptionType.badResponse,
-          response: Response<Object?>(
-            requestOptions: options,
-            statusCode: statusCode,
-            data: body,
-          ),
-        ),
-      );
-      final api = MyPlanApi(Dio()..httpClientAdapter = adapter);
-      try {
-        await api.verifyTwoFactorLogin(
-          server: Uri.parse('https://proxy.example'),
-          challengeToken: 'secret-challenge-token',
-          code: '999999',
-        );
-        fail('Expected MyPlanAuthException');
-      } on MyPlanAuthException catch (error) {
-        expect(error.toString(), isNot(contains('secret-challenge-token')));
-        expect(error.toString(), isNot(contains('999999')));
-        return error;
-      }
-    }
-
-    final invalidCodeError = await captureAuthError(
-      statusCode: 401,
-      body: {'error': 'totp_auth_failed'},
-    );
-    expect(invalidCodeError.kind, MyPlanAuthFailureKind.invalidTotpCode);
-    expect(invalidCodeError.errorCode, 'totp_auth_failed');
-    expect(invalidCodeError.statusCode, 401);
-
-    final malformedCodeError = await captureAuthError(
-      statusCode: 400,
-      body: {'error': 'invalid_totp_code'},
-    );
-    expect(malformedCodeError.kind, MyPlanAuthFailureKind.invalidTotpCode);
-    expect(malformedCodeError.errorCode, 'invalid_totp_code');
-    expect(malformedCodeError.statusCode, 400);
-
-    final expiredChallengeError = await captureAuthError(
-      statusCode: 401,
-      body: {'error': 'unauthorized'},
-    );
-    expect(expiredChallengeError.kind, MyPlanAuthFailureKind.invalidTotpCode);
-    expect(expiredChallengeError.errorCode, 'unauthorized');
-
-    final rateLimitedError = await captureAuthError(
-      statusCode: 429,
-      body: {'error': 'totp_rate_limited'},
-    );
-    expect(rateLimitedError.kind, MyPlanAuthFailureKind.rateLimited);
-    expect(rateLimitedError.errorCode, 'totp_rate_limited');
-    expect(rateLimitedError.statusCode, 429);
-
-    final serverError = await captureAuthError(
-      statusCode: 503,
-      body: {'error': 'service_unavailable'},
-    );
-    expect(serverError.kind, MyPlanAuthFailureKind.networkOrServer);
-    expect(serverError.statusCode, 503);
-
-    final networkApi = MyPlanApi(
-      Dio()
-        ..httpClientAdapter = _ErrorAdapter(
-          (options) => DioException(
-            requestOptions: options,
-            type: DioExceptionType.connectionError,
-          ),
-        ),
-    );
-    await expectLater(
-      networkApi.verifyTwoFactorLogin(
-        server: Uri.parse('https://proxy.example'),
-        challengeToken: 'tok',
-        code: '123456',
-      ),
-      throwsA(
-        isA<MyPlanAuthException>().having(
-          (e) => e.kind,
-          'kind',
-          MyPlanAuthFailureKind.networkOrServer,
-        ),
-      ),
-    );
-  });
-
-  test('login preserves DioException on HTTP 401 without 2FA', () async {
-    final api = MyPlanApi(
-      Dio()
-        ..httpClientAdapter = _ErrorAdapter(
-          (options) => DioException(
-            requestOptions: options,
-            type: DioExceptionType.badResponse,
-            response: Response<Object?>(
-              requestOptions: options,
-              statusCode: 401,
-              data: {'error': 'invalid_credentials'},
-            ),
-          ),
-        ),
-    );
-
-    await expectLater(
-      api.login(
-        server: Uri.parse('https://proxy.example'),
-        username: 'alice',
-        password: 'wrong',
-      ),
-      throwsA(isA<DioException>()),
-    );
-  });
-
   test('versioned edits send one PATCH and read the returned intent', () async {
     const exit = {'kind': 'managed', 'id': 'home', 'fallbacks': []};
     final adapter = _Adapter((options) => ResponseBody.fromString(
@@ -806,7 +473,6 @@ void main() {
     final session = MyPlanSession(
       server: Uri.parse('https://panel.example.test'),
       username: 'alice',
-      userAccessToken: '',
       plan: null,
     );
     final current = MyPlanRoutingTree.fromJson({
@@ -828,7 +494,6 @@ void main() {
     final session = MyPlanSession(
       server: Uri.parse('https://panel.example.test'),
       username: 'alice',
-      userAccessToken: '',
       plan: null,
     );
     await expectLater(api.routingTree(session), throwsFormatException);
@@ -901,7 +566,6 @@ void main() {
     final session = MyPlanSession(
       server: Uri.parse('https://panel.example'),
       username: 'alice',
-      userAccessToken: 'tok-ext',
       plan: null,
     );
 

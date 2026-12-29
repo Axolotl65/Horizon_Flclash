@@ -28,21 +28,23 @@ class _RouteComposerState extends State<_RouteComposer> {
   RouteDraft get draft => widget.draft;
   MyPlanRoutingTree get tree => widget.tree;
   RoutePreferences get prefs => tree.preferences!;
-  String get scene => prefs.editable(draft.scene)
+  bool editable(String id) =>
+      (id != 'Final' || widget.advanced) && prefs.editable(id);
+  String get scene => editable(draft.scene)
       ? draft.scene
       : prefs.editable('Default')
       ? 'Default'
-      : prefs.resolved.keys.where(prefs.editable).firstOrNull ?? 'Default';
+      : prefs.resolved.keys.where(editable).firstOrNull ?? 'Default';
   RouteFields get choice => draft.preview(prefs, scene);
   RouteFields get intent => draft.intent(prefs, scene);
   bool saving = false;
   String? error;
   bool sources = false;
   bool selecting = false;
-  final panel = GlobalKey();
-  final anchors = List.generate(3, (_) => GlobalKey());
-  String title(String id) =>
-      id == 'Default' ? '默认线路' : formatMyPlanSceneLabel(id, isZh: true);
+  bool details = false;
+  String title(String id) => id == 'Default'
+      ? myPlanRoutingStrings(context).defaultOutboundTitle
+      : formatMyPlanSceneLabel(id, isZh: myPlanRoutingStrings(context).isZh);
   bool get conflict =>
       draft.base != null &&
       (draft.base!.revision != prefs.revision ||
@@ -137,17 +139,13 @@ class _RouteComposerState extends State<_RouteComposer> {
         : formatMyPlanProtocolLabel(value['protocol'] as String? ?? '');
   }
 
-  String summary(String id) {
-    final state = draft.preview(prefs, id);
-    return switch (state['action']) {
-      'direct' => '直连',
-      'reject' => '拦截',
-      _ => [
-        routePartLabel(tree, routeFields(state['entry'])),
-        routePartLabel(tree, routeFields(state['exit'])),
-      ].join(' → '),
-    };
-  }
+  String summary(String id) => basicRouteSummary(
+    tree,
+    id,
+    draft.preview(prefs, id),
+    draft.intent(prefs, id),
+    zh: myPlanRoutingStrings(context).isZh,
+  );
 
   Widget item(
     String id,
@@ -155,7 +153,6 @@ class _RouteComposerState extends State<_RouteComposer> {
     VoidCallback onTap, {
     bool selected = false,
     String? detail,
-    GlobalKey? anchor,
     bool dirty = false,
   }) {
     final colors = context.colorScheme;
@@ -169,7 +166,6 @@ class _RouteComposerState extends State<_RouteComposer> {
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       onPressed: saving ? null : onTap,
       child: Row(
-        key: anchor,
         spacing: 6,
         children: [
           Expanded(
@@ -205,6 +201,7 @@ class _RouteComposerState extends State<_RouteComposer> {
       showFallbacks = false;
       draft.expanded = id == 'Default' ? 'entry' : 'exit';
       selecting = false;
+      details = false;
       sources = false;
       error = null;
     });
@@ -216,7 +213,6 @@ class _RouteComposerState extends State<_RouteComposer> {
     () => selectScene(id),
     selected: scene == id,
     dirty: draft.edits.containsKey(id),
-    anchor: scene == id ? anchors.first : null,
     detail: widget.list ? summary(id) : null,
   );
 
@@ -258,7 +254,7 @@ class _RouteComposerState extends State<_RouteComposer> {
         if (prefs.json['dns'] != null)
           item('scene_DNS', 'DNS', showDns, selected: false),
         for (final id in prefs.resolved.keys)
-          if (id != 'Default' && prefs.editable(id)) sceneItem(id),
+          if (id != 'Default' && editable(id)) sceneItem(id),
       ],
     );
   }
@@ -282,7 +278,10 @@ class _RouteComposerState extends State<_RouteComposer> {
     if (!exit) {
       yield ('自动', {'kind': 'auto'});
     } else {
-      yield ('入口直出', {'kind': 'direct', 'fallbacks': []});
+      yield (
+        widget.advanced ? '入口直出' : '线路直出',
+        {'kind': 'direct', 'fallbacks': []},
+      );
       if (entry?.supportsWarp == true) {
         yield ('WARP', {'kind': 'warp', 'fallbacks': []});
       }
@@ -296,7 +295,8 @@ class _RouteComposerState extends State<_RouteComposer> {
       }
       if (exit && entry?.nodeId == node.nodeId) continue;
       yield (
-        node.name + (node.routeClass == 'cn2_gia' ? ' / GIA' : ''),
+        node.name +
+            (widget.advanced && node.routeClass == 'cn2_gia' ? ' / GIA' : ''),
         {'kind': 'managed', 'id': node.nodeId, if (exit) 'fallbacks': []},
       );
     }
@@ -324,51 +324,90 @@ class _RouteComposerState extends State<_RouteComposer> {
             active['xhttp_directions'] == null
       : value['kind'] == active['kind'] && value['id'] == active['id'];
 
-  Widget segment(String key, int index, bool wide) {
-    final name = key == 'entry' ? '入口节点' : '出口';
-    final active = routeFields(choice[key]);
-    final open =
-        wide ||
-        (draft.expanded ?? (scene == 'Default' ? 'entry' : 'exit')) == key;
-    bool matches(RouteFields value) => matchesPart(key, active, value);
-    final explicit = intent[key] != null;
-    final values = options(key).toList();
-    return Column(
+  Widget basicEditor(bool wide) {
+    final zh = myPlanRoutingStrings(context).isZh;
+    final active = routeFields(choice['exit']);
+    final values = options('exit').toList();
+    final editor = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 10,
       children: [
-        if (wide)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            child: Text(name, style: AppTextStyle.footnote.of(context)),
-          )
-        else
-          item(
-            'part_$key',
-            name,
-            () => setState(() => draft.expanded = open ? '' : key),
-            detail: terminal ? '选择后切换为代理' : describe(key, active),
-            selected: open,
-          ),
-        if (open) ...[
-          if (explicit) item('clear_$key', '恢复跟随', () => field(key, null)),
-          if (!terminal && !values.any((v) => matches(v.$2)))
+        Text(
+          '${title(scene)}  /  ${summary(scene)}',
+          style: AppTextStyle.headline.of(context),
+        ),
+        Wrap(
+          spacing: 8,
+          children: [
+            if (canProxy)
+              TextButton(
+                onPressed: () => setState(() => sources = !sources),
+                child: Text(zh ? '选择来源和去向' : 'Choose route'),
+              ),
+            if (canProxy && !terminal)
+              TextButton.icon(
+                key: const Key('route_details'),
+                onPressed: () => setState(() => details = !details),
+                icon: GlyphIcon(
+                  details ? AppGlyphs.chevronUp : AppGlyphs.chevronDown,
+                  size: 14,
+                ),
+                label: Text(zh ? '线路详情' : 'Route details'),
+              ),
+            if (intent.isNotEmpty)
+              TextButton(
+                key: const Key('route_reset'),
+                onPressed: saving ? null : () => change({}),
+                child: Text(zh ? '恢复此场景' : 'Reset scene'),
+              ),
+          ],
+        ),
+        if (sources || !canProxy) sourcePanel(),
+        if (details && canProxy && !terminal) ...[
+          Text(zh ? '出口' : 'Exit', style: AppTextStyle.footnote.of(context)),
+          if (intent['exit'] != null)
             item(
-              'unavailable_$key',
-              describe(key, active),
-              () => field(key, null),
-              selected: true,
-              anchor: anchors[index],
+              'clear_exit',
+              zh ? '恢复跟随' : 'Follow route',
+              () => field('exit', null),
+            ),
+          if (!values.any((v) => matchesPart('exit', active, v.$2)))
+            Text(
+              zh
+                  ? '指定出口不可用，请重新选择'
+                  : 'Selected exit unavailable. Choose another exit.',
             ),
           for (final (label, value) in values)
             item(
-              'pick_${key}_${value['kind'] ?? value['protocol']}_${value['id'] ?? value['entry_plan_id'] ?? ''}',
+              'pick_exit_${value['kind']}_${value['id'] ?? ''}',
               label,
-              () => field(key, value),
-              selected: !terminal && matches(value),
-              detail: !terminal && matches(value) && !explicit ? '跟随' : null,
-              anchor: !terminal && matches(value) ? anchors[index] : null,
+              () => field('exit', value),
+              selected: matchesPart('exit', active, value),
             ),
         ],
+      ],
+    );
+    if (wide) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 28,
+        children: [
+          SizedBox(width: 218, child: scenes()),
+          Expanded(child: editor),
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 10,
+      children: [
+        if (!widget.list)
+          TextButton(
+            onPressed: () => setState(() => selecting = !selecting),
+            child: Text(selecting ? '收起场景' : '切换场景'),
+          ),
+        if (selecting || widget.list) scenes(),
+        editor,
       ],
     );
   }
@@ -486,11 +525,18 @@ class _RouteComposerState extends State<_RouteComposer> {
     if (canProxy) ...[
       (
         'inherit',
-        '跟随推荐',
-        intent['source'] == null && !terminal,
+        scene == 'Final'
+            ? formatMyPlanSceneActionLabel(
+                'inherit',
+                isZh: myPlanRoutingStrings(context).isZh,
+              )
+            : '跟随推荐',
+        (intent['source'] == null ||
+                scene == 'Final' && intent['source'] == 'default') &&
+            !terminal,
         () => source(null),
       ),
-      if (scene != 'Default')
+      if (scene != 'Default' && scene != 'Final')
         (
           'inherit_default',
           scene == 'CN-Direct' ? '代理 · 跟随我的默认' : '跟随我的默认',
@@ -507,15 +553,16 @@ class _RouteComposerState extends State<_RouteComposer> {
                 intent['source_id'] == rec['id'],
             () => source('recommendation', rec['id'] as String),
           ),
-      for (final ob in prefs.favorites)
-        if (tree.canSelectOutbound(ob) &&
-            prefs.deniedNode(scene, favoriteChoice(ob)) == null)
-          (
-            'favorite_${ob.id}',
-            ob.name,
-            intent['source'] == 'favorite' && intent['source_id'] == ob.id,
-            () => source('favorite', ob.id),
-          ),
+      if (widget.advanced)
+        for (final ob in prefs.favorites)
+          if (tree.canSelectOutbound(ob) &&
+              prefs.deniedNode(scene, favoriteChoice(ob)) == null)
+            (
+              'favorite_${ob.id}',
+              ob.name,
+              intent['source'] == 'favorite' && intent['source_id'] == ob.id,
+              () => source('favorite', ob.id),
+            ),
     ],
     if (prefs.allowsAction(scene, 'direct'))
       (
@@ -547,7 +594,7 @@ class _RouteComposerState extends State<_RouteComposer> {
     selected: scene,
     onDns: prefs.json['dns'] == null ? null : showDns,
     dirty: draft.edits.keys.toSet(),
-    available: prefs.resolved.keys.where(prefs.editable).toSet(),
+    available: prefs.resolved.keys.where(editable).toSet(),
     title: title,
     onSelect: saving
         ? null
@@ -741,7 +788,13 @@ class _RouteComposerState extends State<_RouteComposer> {
                       key: const Key('route_reset'),
                       onPressed: saving ? null : () => change({}),
                       icon: const GlyphIcon(AppGlyphs.reset, size: 16),
-                      label: const Text('恢复推荐'),
+                      label: Text(
+                        scene == 'Final'
+                            ? (myPlanRoutingStrings(context).isZh
+                                  ? '恢复默认线路'
+                                  : 'Restore default route')
+                            : '恢复推荐',
+                      ),
                     ),
                 ],
               ),
@@ -1149,7 +1202,7 @@ class _RouteComposerState extends State<_RouteComposer> {
     final invalid = draft.edits.entries
         .where(
           (edit) =>
-              !prefs.editable(edit.key) ||
+              !editable(edit.key) ||
               prefs.deniedNode(edit.key, edit.value) != null,
         )
         .firstOrNull;
@@ -1158,71 +1211,16 @@ class _RouteComposerState extends State<_RouteComposer> {
       builder: (context, constraints) {
         final wide =
             constraints.maxWidth >= 840 && (widget.advanced || !widget.list);
-        final columns = widget.advanced
-            ? const <Widget>[]
-            : <Widget>[
-                if (wide) scenes(),
-                if (canProxy) segment('entry', 1, wide),
-                if (canProxy) segment('exit', 2, wide),
-              ];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 10,
           children: [
-            if (!prefs.editable(scene))
+            if (!editable(scene))
               const Text('暂无可编辑线路，请刷新策略')
             else if (widget.advanced)
               advancedEditor(wide)
-            else ...[
-              if (!wide && !widget.list)
-                TextButton(
-                  onPressed: () => setState(() => selecting = !selecting),
-                  child: Text(selecting ? '收起场景' : '切换场景'),
-                ),
-              if (!wide && (selecting || widget.list)) scenes(),
-              Text(
-                '${title(scene)}  /  ${summary(scene)}',
-                style: AppTextStyle.headline.of(context),
-              ),
-              Wrap(
-                spacing: 8,
-                children: [
-                  if (canProxy)
-                    TextButton(
-                      onPressed: () => setState(() => sources = !sources),
-                      child: const Text('选择来源和去向'),
-                    ),
-                  if (intent.isNotEmpty)
-                    TextButton(
-                      key: const Key('route_reset'),
-                      onPressed: saving ? null : () => change({}),
-                      child: const Text('恢复此场景'),
-                    ),
-                ],
-              ),
-              if (sources || !canProxy) sourcePanel(),
-              if (canProxy && !terminal) ?widget.cfShortcut,
-              if (wide && !canProxy)
-                scenes()
-              else if (wide)
-                CustomPaint(
-                  key: panel,
-                  painter: _RouteLines(
-                    panel,
-                    anchors,
-                    context.colorScheme.primary,
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    spacing: 34,
-                    children: [
-                      for (final column in columns) Expanded(child: column),
-                    ],
-                  ),
-                )
-              else
-                ...columns,
-            ],
+            else
+              basicEditor(wide),
             if (error != null) ErrorBanner(message: error),
             if (denied != null)
               Text('请重新选择线路 · ${prefs.reason(scene, denied)}')
@@ -1267,42 +1265,4 @@ class _RouteComposerState extends State<_RouteComposer> {
       },
     );
   }
-}
-
-class _RouteLines extends CustomPainter {
-  const _RouteLines(this.panel, this.anchors, this.color);
-  final GlobalKey panel;
-  final List<GlobalKey> anchors;
-  final Color color;
-  @override
-  void paint(Canvas canvas, Size size) {
-    final parent = panel.currentContext!.findRenderObject();
-    Rect? previous;
-    for (final key in anchors) {
-      final box = key.currentContext?.findRenderObject() as RenderBox?;
-      if (box == null) {
-        previous = null;
-        continue;
-      }
-      final rect = box.localToGlobal(Offset.zero, ancestor: parent) & box.size;
-      if (previous != null) {
-        final start = previous.centerRight + const Offset(10, 0);
-        final end = rect.centerLeft - const Offset(10, 0);
-        final mid = (start.dx + end.dx) / 2;
-        canvas.drawPath(
-          Path()
-            ..moveTo(start.dx, start.dy)
-            ..cubicTo(mid, start.dy, mid, end.dy, end.dx, end.dy),
-          Paint()
-            ..color = color
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.5,
-        );
-      }
-      previous = rect;
-    }
-  }
-
-  @override
-  bool shouldRepaint(_RouteLines oldDelegate) => true;
 }

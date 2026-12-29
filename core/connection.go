@@ -59,6 +59,7 @@ func handleClearDnsCache() {
 // moves so the probes left on the old network, which hang or were just
 // closed, give up their slots and their answers.
 func handleNetworkChanged() {
+	resetCfDomainCache()
 	handleClearDnsCache()
 	bumpRouteEpoch()
 }

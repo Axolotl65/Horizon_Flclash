@@ -17,6 +17,7 @@ import '../helpers/test_app.dart';
 void main() {
   const CfPlan plan = (
     name: 'demo', plan: 'demo/main', revision: 7, split: true,
+    endpoints: null,
     server:'origin.example', downloadServer:'down.example',
     upload: null, download:(sni:'down.example',host:'down.example',port:8443),
   );

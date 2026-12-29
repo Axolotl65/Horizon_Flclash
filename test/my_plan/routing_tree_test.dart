@@ -453,7 +453,7 @@ void main() {
       child: MyPlanClientChainFormSheet(
         session: MyPlanSession(
           server: Uri.parse('https://example.com'), username: 'example',
-          userAccessToken: '', plan: null,
+          plan: null,
         ),
         initialChain: const MyPlanClientChain(
           enabled: true, entryNodeId: 'a', entryPlanId: 'xhttp',
@@ -1544,7 +1544,6 @@ void main() {
       final session = MyPlanSession(
         server: Uri.parse('https://proxy.example'),
         username: 'alice',
-        userAccessToken: 'tok',
         plan: null,
       );
       await tester.pumpWidget(

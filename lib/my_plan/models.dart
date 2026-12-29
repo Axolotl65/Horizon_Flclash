@@ -20,74 +20,14 @@ class MyPlanSession {
   final ConnectAccess? grant;
   final Uri server;
   final String username;
-  final String userAccessToken;
   final MyPlanSummary? plan;
-  final bool totpEnabled;
-  final bool mfaVerified;
 
   const MyPlanSession({
     this.grant,
     required this.server,
     required this.username,
-    required this.userAccessToken,
     required this.plan,
-    this.totpEnabled = false,
-    this.mfaVerified = false,
   });
-}
-
-class MyPlanMfaChallenge {
-  final Uri server;
-  final String username;
-  final String challengeToken;
-  final List<String> methods;
-
-  const MyPlanMfaChallenge({
-    required this.server,
-    required this.username,
-    required this.challengeToken,
-    this.methods = const [],
-  });
-
-  bool get supportsRecoveryCode =>
-      methods.isEmpty || methods.contains('recovery_code');
-
-  @override
-  String toString() =>
-      'MyPlanMfaChallenge(server: $server, username: $username, methods: $methods)';
-}
-
-class MyPlanMfaRequiredException implements Exception {
-  final MyPlanMfaChallenge challenge;
-
-  const MyPlanMfaRequiredException(this.challenge);
-
-  @override
-  String toString() =>
-      'MyPlanMfaRequiredException(methods: ${challenge.methods})';
-}
-
-enum MyPlanAuthFailureKind {
-  invalidCredentials,
-  invalidTotpCode,
-  rateLimited,
-  networkOrServer,
-}
-
-class MyPlanAuthException implements Exception {
-  final MyPlanAuthFailureKind kind;
-  final String? errorCode;
-  final int? statusCode;
-
-  const MyPlanAuthException({
-    required this.kind,
-    this.errorCode,
-    this.statusCode,
-  });
-
-  @override
-  String toString() =>
-      'MyPlanAuthException(kind: $kind, statusCode: $statusCode, errorCode: $errorCode)';
 }
 
 class MyPlanUsage {

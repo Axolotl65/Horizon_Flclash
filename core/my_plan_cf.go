@@ -30,11 +30,19 @@ type cfProfileConfig struct {
 }
 
 type cfCandidateSet struct {
-	Revision  string `json:"revision"`
-	Addresses []struct {
-		IP        string `json:"ip"`
-		ExpiresAt string `yaml:"expires_at" json:"expires_at"`
-	} `json:"addresses"`
+	Revision  string              `json:"revision"`
+	Addresses []cfCandidateIP     `json:"addresses"`
+	Domains   []cfCandidateDomain `json:"domains,omitempty"`
+}
+
+type cfCandidateDomain struct {
+	Name      string `json:"name"`
+	ExpiresAt string `yaml:"expires_at" json:"expires_at"`
+}
+
+type cfCandidateIP struct {
+	IP        string `json:"ip"`
+	ExpiresAt string `yaml:"expires_at" json:"expires_at"`
 }
 
 func decodeCfProfile(buf []byte) (*cfProfileConfig, error) {
@@ -55,7 +63,16 @@ func decodeCfProfile(buf []byte) (*cfProfileConfig, error) {
 	if err := doc.Decode(raw); err != nil {
 		return nil, err
 	}
-	return &cfProfileConfig{RawConfig: raw, Candidates: cfCandidatesFrom(root)}, nil
+	set := cfCandidatesFrom(root)
+	if set != nil && len(set.Domains) != 0 {
+		for _, proxy := range raw.Proxy {
+			if len(cfEndpoints(proxy)) > 0 {
+				set.expandDomains(time.Now(), cfManagedDNS)
+				break
+			}
+		}
+	}
+	return &cfProfileConfig{RawConfig: raw, Candidates: set}, nil
 }
 
 func cfCandidatesFrom(root *yaml.Node) *cfCandidateSet {
@@ -65,9 +82,11 @@ func cfCandidatesFrom(root *yaml.Node) *cfCandidateSet {
 	}
 	var set cfCandidateSet
 	// An explicit empty or malformed list must never restart built-in discovery.
-	if node.Decode(&set) != nil || set.Revision == "" || set.Addresses == nil {
+	if node.Decode(&set) != nil || strings.TrimSpace(set.Revision) == "" || set.Addresses == nil {
 		return &cfCandidateSet{}
 	}
+	set.Addresses = set.Addresses[:min(len(set.Addresses), 72)]
+	set.Domains = set.Domains[:min(len(set.Domains), 16)]
 	return &set
 }
 
@@ -144,11 +163,7 @@ func applyProxyServerOverrides(proxiesNode, overridesNode *yaml.Node, candidates
 		return
 	}
 	choices := make(map[string]cfAddresses)
-	now := time.Now()
 	for _, choice := range requested {
-		if choice.Mode == "auto" && (!candidates.allows(choice.Upload, now) || !candidates.allows(choice.Download, now)) {
-			continue
-		}
 		if choice.valid() {
 			choices[choice.Plan] = choice
 		}
@@ -163,6 +178,7 @@ func applyProxyServerOverrides(proxiesNode, overridesNode *yaml.Node, candidates
 			names[name.Value]++
 		}
 	}
+	expanded := false
 	for _, item := range proxies.Content {
 		proxy := resolveAlias(item)
 		if mappingValue(proxy, "x-horizon-cf") == nil {
@@ -187,6 +203,21 @@ func applyProxyServerOverrides(proxiesNode, overridesNode *yaml.Node, candidates
 		}
 		if choice.Upload != "" && !cfTLSEndpoint(raw, cfText(opts, "host"), nil) {
 			continue
+		}
+		if choice.Mode == "auto" {
+			if candidates != nil && len(candidates.Domains) > 0 {
+				if len(cfEndpoints(raw)) == 0 {
+					continue
+				}
+				if !expanded {
+					candidates.expandDomains(time.Now(), cfManagedDNS)
+					expanded = true
+				}
+			}
+			now := time.Now()
+			if !candidates.allows(choice.Upload, now) || !candidates.allows(choice.Download, now) {
+				continue
+			}
 		}
 		if split {
 			download, _ := dl.(map[string]any)

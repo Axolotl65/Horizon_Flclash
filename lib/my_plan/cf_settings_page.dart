@@ -8,6 +8,8 @@ import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
 
 import 'cf_auto_probe.dart';
+import 'cf_screen.dart';
+import 'cf_snapshot.dart';
 import 'cf_optimizer.dart';
 import 'cf_settings.dart';
 import 'cf_speedtest_page.dart';
@@ -15,6 +17,9 @@ import 'cf_speedtest_page.dart';
 class MyPlanCfSettingsPage extends StatefulWidget {
   final int profileId;
   final List<CfPlan> plans;
+  final List<CfScreen> screens;
+  final CfSnapshot? snapshot;
+  final String? defaultRoute;
   final CfOptimizerSettings initialSettings;
   final bool ipv6MasterEnabled;
   final bool advanced;
@@ -41,6 +46,9 @@ class MyPlanCfSettingsPage extends StatefulWidget {
     super.key,
     required this.profileId,
     required this.plans,
+    this.screens = const [],
+    this.snapshot,
+    this.defaultRoute,
     required this.initialSettings,
     this.ipv6MasterEnabled = true,
     this.advanced = false,
@@ -133,7 +141,12 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
       context: context,
       builder: (_) => MyPlanCfSpeedtestPage(
         plans: widget.plans,
-        initialPlan: widget.plans.isNotEmpty ? widget.plans.first : null,
+        screens: widget.screens,
+        snapshot: widget.snapshot,
+        initialPlan: widget.plans
+            .where((p) => p.name == widget.defaultRoute)
+            .firstOrNull,
+        defaultRoute: widget.defaultRoute,
         targetProfile: _active,
         settings: _settings,
         ipv6MasterEnabled: widget.ipv6MasterEnabled,
@@ -236,7 +249,12 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
       if (rawList.isNotEmpty && rawList.first is Map) {
         final item = rawList.first as Map;
         if (seed != null) {
-          widget.history.downloads.manual(seed, _settings, item);
+          widget.history.downloads.manual(
+            seed,
+            _settings,
+            item,
+            download: seed.upload == null,
+          );
         }
         final ttfb =
             (item['ttfbMs'] as num?)?.toInt() ??

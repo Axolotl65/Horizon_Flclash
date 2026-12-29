@@ -139,7 +139,18 @@ typedef CfPreference = ({
 
 typedef CfTarget = ({String sni, String host, int port});
 
+typedef CfEndpointRevision = ({
+  String id,
+  int revision,
+  String? path,
+  String? mode,
+});
+typedef CfEndpointPair = ({
+  CfEndpointRevision upload,
+  CfEndpointRevision download,
+});
 typedef CfPlan = ({
+  CfEndpointPair? endpoints,
   String name,
   String plan,
   int revision,
@@ -149,6 +160,21 @@ typedef CfPlan = ({
   CfTarget? upload,
   CfTarget? download,
 });
+
+// Only a direct edge observation can follow a direction across deployments.
+// The full CfPlan remains the identity for checks, preferences and proxy trials.
+Object cfEdgeKey(CfPlan plan, bool download) {
+  final endpoints = plan.endpoints;
+  if (endpoints == null) return plan;
+  return (
+    plan.plan,
+    plan.split,
+    download,
+    download ? endpoints.download : endpoints.upload,
+    download ? plan.downloadServer : plan.server,
+    download ? plan.download : plan.upload,
+  );
+}
 
 CfPreference cfChoice(
   int profileId,
@@ -272,12 +298,45 @@ CfPlan? _cfPlan(Map proxy) {
       ? _target(ds, ds['host'], ds['reality-opts'] ?? proxy['reality-opts'])
       : null;
   if (up && upload == null || down && download == null) return null;
+  CfEndpointPair? endpoints;
+  if (meta.containsKey('endpoints')) {
+    final legs = meta['endpoints'];
+    if (legs is! Map || legs.length != (split ? 2 : 1)) return null;
+    CfEndpointRevision? leg(String key) {
+      if (legs[key] case {
+        'id': final String id,
+        'revision': final int version,
+      } when id.trim().isNotEmpty && version > 0) {
+        final path = key == 'download'
+            ? ds['path'] ?? opts['path']
+            : opts['path'];
+        final mode = opts['mode'];
+        if (path != null && path is! String ||
+            mode != null && mode is! String) {
+          return null;
+        }
+        return (
+          id: id,
+          revision: version,
+          path: path as String?,
+          mode: mode as String?,
+        );
+      }
+      return null;
+    }
+
+    final first = leg(split ? 'upload' : 'shared'),
+        last = split ? leg('download') : first;
+    if (first == null || last == null) return null;
+    endpoints = (upload: first, download: last);
+  }
   return (
     name: name,
     plan: plan,
     revision: revision,
     split: split,
     server: proxy['server'] as String,
+    endpoints: endpoints,
     downloadServer: split ? ds['server'] as String : null,
     upload: upload,
     download: download,
@@ -290,6 +349,7 @@ bool matchesCfChoice(Map? proxy, CfPlan original, CfPreference choice) {
   return applied != null &&
       applied.plan == original.plan &&
       applied.revision == original.revision &&
+      applied.endpoints == original.endpoints &&
       applied.name == original.name &&
       applied.upload == original.upload &&
       applied.download == original.download &&

@@ -52,7 +52,6 @@ void main() {
                   session: MyPlanSession(
                     server: Uri.parse('https://panel.example'),
                     username: 'alice',
-                    userAccessToken: '',
                     plan: null,
                   ),
                   routing: const MyPlanSmartRouting(),

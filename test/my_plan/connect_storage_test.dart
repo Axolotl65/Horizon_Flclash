@@ -4,7 +4,6 @@ import 'package:dio/dio.dart';
 import 'package:fl_clash/my_plan/connect_protocol.dart';
 import 'package:fl_clash/my_plan/connect_storage.dart';
 import 'package:fl_clash/my_plan/device_trust.dart';
-import 'package:fl_clash/my_plan/models.dart';
 import 'package:fl_clash/my_plan/state.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -49,6 +48,28 @@ void main() {
     prefs = await SharedPreferences.getInstance();
   });
 
+  test('legacy credentials never restore or trigger a request', () async {
+    const saved =
+        '{"server":"https://panel.example","username":"demo","userAccessToken":"retired"}';
+    await prefs.setBool(myPlanTrustedDevicePrefKey, true);
+    await prefs.setString(myPlanSavedSessionPrefKey, saved);
+    final service = TestConnectService();
+    expect(
+      await store().restoreConnectedSession(
+        client: ConnectClient(adapter: service),
+      ),
+      isNull,
+    );
+    expect(prefs.getString(myPlanSavedSessionPrefKey), saved);
+    expect(service.calls, isEmpty);
+    final grant = await openTestDevice();
+    addTearDown(grant.closeLocal);
+    final trust = store();
+    expect(await trust.saveConnectedSession(grant), isTrue);
+    expect(prefs.getString(myPlanSavedSessionPrefKey), '{"device":true}');
+    expect((await trust.restoreConnectedSession())?.grant, same(grant));
+  });
+
   test('restart restores binding, rotates once and clears on 401', () async {
     final initial = await openTestDevice();
     expect(await store().saveConnectedSession(initial), isTrue);
@@ -64,7 +85,6 @@ void main() {
     final grant = session!.grant!;
     grant.dio.httpClientAdapter = service;
     expect(grant.profileUrl, initial.profileUrl);
-    expect(session.userAccessToken, isEmpty);
     final container = ProviderContainer();
     addTearDown(container.dispose);
     await container
@@ -92,42 +112,31 @@ void main() {
     expect(await store().restoreConnectedSession(), isNull);
   });
 
-  test(
-    'legacy sessions, untrusted devices and replacement grants stay separate',
-    () async {
-      final trust = store();
-      final first = await openTestDevice();
-      final second = await openTestDevice();
-      expect(await trust.saveConnectedSession(first), isTrue);
-      final request = first.download(first.profileUrl);
-      expect(await trust.saveConnectedSession(second), isTrue);
-      await request;
-      expect(await first.revoke(), isTrue);
-      expect(jsonDecode(secure.record!)['refresh_token'], 'fcr_initial');
-      expect((await trust.restoreConnectedSession())?.grant, same(second));
+  test('untrusted devices and replacement grants stay separate', () async {
+    final trust = store();
+    final first = await openTestDevice();
+    final second = await openTestDevice();
+    expect(await trust.saveConnectedSession(first), isTrue);
+    final request = first.download(first.profileUrl);
+    expect(await trust.saveConnectedSession(second), isTrue);
+    await request;
+    expect(await first.revoke(), isTrue);
+    expect(jsonDecode(secure.record!)['refresh_token'], 'fcr_initial');
+    expect((await trust.restoreConnectedSession())?.grant, same(second));
 
-      final legacy = MyPlanSession(
-        server: Uri.parse(issuer),
-        username: 'legacy',
-        userAccessToken: 'example',
-        plan: null,
-      );
-      await trust.saveTrustedSession(legacy);
-      expect(secure.record, isNull);
-      await second.download(second.profileUrl);
-      expect(await second.revoke(), isTrue);
-      expect((await trust.load()).savedSession?.username, 'legacy');
-      expect(await store().restoreConnectedSession(), isNull);
+    await trust.clearSavedSession();
+    expect(secure.record, isNull);
+    await second.download(second.profileUrl);
+    expect(await second.revoke(), isTrue);
+    expect(await store().restoreConnectedSession(), isNull);
 
-      final third = await openTestDevice();
-      expect(await trust.saveConnectedSession(third), isTrue);
-      expect((await trust.load()).savedSession, isNull);
-      await trust.markUntrustedSession();
-      expect(secure.record, isNull);
-      expect(await trust.saveConnectedSession(third), isFalse);
-      expect((await trust.load()).wipePending, isTrue);
-    },
-  );
+    final third = await openTestDevice();
+    expect(await trust.saveConnectedSession(third), isTrue);
+    await trust.markUntrustedSession();
+    expect(secure.record, isNull);
+    expect(await trust.saveConnectedSession(third), isFalse);
+    expect((await trust.load()).wipePending, isTrue);
+  });
 
   test(
     'locked storage falls back to memory, revoked credentials cannot reappear',

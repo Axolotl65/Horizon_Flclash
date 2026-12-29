@@ -28,27 +28,6 @@ class _IntegrityFakeRepository implements MyPlanRepository {
   String? routingTreeUpdatedAt;
 
   @override
-  Future<MyPlanSession> login({
-    required Uri server,
-    required String username,
-    required String password,
-    CancelToken? cancelToken,
-  }) async => MyPlanSession(
-    server: server,
-    username: username,
-    userAccessToken: 'tok',
-    plan: null,
-  );
-
-  @override
-  Future<MyPlanSession> verifyTwoFactorLogin({
-    required Uri server,
-    required String challengeToken,
-    required String code,
-    CancelToken? cancelToken,
-  }) async => throw UnimplementedError();
-
-  @override
   Future<MyPlanDashboard> dashboard(
     MyPlanSession session, {
     CancelToken? cancelToken,
@@ -621,7 +600,6 @@ void main() {
           MyPlanSession(
             server: Uri.parse('https://proxy.example'),
             username: 'alice',
-            userAccessToken: 'tok',
             plan: null,
           ),
         );
@@ -747,7 +725,6 @@ void main() {
           MyPlanSession(
             server: Uri.parse('https://proxy.example'),
             username: 'alice',
-            userAccessToken: 'tok',
             plan: null,
           ),
         );
@@ -857,7 +834,6 @@ void main() {
           MyPlanSession(
             server: Uri.parse('https://proxy.example'),
             username: 'alice',
-            userAccessToken: 'tok',
             plan: null,
           ),
         );

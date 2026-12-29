@@ -341,8 +341,8 @@ func sampleCfSubnets(ipv6 bool, customCidrs []string, maxSubnets int, exclude ma
 	return out
 }
 
-func cfSweepLookupCnames(ctx context.Context, d *cfSweepDialer, domains []string, ipv6, dualStack bool, exclude map[string]struct{}) []cfSweepCandidate {
-	answers := make([][]cfSweepCandidate, len(domains))
+func cfLookupDomains(ctx context.Context, d *cfSweepDialer, domains []string) [][]netip.Addr {
+	answers := make([][]netip.Addr, len(domains))
 	seenDomains := map[string]bool{}
 	var wg sync.WaitGroup
 	for i, raw := range domains {
@@ -364,39 +364,36 @@ func cfSweepLookupCnames(ctx context.Context, d *cfSweepDialer, domains []string
 			if err != nil {
 				return
 			}
-			for _, ip := range ips {
-				ip = ip.Unmap()
-				if !dualStack && ip.Is6() != ipv6 || !cfPublicIP(ip) {
-					continue
-				}
-				if _, skip := exclude[ip.String()]; skip {
-					continue
-				}
-				answers[i] = append(answers[i], cfSweepCandidate{IP: ip.String(), CIDR: "CNAME (" + domain + ")"})
-			}
+			answers[i] = ips
 		})
 	}
 	wg.Wait()
-	// Rotate sources in the caller's order, independently of DNS completion order.
-	var out []cfSweepCandidate
-	seen := map[string]bool{}
-	for round := 0; ; round++ {
-		done := true
-		for _, source := range answers {
-			if round >= len(source) {
+	return answers
+}
+
+func cfSweepLookupCnames(ctx context.Context, d *cfSweepDialer, domains []string, ipv6, dualStack bool, exclude map[string]struct{}) []cfSweepCandidate {
+	answers := make([][]cfSweepCandidate, len(domains))
+	for i, ips := range cfLookupDomains(ctx, d, domains) {
+		for _, ip := range ips {
+			ip = ip.Unmap()
+			if !dualStack && ip.Is6() != ipv6 || !cfPublicIP(ip) {
 				continue
 			}
-			done = false
-			candidate := source[round]
-			if !seen[candidate.IP] {
-				seen[candidate.IP] = true
-				out = append(out, candidate)
+			if _, skip := exclude[ip.String()]; skip {
+				continue
 			}
-		}
-		if done {
-			return out
+			answers[i] = append(answers[i], cfSweepCandidate{IP: ip.String(), CIDR: "CNAME (" + strings.ToLower(strings.TrimSpace(domains[i])) + ")"})
 		}
 	}
+	var out []cfSweepCandidate
+	seen := map[string]bool{}
+	for _, candidate := range cfInterleave(answers...) {
+		if !seen[candidate.IP] {
+			seen[candidate.IP] = true
+			out = append(out, candidate)
+		}
+	}
+	return out
 }
 
 func cfSweepTCPing(ctx context.Context, d *cfSweepDialer, candidates []cfSweepCandidate, port, concurrency int) []cfSweepEntry {
@@ -995,6 +992,10 @@ func handleCfSweep(p cfSweepParams) (cfSweepResult, error) {
 
 	// L0: Preferred CNAME fast path with precision probe.
 	cnameCands := cfSweepLookupCnames(ctx, sweepDialer, p.PreferredCnames, p.IPv6, false, exclude)
+	// A public DNS name can leave the CDN while a saved profile still references it.
+	cnameCands = slices.DeleteFunc(cnameCands, func(c cfSweepCandidate) bool {
+		return !cfSweepAllowedIP(netip.MustParseAddr(c.IP), p.CustomCidrs)
+	})
 	if len(cnameCands) > 0 {
 		var (
 			mu sync.Mutex

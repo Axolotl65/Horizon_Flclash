@@ -68,15 +68,9 @@ void main() {
   final alice = MyPlanSession(
     server: Uri.parse('https://panel.example.test'),
     username: 'alice',
-    userAccessToken: 'test',
     plan: null,
   );
-  final bob = MyPlanSession(
-    server: alice.server,
-    username: 'bob',
-    userAccessToken: 'test',
-    plan: null,
-  );
+  final bob = MyPlanSession(server: alice.server, username: 'bob', plan: null);
   final v1 = 'a' * 64;
   final v2 = 'b' * 64;
   late ProviderContainer container;
@@ -170,12 +164,11 @@ void main() {
   });
 
   test(
-    'trial is a separate authenticated file and restores the original',
+    'trial uses a separate file and restores the original without a legacy bearer',
     () async {
       final session = MyPlanSession(
         server: Uri.parse(profile.url),
         username: alice.username,
-        userAccessToken: alice.userAccessToken,
         plan: null,
       );
       final login = container.read(myPlanSessionProvider.notifier);
@@ -199,7 +192,7 @@ void main() {
         'format': 'mihomo',
       });
       expect(request.headers.value('X-Horizon-CF-Directions'), '1');
-      expect(request.headers.value('Authorization'), 'Bearer test');
+      expect(request.headers.value('Authorization'), isNull);
       final local = container.read(currentProfileProvider)!;
       expect(local.url, isEmpty);
       expect(local.autoUpdate, isFalse);
@@ -243,7 +236,6 @@ void main() {
       final session = MyPlanSession(
         server: Uri.parse(profile.url),
         username: alice.username,
-        userAccessToken: alice.userAccessToken,
         plan: null,
       );
       container.read(myPlanSessionProvider.notifier).signIn(session);
@@ -273,7 +265,6 @@ void main() {
     final session = MyPlanSession(
       server: Uri.parse(profile.url),
       username: alice.username,
-      userAccessToken: alice.userAccessToken,
       plan: null,
     );
     container.read(myPlanSessionProvider.notifier).signIn(session);
@@ -397,13 +388,13 @@ void main() {
         final device = MyPlanSession(
           server: Uri.parse(grant.issuer),
           username: grant.username,
-          userAccessToken: '',
           plan: null,
           grant: grant,
         );
         final c = ProviderContainer(
           overrides: [
             profilesProvider.overrideWith(() => TestProfiles([profile])),
+            safeModeProvider.overrideWithValue(false),
             setupActionProvider.overrideWith(() => setup),
             isStartProvider.overrideWithValue(true),
             myPlanProfileBytesReaderProvider.overrideWithValue(
@@ -525,7 +516,6 @@ void main() {
                 MyPlanSession(
                   server: device.server,
                   username: device.username,
-                  userAccessToken: '',
                   plan: null,
                   grant: other,
                 ),
@@ -568,7 +558,6 @@ void main() {
       final device = MyPlanSession(
         server: Uri.parse(grant.issuer),
         username: grant.username,
-        userAccessToken: '',
         plan: null,
         grant: grant,
       );
@@ -587,7 +576,16 @@ void main() {
   );
 
   Future<void> coldStart(MyPlanSession saved) async {
-    await MyPlanDeviceTrustStore.instance.saveTrustedSession(saved);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(myPlanTrustedDevicePrefKey, true);
+    await prefs.setString(
+      myPlanSavedSessionPrefKey,
+      jsonEncode({
+        'username': saved.username,
+        'server': saved.server.toString(),
+        'userAccessToken': 'retired',
+      }),
+    );
     container = ProviderContainer(
       overrides: [
         profilesProvider.overrideWith(() => TestProfiles([profile])),
@@ -602,20 +600,13 @@ void main() {
     expect(container.read(myPlanSessionProvider), isNull);
   }
 
-  test(
-    'first managed refresh restores a trusted owner until sign-out',
-    () async {
-      await refresh();
-      await coldStart(alice);
-      version = v2;
-      await refresh();
-      expect(container.read(myPlanSessionProvider)?.username, alice.username);
-      expect(await yaml.readAsString(), contains(v2));
-      container.read(myPlanSessionProvider.notifier).signOut();
-      await expectLater(refresh(), throwsStateError);
-      expect(container.read(myPlanSessionProvider), isNull);
-    },
-  );
+  test('managed refresh cannot restore a legacy account', () async {
+    await refresh();
+    await coldStart(alice);
+    version = v2;
+    await expectLater(refresh(), throwsStateError);
+    expect(container.read(myPlanSessionProvider), isNull);
+  });
 
   test('untracked refresh leaves a saved account signed out', () async {
     await coldStart(alice);
@@ -630,11 +621,8 @@ void main() {
       await refresh();
       await coldStart(alice);
       final login = container.read(myPlanSessionProvider.notifier);
-      final trust = login.loadTrust();
-      expect(login.loadTrust(), same(trust));
       final pending = expectLater(refresh(), throwsStateError);
       login.signIn(bob);
-      login.restoreTrustedSession(await trust);
       await pending;
       expect(container.read(myPlanSessionProvider), same(bob));
       await coldStart(alice);

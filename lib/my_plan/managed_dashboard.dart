@@ -4,7 +4,8 @@ import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
-import 'package:fl_clash/views/dashboard/widgets/profile_detail.dart';
+import 'package:fl_clash/views/dashboard/widgets/card.dart';
+import 'package:fl_clash/views/dashboard/layout.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,23 +18,6 @@ import 'routing_strings.dart';
 import 'routing_tree_models.dart';
 import 'state.dart';
 import 'subscription_sync.dart';
-
-class RouteShortcut extends Notifier<(int, String?)> {
-  @override
-  (int, String?) build() {
-    ref.watch(myPlanSessionProvider);
-    return (0, null);
-  }
-
-  void open(String? scene) {
-    state = (state.$1 + 1, scene);
-    ref.read(currentPageLabelProvider.notifier).toPage(PageLabel.myPlan);
-  }
-}
-
-final routeShortcutProvider = NotifierProvider<RouteShortcut, (int, String?)>(
-  RouteShortcut.new,
-);
 
 String routePartLabel(
   MyPlanRoutingTree tree,
@@ -55,10 +39,49 @@ String routePartLabel(
   };
 }
 
-String routeSummary(MyPlanRoutingTree tree, String scene, {required bool zh}) {
+String basicRouteSummary(
+  MyPlanRoutingTree tree,
+  String scene,
+  RouteFields choice,
+  RouteFields? intent, {
+  required bool zh,
+}) {
+  if (choice['action'] == 'direct') return zh ? '本机直连' : 'Local direct';
+  if (choice['action'] == 'reject') return zh ? '拦截' : 'Block';
+  final exit = routeFields(choice['exit']);
+  final selected = routeFields(intent?['exit']);
+  if (selected['kind'] == 'managed' &&
+      (selected['id'] != exit['id'] ||
+          !tree.preferences!.permits(scene, 'exit', selected['id']))) {
+    return zh ? '指定出口不可用' : 'Selected exit unavailable';
+  }
+  if (exit['kind'] == 'managed' || exit['kind'] == 'external') {
+    return routePartLabel(tree, exit, zh: zh);
+  }
+  if (selected['kind'] == 'direct') return zh ? '线路直出' : 'Route exit';
+  if (exit['kind'] == 'warp') return 'WARP';
+  if (intent?['source'] == 'recommendation') {
+    final recommendation = tree.preferences!.recommendations
+        .where((r) => r['id'] == intent?['source_id'])
+        .firstOrNull;
+    if (recommendation?['name'] case final String name) return name;
+  }
+  if (scene != 'Default' && choice['source'] == 'default') {
+    return zh ? '跟随默认' : 'Follow default';
+  }
+  return zh ? '跟随推荐' : 'Recommended';
+}
+
+String routeSummary(
+  MyPlanRoutingTree tree,
+  String scene, {
+  required bool zh,
+  required bool advanced,
+}) {
   final choice = tree.preferences?.resolved[scene];
   if (choice == null) return zh ? '待确认' : 'Unconfirmed';
   final intent = tree.preferences?.overrides[scene];
+  if (!advanced) return basicRouteSummary(tree, scene, choice, intent, zh: zh);
   if (scene != 'Default' &&
       choice['action'] == 'custom' &&
       intent?['exit'] == null &&
@@ -79,8 +102,8 @@ String routeSummary(MyPlanRoutingTree tree, String scene, {required bool zh}) {
   };
 }
 
-class ManagedDashboard extends ConsumerWidget {
-  const ManagedDashboard({super.key});
+class ManagedSubscriptionCard extends ConsumerWidget {
+  const ManagedSubscriptionCard({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -96,10 +119,6 @@ class ManagedDashboard extends ConsumerWidget {
     final strings = myPlanRoutingStrings(context);
     final zh = strings.isZh;
     final l = context.appLocalizations;
-    final running = ref.watch(isStartProvider);
-    final suspended = running && ref.watch(suspendProvider);
-    final mode = ref.watch(effectiveOutboundModeProvider);
-    final rule = mode == Mode.rule;
     final usage = session == null
         ? null
         : ref.watch(myPlanDashboardProvider(session)).value?.usage;
@@ -119,7 +138,7 @@ class ManagedDashboard extends ConsumerWidget {
     final applied = ref.watch(myPlanAppliedSubscriptionProvider);
     final baseline = report?.baseline;
     final label = switch (session) {
-      null => zh ? '需登录所属账号' : 'Sign in with the linked account',
+      null => zh ? '需要重新授权' : 'Reauthorization required',
       _ when integrity?.hasError == true => zh ? '校验失败' : 'Verification failed',
       _ when report?.isModified == true => zh ? '保留本机修改' : 'Local changes kept',
       _ when report?.isOutdated == true => zh ? '待同步' : 'Sync pending',
@@ -149,12 +168,97 @@ class ManagedDashboard extends ConsumerWidget {
             baseline?.yamlSha256 == report?.currentYamlSha256
         ? baseline?.devicePlan
         : null;
+
+    final title = session == null
+        ? (zh ? '重新连接订阅服务' : 'Reconnect subscription service')
+        : (zh ? '我的订阅' : 'My subscription');
+    final desktop = DashboardDensityScope.of(context).isDesktop;
+    final details = [
+      label,
+      if (devicePlan != null && !DashboardDensityScope.of(context).isCompact)
+        devicePlanLabel(devicePlan, zh),
+    ].join(' · ');
+    final amount = used == null
+        ? null
+        : quota != null && quota > 0
+        ? '${zh ? "剩余" : "Remaining"} ${(quota - used).clamp(0, quota).traffic.show}'
+        : '${l.usedTraffic} ${used.traffic.show}';
     final caption = AppTextStyle.footnote.of(context).toLighter.toTabular;
-    final data = AppTextStyle.title3.of(context, emphasized: true).toTabular;
-    const arrow = GlyphIcon(AppGlyphs.chevronForward);
-    final shortcuts = ref.read(routeShortcutProvider.notifier);
-    final activity = session == null ? null : ref.watch(cfActivityProvider);
-    final meta = session == null
+    final status = Text(
+      details,
+      style: caption,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+    return DashboardCard(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+      semanticLabel: title,
+      onTap: session == null
+          ? () => openSubscriptionService(context, ref)
+          : () => ref
+                .read(currentPageLabelProvider.notifier)
+                .toPage(PageLabel.myPlan),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 4,
+        children: [
+          Row(
+            spacing: 8,
+            children: [
+              const GlyphIcon(AppGlyphs.account, size: 18),
+              if (desktop && session != null) ...[
+                Text(
+                  title,
+                  style: AppTextStyle.body.of(context, emphasized: true),
+                ),
+                Expanded(child: status),
+              ] else
+                Expanded(
+                  child: Text(
+                    title,
+                    style: AppTextStyle.body.of(context, emphasized: true),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              if (amount != null) Text(amount, style: caption),
+              const GlyphIcon(AppGlyphs.chevronForward, size: 18),
+            ],
+          ),
+          if (!desktop && session != null)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 26),
+              child: status,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class ManagedRoutesCard extends ConsumerWidget {
+  const ManagedRoutesCard({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final profile = ref.watch(currentProfileProvider);
+    if (profile == null) return const SizedBox.shrink();
+    final owner = ref.watch(horizonOwnershipProvider(profile));
+    final session = owner == HorizonOwnership.current
+        ? ref.watch(myPlanSessionProvider)
+        : null;
+    final mode = ref.watch(effectiveOutboundModeProvider);
+    final tree = session == null
+        ? null
+        : ref.watch(myPlanRoutingTreeProvider(session)).value;
+    final strings = myPlanRoutingStrings(context);
+    final zh = strings.isZh;
+    final l = context.appLocalizations;
+    final advanced = session != null && ref.watch(horizonAdvancedProvider);
+    final activity = !advanced ? null : ref.watch(cfActivityProvider);
+    final meta = !advanced
         ? null
         : ref
               .watch(
@@ -164,235 +268,110 @@ class ManagedDashboard extends ConsumerWidget {
                 )),
               )
               .value;
-    final summary = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const SizedBox(height: 10),
-        GlyphIcon(
-          running && !suspended ? AppGlyphs.vpn : AppGlyphs.wifiOff,
-          size: 40,
-          color: context.colorScheme.primary,
-        ),
-        const SizedBox(height: 10),
-        Text(
-          suspended
-              ? l.suspended
-              : running
-              ? l.running
-              : l.notRunning,
-          style: AppTextStyle.title2.of(context, emphasized: true),
-          textAlign: TextAlign.center,
-        ),
-        const SizedBox(height: 16),
-        if (running)
-          TonalButton(
-            size: TonalButtonSize.bar,
-            label: l.stop,
-            onPressed: () =>
-                ref.read(commonActionProvider.notifier).toggleRunning(),
-          )
-        else
-          FilledButton(
-            onPressed: () =>
-                ref.read(commonActionProvider.notifier).toggleRunning(),
-            child: Text(l.start),
-          ),
-        const SizedBox(height: 20),
-        Consumer(
-          builder: (_, ref, _) {
-            final traffic = running && !suspended
-                ? ref.watch(trafficsProvider).list.lastOrNull
-                : null;
-            return Row(
-              children: [
-                for (final (name, bytes) in [
-                  (l.download, traffic?.down),
-                  (l.upload, traffic?.up),
-                ])
-                  Expanded(
-                    child: Column(
-                      children: [
-                        Text(name, style: caption),
-                        const SizedBox(height: 4),
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            bytes == null ? '—' : '${bytes.traffic.show}/s',
-                            style: data,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-              ],
-            );
-          },
-        ),
-        generateSection(
-          items: [
-            ListItem(
-              title: Text(
-                profile.realLabel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                devicePlan == null
-                    ? label
-                    : '$label · ${devicePlanLabel(devicePlan, zh)}',
-                style: caption,
-              ),
-              trailing: arrow,
-              onTap: () => showProfilesSheet(context),
+
+    final title = strings.routingTreeTitle;
+    final caption = AppTextStyle.footnote.of(context).toLighter.toTabular;
+    final canOptimize = meta != null && meta.mode != 'off';
+    Widget line(String name, String value, {Key? key, VoidCallback? onTap}) {
+      final row = Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        spacing: 10,
+        children: [
+          Flexible(
+            child: Text(
+              name,
+              style: AppTextStyle.body.of(context),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
-            if (session == null)
-              ListItem(
-                title: Text(zh ? '重新连接订阅服务' : 'Reconnect subscription service'),
-                trailing: arrow,
-                onTap: () => openSubscriptionService(context, ref),
-              )
-            else
-              ListItem(
-                title: Text(zh ? '我的订阅' : 'My subscription'),
-                subtitle: used == null
-                    ? null
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (quota != null && quota > 0) ...[
-                            const SizedBox(height: 8),
-                            Text(
-                              '${zh ? "剩余" : "Remaining"} ${(quota - used).clamp(0, quota).traffic.show}',
-                              style: data,
-                            ),
-                            const SizedBox(height: 10),
-                            LinearProgressIndicator(
-                              value: (used / quota).clamp(0.0, 1.0),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              '${l.usedTraffic} ${used.traffic.show} / ${quota.traffic.show}',
-                              style: caption,
-                            ),
-                          ] else
-                            Text(
-                              '${l.usedTraffic} ${used.traffic.show}',
-                              style: caption,
-                            ),
-                        ],
-                      ),
-                trailing: arrow,
-                onTap: () => ref
-                    .read(currentPageLabelProvider.notifier)
-                    .toPage(PageLabel.myPlan),
-              ),
-          ],
-        ),
-      ],
-    );
-    final routes = generateSection(
-      title: strings.routingTreeTitle,
-      items: [
-        if (!rule)
-          ListItem(
-            title: Text(
-              mode == Mode.global
-                  ? (zh
-                        ? '全局（保留订阅保护规则）'
-                        : 'Global with subscription safeguards')
-                  : l.direct,
-            ),
-            subtitle: Text(zh ? '恢复分流' : 'Restore routing'),
-            trailing: arrow,
-            onTap: () =>
-                ref.read(setupActionProvider.notifier).changeMode(Mode.rule),
-          )
-        else
-          for (final id in ['Default', 'YouTube', 'Media', 'CDN', 'AdBlock'])
-            if (id == 'Default' || (tree?.preferences?.editable(id) ?? false))
-              ListItem(
-                key: Key('dashboard_scene_$id'),
-                title: Text(
-                  id == 'Default'
-                      ? (zh ? '默认线路' : 'Default route')
-                      : formatMyPlanSceneLabel(id, isZh: zh),
-                ),
-                subtitle: tree == null
-                    ? null
-                    : Text(routeSummary(tree, id, zh: zh), style: caption),
-                trailing: session?.grant == null ? arrow : null,
-                onTap: session?.grant == null ? () => shortcuts.open(id) : null,
-              ),
-        if (session?.grant == null)
-          ListItem(
-            title: Text(zh ? '查看全部' : 'All routes'),
-            trailing: arrow,
-            onTap: () => shortcuts.open(null),
           ),
-      ],
-    );
-    final recent = generateSection(
-      items: [
-        ListItem(
-          leading: const GlyphIcon(AppGlyphs.speed),
-          title: Text(zh ? '最近优选' : 'Latest selection'),
-          subtitle: Text(
-            activity == null
-                ? (zh ? '暂无记录' : 'No history')
-                : '${activity.at.toLocal().toString().substring(5, 16)}  ${activity.message}',
-            style: caption,
-          ),
-          trailing: meta != null && meta.mode != 'off' ? arrow : null,
-          onTap: meta == null || meta.mode == 'off'
-              ? null
-              : () => openCfOptimizer(
-                  context,
-                  profile: profile,
-                  advanced: ref.read(horizonAdvancedProvider),
-                  customCidrs: meta.customCidrs,
-                  quick: true,
-                ),
-        ),
-      ],
-    );
-    return Scaffold(
-      title: l.dashboard,
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final wide =
-              session != null &&
-              constraints.maxWidth >=
-                  760 * MediaQuery.textScalerOf(context).scale(1);
-          return ListView(
-            padding: EdgeInsets.fromLTRB(
-              16,
-              context.contentTopPadding,
-              16,
-              24 + context.bottomInset,
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: caption,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
+          ),
+          if (onTap != null)
+            const GlyphIcon(AppGlyphs.chevronForward, size: 16),
+        ],
+      );
+      if (onTap == null) {
+        return Padding(
+          key: key,
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: row,
+        );
+      }
+      return TextButton(key: key, onPressed: onTap, child: row);
+    }
+
+    return DashboardCard(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final compact =
+              box.maxHeight < 140 * MediaQuery.textScalerOf(context).scale(1);
+          final rows = Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Center(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: wide ? 1024 : 500),
-                  child: wide
-                      ? Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(child: summary),
-                            const SizedBox(width: 32),
-                            Expanded(child: Column(children: [routes, recent])),
-                          ],
-                        )
-                      : Column(
-                          children: [
-                            summary,
-                            if (session != null) ...[recent, routes],
-                          ],
+              DashboardCardHeader(glyph: AppGlyphs.split, title: title),
+              if (mode != Mode.rule)
+                line(
+                  mode == Mode.global
+                      ? (zh ? '全局（保留保护规则）' : 'Protected global')
+                      : l.direct,
+                  zh ? '恢复分流' : 'Restore routing',
+                  onTap: () => ref
+                      .read(setupActionProvider.notifier)
+                      .changeMode(Mode.rule),
+                )
+              else if (session == null)
+                line(l.rule, zh ? '需授权查看线路' : 'Authorization required')
+              else
+                for (final id in [
+                  'Default',
+                  if (advanced &&
+                      !compact &&
+                      tree?.preferences?.resolved.containsKey('Final') == true)
+                    'Final',
+                  if (!compact) ...['YouTube', 'Media', 'CDN', 'AdBlock'],
+                ])
+                  if (id == 'Default' ||
+                      (tree?.preferences?.editable(id) ?? false))
+                    line(
+                      id == 'Default'
+                          ? (zh ? '默认线路' : 'Default route')
+                          : formatMyPlanSceneLabel(id, isZh: zh),
+                      tree == null
+                          ? '—'
+                          : routeSummary(tree, id, zh: zh, advanced: advanced),
+                      key: Key('dashboard_scene_$id'),
+                    ),
+              if (advanced)
+                line(
+                  zh ? '最近优选' : 'Latest selection',
+                  activity == null
+                      ? (zh ? '暂无记录' : 'No history')
+                      : activity.message,
+                  onTap: !canOptimize
+                      ? null
+                      : () => openCfOptimizer(
+                          context,
+                          profile: profile,
+                          advanced: ref.read(horizonAdvancedProvider),
+                          customCidrs: meta.customCidrs,
+                          quick: true,
                         ),
                 ),
-              ),
             ],
           );
+          return box.hasBoundedHeight
+              ? SingleChildScrollView(child: rows)
+              : rows;
         },
       ),
     );

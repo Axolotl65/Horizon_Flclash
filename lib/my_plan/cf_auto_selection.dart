@@ -13,6 +13,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'cf_screen.dart';
+import 'cf_trial_budget.dart';
+import 'cf_download_history.dart';
 import 'cf_snapshot.dart';
 import 'cf_auto_quality.dart';
 import 'cf_optimizer.dart';
@@ -36,7 +38,19 @@ final cfAutoSweepProvider = Provider((ref) {
     List<String> cidrs,
     bool dualStack,
     int count,
-  ) => screen.run(core, snapshot, profile, cidrs, dualStack, count, downloads);
+    CfTrialBudget budget,
+    CfObservationRound round,
+  ) => screen.run(
+    core,
+    snapshot,
+    profile,
+    cidrs,
+    dualStack,
+    count,
+    downloads,
+    budget: budget,
+    round: round,
+  );
 });
 
 final cfRouteDelayReporterProvider = Provider<void Function(int)?>((ref) {
@@ -218,6 +232,7 @@ class _CfWatcher {
   String waiting = '正在读取优选设置';
   bool _reading = false;
   bool _running = false;
+  bool _pendingPreparation = false;
   String? _active;
   final _pending = <String>{};
   final _delays = <String, int?>{};
@@ -239,7 +254,6 @@ class _CfWatcher {
       ref.read(appVisibleProvider);
 
   void prepare(MyPlanAppliedSubscription applied) {
-    if (_applied == applied) return;
     if (_applied == null) _listen();
     _plans = {};
     _definitions = {};
@@ -282,7 +296,11 @@ class _CfWatcher {
         _watchExpiry(applied);
         _quality.clear();
         _track(route.name);
-        await _readQuality();
+        if (_running || _reading) {
+          _pendingPreparation = true;
+        } else {
+          await _readQuality();
+        }
       } catch (_) {
         if (_current(applied)) {
           waiting = '无法读取优选设置，请检查订阅';
@@ -341,8 +359,19 @@ class _CfWatcher {
   }
 
   void _listen() {
+    ref.listen(localIpProvider, (before, after) {
+      if (before == null && after != null && after.isNotEmpty) {
+        unawaited(_readQuality());
+      }
+    });
     ref.listen(myPlanPortSettingsProvider, (before, after) {
-      if (_plans.isNotEmpty && _applied != null) _watchExpiry(_applied!);
+      if (_plans.isNotEmpty && _applied != null) {
+        final applying = ref.read(cfSelectionSessionProvider).applyingSnapshot;
+        if (applying != null && applying.id == id) {
+          _snapshot = applying.snapshot;
+        }
+        _watchExpiry(_applied!);
+      }
       for (final plan in _plans.values) {
         if (before?.choiceFor(id, plan) != after.choiceFor(id, plan)) {
           _quality.remove(plan.name);
@@ -448,9 +477,15 @@ class _CfWatcher {
         _plans.isEmpty) {
       return;
     }
-    final scope = _scope(applied);
+    _pendingPreparation = false;
     _reading = true;
     try {
+      final work = ref.read(cfSelectionSessionProvider);
+      if (work.pending case final pending?) {
+        await pending;
+        if (!_current(applied)) return;
+      }
+      final scope = _scope(applied);
       final degraded = await ref
           .read(coreHandlerProvider)
           .cfQuality(scope, _plans.keys.toList());
@@ -458,6 +493,13 @@ class _CfWatcher {
           _scope(applied) != scope ||
           degraded['DIRECT'] == true) {
         return;
+      }
+      final selected = _plans[route.name];
+      if (selected != null &&
+          ref.read(localIpProvider) != null &&
+          CfAutoBudget(_prefs, id, selected).lastAttempt == null) {
+        _consider(selected, initial: true);
+        if (_running) return;
       }
       for (final plan in _plans.values) {
         if (route.mode == Mode.global && plan.name != route.name) continue;
@@ -473,10 +515,15 @@ class _CfWatcher {
       );
     } finally {
       _reading = false;
+      if (_pendingPreparation && !_running) unawaited(_readQuality());
     }
   }
 
-  void _consider(CfPlan plan, {bool isDelayAlarm = false}) {
+  void _consider(
+    CfPlan plan, {
+    bool isDelayAlarm = false,
+    bool initial = false,
+  }) {
     final applied = _applied!;
     final work = ref.read(cfSelectionSessionProvider);
     if (work.manual || work.applying) return;
@@ -493,7 +540,7 @@ class _CfWatcher {
     if (override?.mode == CfNodeOverrideMode.domain ||
         override?.mode == CfNodeOverrideMode.fixed ||
         profile.hasPinnedIp ||
-        _snapshot.active?.isEmpty == true) {
+        (!_snapshot.hasDomains && _snapshot.active?.isEmpty == true)) {
       return;
     }
     final budget = CfAutoBudget(
@@ -521,8 +568,10 @@ class _CfWatcher {
         optimizerSettings,
         profile,
         cooldownDue: cooldownDue,
+        initial: initial,
       ).whenComplete(() {
         _running = false;
+        if (_pendingPreparation) unawaited(_readQuality());
       }),
     );
   }
@@ -536,6 +585,7 @@ class _CfWatcher {
     CfOptimizerSettings optimizerSettings,
     CfProfile profile, {
     required bool cooldownDue,
+    required bool initial,
   }) async {
     bool current() =>
         _current(applied) &&
@@ -543,9 +593,10 @@ class _CfWatcher {
         !work.applying &&
         ref.read(myPlanPortSettingsProvider).choiceFor(id, plan) == previous;
     final activity = ref.read(cfActivityProvider.notifier);
-    var reason = '线路或设置变化，已停止复测';
+    var reason = '线路或设置变化，已停止测速';
     final started = DateTime.now();
-    activity.record('${plan.name} · 连接质量下降，已开始自动复测', at: started);
+    final action = initial ? '首次自动优选' : '自动复测';
+    activity.record('${plan.name} · 已开始$action', at: started);
     try {
       // Mode can be changed by a hot update without a full profile push.
       // Compare the running definition with the receipt and local choice.
@@ -584,55 +635,94 @@ class _CfWatcher {
       }
 
       if (!await matchesRunning()) return;
-      if (cooldownDue) {
-        await budget.start(DateTime.now());
+      final firstAttempt = budget.lastAttempt == null;
+      var completelyDead = false;
+      if (!initial) {
+        if (cooldownDue) {
+          await budget.start(DateTime.now());
+          if (!current()) return;
+        }
+        final delay = await cfProxyDelay(
+          ref.container,
+          plan,
+          verifyHttps: true,
+        );
         if (!current()) return;
-      }
-      final delay = await cfProxyDelay(ref.container, plan, verifyHttps: true);
-      if (!current()) return;
-      if (delay == null || delay == 0) {
-        reason = '未取得延迟，未切换';
-        return;
-      }
-      final completelyDead = delay < 0;
-      if (!completelyDead) {
-        // A recovered route must not cause an edge scan.
-        final history = _quality[plan.name]?.baseline;
-        if (history == null || delay < history * 2 || delay < history + 150) {
-          reason = '未确认持续变慢，保留当前地址';
+        if (delay == null || delay == 0) {
+          reason = '未取得延迟，未切换';
+          return;
+        }
+        completelyDead = delay < 0;
+        if (!completelyDead) {
+          final history = _quality[plan.name]?.baseline;
+          if (history == null || delay < history * 2 || delay < history + 150) {
+            reason = '未确认持续变慢，保留当前地址';
+            return;
+          }
+          if (!cooldownDue) {
+            reason = '自动复测冷却中，保留当前地址';
+            return;
+          }
+        }
+        // A URL failure alone cannot establish a route failure.
+        reason = '未确认线路持续异常，保留当前地址';
+        final latest = await core.cfQuality(
+          _scope(applied),
+          _plans.keys.toList(),
+        );
+        if (!current() ||
+            latest['DIRECT'] == true ||
+            latest[plan.name] != true) {
+          return;
+        }
+        if (!cooldownDue) {
+          await fallbackToDomain('当前优选 IP 不可达，请稍后重试');
           return;
         }
       }
-      reason = '未确认线路持续异常，保留当前地址';
-      if (!cooldownDue) {
-        if (completelyDead) {
-          final latest = await core.cfQuality(
-            _scope(applied),
-            _plans.keys.toList(),
-          );
-          if (!current() ||
-              latest['DIRECT'] == true ||
-              latest[plan.name] != true) {
-            return;
-          }
-          await fallbackToDomain('当前优选 IP 不可达，请稍后重试');
-        }
-        return;
-      }
-      // The test URL alone cannot establish a route failure. Re-read after
-      // HTTPS to catch recovery or concurrent direct-path deterioration.
-      final latest = await core.cfQuality(
-        _scope(applied),
-        _plans.keys.toList(),
-      );
-      if (!current() || latest['DIRECT'] == true || latest[plan.name] != true) {
-        return;
+      var snapshot = _snapshot;
+      if (snapshot.hasDomains) {
+        final raw = await core.readConfig(id);
+        if (!current()) return;
+        final proxies = raw['proxies'];
+        if (proxies is! List || cfPlans(proxies)[plan.name] != plan) return;
+        snapshot = CfSnapshot.fromConfig(raw);
+        if (snapshot.active?.isEmpty != false) return;
       }
       final requests = CfScreen.directions(
         plan,
         _definitions[plan.name]!,
         previous,
+        automatic: true,
       );
+      final network = await cfNetworkCost();
+      if (!current()) return;
+      if (initial) {
+        // Only charge a first attempt once the running route and candidates
+        // are ready. A background or pending setup can resume on the next event.
+        if (budget.lastAttempt != null ||
+            ref.read(localIpProvider) == null ||
+            snapshot.active?.isEmpty == true ||
+            requests.any((screen) => screen.protocols.isEmpty)) {
+          return;
+        }
+        await budget.start(DateTime.now());
+        if (!current()) return;
+      }
+      final body = CfTrialBudget(first: firstAttempt, network: network);
+      final evidence = CfObservationRound(
+        plan,
+        DateTime.now(),
+        networkEpoch: route.epoch,
+        profileRevision: applied.version,
+        candidateRevision: snapshot.revision,
+        fixedProtocols: {
+          for (final screen in requests)
+            if (!screen.automaticTransport && screen.protocols.length == 1)
+              screen.download: screen.protocols.single,
+        },
+      );
+      final history = ref.read(cfCandidateHistoryProvider).downloads;
       final sweep = ref.read(cfAutoSweepProvider);
       final dualStack = ref.read(patchClashConfigProvider).ipv6;
       final cidrs =
@@ -642,16 +732,21 @@ class _CfWatcher {
       for (final screen in requests) {
         final ips = await sweep(
           screen,
-          _snapshot,
+          snapshot,
           profile,
           cidrs,
           dualStack,
           requests.length,
+          body,
+          evidence,
         );
-        if (!current()) return;
+        if (!current() || await cfNetworkCost() != network || !current()) {
+          return;
+        }
         reason = '未找到通过检测的地址，未切换';
-        if (ips == null) return;
-        if (ips.isEmpty) {
+        if (ips == null || ips.isEmpty) {
+          history.save(evidence);
+          if (ips == null) return;
           if (completelyDead) await fallbackToDomain('没有通过检测的地址');
           return;
         }
@@ -671,27 +766,24 @@ class _CfWatcher {
         upload: null,
         download: null,
         uploadCandidates: uploads,
+        bodyBudget: body.remaining,
+        largeFirstTrial: body.large,
         downloadCandidates: downloads,
         customCidrs: cidrs,
-        url: 'https://speed.cloudflare.com/__down?bytes=4096',
-        timeout: ref.read(appSettingProvider).delayTestTimeout,
+        url: cfTrialDownloadUrl,
+        timeout: cfTrialTimeout(ref.read(appSettingProvider).delayTestTimeout),
       );
-      if (!current()) return;
+      if (!current() || await cfNetworkCost() != network || !current()) return;
+      body.charge(trial['bytes'] as int, body.remaining);
       if (trial['samples'] case final List samples) {
-        ref
-            .read(cfCandidateHistoryProvider)
-            .downloads
-            .record(
-              plan,
-              {
-                for (final screen in requests)
-                  screen.download: screen.protocols.single,
-              },
-              samples,
-              DateTime.now(),
-            );
+        evidence.chain.addAll(samples.whereType<Map>());
       }
+      history.save(evidence);
+      if (trial['budgetExhausted'] == true) return;
       if (trial['accepted'] != true || trial['downloadVerified'] != true) {
+        reason = trial['downloadVerified'] == true
+            ? '代理下载改善不足，保留当前地址'
+            : '代理下载对照不完整，保留当前地址';
         if (trial['originalHealthy'] == true &&
             trial['previousFailed'] == true) {
           await fallbackToDomain('原域名可用，当前地址异常');
@@ -705,7 +797,7 @@ class _CfWatcher {
               plan.download != null &&
               downloads?.contains(down) != true) ||
           (!plan.split && up != down) ||
-          !_snapshot.allows(up, down) ||
+          !snapshot.allows(up, down) ||
           !await matchesRunning()) {
         return;
       }
@@ -732,7 +824,7 @@ class _CfWatcher {
       if (current()) dialogs.showBanner(reason);
     } finally {
       if (ref.mounted && ref.read(cfActivityProvider)?.at == started) {
-        activity.record('${plan.name} · 自动复测 · $reason');
+        activity.record('${plan.name} · $action · $reason');
       }
     }
   }

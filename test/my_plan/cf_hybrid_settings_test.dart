@@ -12,6 +12,19 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
+  test('old default DNS sources expand without changing explicit lists', () {
+    const old = ['www.wto.org', 'icook.hk', 'cfsaas.080112.xyz'];
+    for (final sources in [old, ['custom.example.org'], <String>[]]) {
+      final saved = CfOptimizerSettings.fromJson({
+        'preferredCnames': sources,
+        'profiles': [{'id': 'default', 'preferredCnames': sources}],
+      });
+      final expected = identical(sources, old) ? const CfOptimizerSettings().preferredCnames : sources;
+      expect(saved.preferredCnames, expected);
+      expect(saved.activeProfile.preferredCnames, expected);
+    }
+  });
+
   test('CfOptimizerSettings defaults to 1h cooldown, CNAME hybrid, and fallback', () {
     const settings = CfOptimizerSettings();
     expect(settings.autoCooldownMinutes, 60);

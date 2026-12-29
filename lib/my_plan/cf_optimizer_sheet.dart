@@ -48,6 +48,7 @@ typedef MyPlanCfTwoStageProbeRunner =
 
 class MyPlanCfOptimizerSheet extends StatefulWidget {
   final CfPlan plan;
+  final String? defaultRoute;
   final CfPreference? previous;
   final bool advanced;
   final bool independentAuto;
@@ -60,6 +61,7 @@ class MyPlanCfOptimizerSheet extends StatefulWidget {
   const MyPlanCfOptimizerSheet({
     super.key,
     required this.plan,
+    this.defaultRoute,
     required this.issue,
     this.previous,
     this.advanced = false,
@@ -220,6 +222,14 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
       }
       if (!current()) throw const FormatException('测速已停止');
       widget.history?.remember(widget.plan, direction, _ipv6, results);
+      // A responsive edge can still be unusable through the tunnel. The
+      // current address is a control in the following proxy comparison.
+      if (_mode == CfMode.auto && existing != null) {
+        final alternative = results
+            .where((r) => r.stable && r.ip != existing)
+            .firstOrNull;
+        if (alternative != null) return alternative.ip;
+      }
       return selectAutomaticCfIp(results, current: existing);
     }
 
@@ -323,7 +333,7 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
     ];
     final mbps = item.downloadMBps;
     if (mbps != null) {
-      parts.add('${mbps.toStringAsFixed(1)} MB/s');
+      parts.add('${_zh ? '边缘' : 'Edge'} ${mbps.toStringAsFixed(1)} MB/s');
     }
     return parts.join(' | ');
   }
@@ -363,6 +373,16 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
                       style: AppTextStyle.footnote.of(context).toTabular,
                     ),
                   ),
+                  if (widget.defaultRoute case final route?
+                      when route != plan.name)
+                    ListItem(
+                      title: Text(
+                        _zh ? '默认线路仍为 $route' : 'Default route remains $route',
+                      ),
+                      subtitle: Text(
+                        _zh ? '固定地址只影响本线路' : 'Pinning affects this route only',
+                      ),
+                    ),
                   if (widget.advanced)
                     for (final target in {?plan.upload, ?plan.download})
                       ListItem(
@@ -463,6 +483,11 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
                     ListItem.toggle(
                       key: const Key('cf_download_test_switch'),
                       title: Text((_zh ? '下载测速' : 'Download test')),
+                      subtitle: Text(
+                        _zh
+                            ? '仅测到边缘，不经过代理主机'
+                            : 'Edge only, excluding the proxy server',
+                      ),
                       value: _enableDownloadTest,
                       onChanged: _probing
                           ? null

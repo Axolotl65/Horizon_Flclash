@@ -6,7 +6,7 @@ List<({String id, String title, List<String> scenes})> _routingGroups(
   (
     id: 'basic_cn',
     title: strings.advancedGroupBasic,
-    scenes: const ['DNS', 'AdBlock', 'CN-Direct'],
+    scenes: const ['DNS', 'AdBlock', 'CN-Direct', 'Final'],
   ),
   (
     id: 'ai_overseas',

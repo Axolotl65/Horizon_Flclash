@@ -49,7 +49,6 @@ void main() {
   final session = MyPlanSession(
     server: Uri.parse('https://panel.example'),
     username: 'alice',
-    userAccessToken: 'tok',
     plan: null,
   );
 

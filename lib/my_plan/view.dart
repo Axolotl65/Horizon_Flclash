@@ -14,12 +14,12 @@ import 'package:fl_clash/views/profiles/preview.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/widgets.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 import 'cf_auto_selection.dart';
 import 'cf_optimizer.dart';
 import 'cf_selection.dart';
+import 'connect_entry.dart';
 import 'deployment_trial.dart';
 import 'deployment_trial_widget.dart';
 import 'device_nodes.dart';
@@ -58,364 +58,43 @@ class MyPlanView extends ConsumerStatefulWidget {
 
 class _MyPlanViewState extends ConsumerState<MyPlanView>
     with WidgetsBindingObserver {
-  static const _lastServerPrefKey = 'my_plan_last_server_v1';
-  static const _lastUsernamePrefKey = 'my_plan_last_username_v1';
-
   bool get _isAndroid => widget.isAndroidOverride ?? system.isAndroid;
 
   bool get _isDesktop =>
       widget.isDesktopOverride ?? (!_isAndroid && system.isDesktop);
-  final _serverController = TextEditingController();
-  final _usernameController = TextEditingController();
-  final _passwordController = TextEditingController();
-  final _totpCodeController = TextEditingController();
-  MyPlanMfaChallenge? _pendingMfaChallenge;
   MyPlanTab _activeTab = MyPlanTab.routing;
-  String? _errorMessage;
   String? _syncError;
   var _routingSync = MyPlanRoutingSync();
   var _routingDraft = RouteDraft();
-  var _serverInvalid = false;
-  var _codeInvalid = false;
-  var _isSigningIn = false;
   var _isAddingProfile = false;
   var _isSyncing = false;
-  var _trustDevice = false;
-  var _trustDeviceTouched = false;
-  var _applyingLoginResult = false;
   var _externalNodesMutated = false;
-  var _loginAttempt = 0;
   String? _hydratedProfilesSessionKey;
-  CancelToken? _loginCancelToken;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    ref.listenManual(routeShortcutProvider, (_, shortcut) {
-      if (shortcut.$1 == 0) return;
-      setState(() {
-        _activeTab = MyPlanTab.routing;
-        if (shortcut.$2 case final scene?) {
-          _routingDraft.scene = scene;
-          _routingDraft.expanded = scene == 'Default' ? 'entry' : 'exit';
-        }
-      });
-    }, fireImmediately: true);
-    unawaited(_restoreRememberedCredentials());
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.detached && mounted) {
+      unawaited(
+        wipeUntrustedMyPlanProfilesWithContainer(
+          ProviderScope.containerOf(context, listen: false),
+        ),
+      );
+    }
     if (state == AppLifecycleState.resumed && mounted) {
       ref.read(myPlanProfileIntegrityTickProvider.notifier).bump();
     }
-    if (state == AppLifecycleState.detached && !_trustDevice && mounted) {
-      final container = ProviderScope.containerOf(context, listen: false);
-      unawaited(wipeUntrustedMyPlanProfilesWithContainer(container));
-    }
-  }
-
-  Future<void> _restoreRememberedCredentials() async {
-    final container = ProviderScope.containerOf(context, listen: false);
-    final login = ref.read(myPlanSessionProvider.notifier);
-    final trustState = await login.loadTrust();
-    if (!mounted) return;
-    if (trustState.wipePending && !trustState.trustedDevice) {
-      await wipeUntrustedMyPlanProfilesWithContainer(container);
-      if (!mounted) return;
-    }
-    if (!_trustDeviceTouched && _trustDevice != trustState.trustedDevice) {
-      setState(() => _trustDevice = trustState.trustedDevice);
-    }
-    var savedServer = '';
-    var savedUsername = '';
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      if (!mounted) return;
-      savedServer = prefs.getString(_lastServerPrefKey)?.trim() ?? '';
-      savedUsername = prefs.getString(_lastUsernamePrefKey)?.trim() ?? '';
-    } catch (_) {}
-    if (savedServer.isEmpty && trustState.savedSession != null) {
-      savedServer = trustState.savedSession!.server.toString();
-    }
-    if (savedUsername.isEmpty && trustState.savedSession != null) {
-      savedUsername = trustState.savedSession!.username;
-    }
-    if (_serverController.text.isEmpty && savedServer.isNotEmpty) {
-      _serverController.text = savedServer;
-    }
-    if (_usernameController.text.isEmpty && savedUsername.isNotEmpty) {
-      _usernameController.text = savedUsername;
-    }
-    if (!_isSigningIn &&
-        _pendingMfaChallenge == null &&
-        ref.read(myPlanSessionProvider) == null) {
-      _applyingLoginResult = true;
-      try {
-        login.restoreTrustedSession(trustState);
-      } finally {
-        _applyingLoginResult = false;
-      }
-    }
-  }
-
-  Future<void> _persistRememberedCredentials(
-    Uri server,
-    String username,
-  ) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_lastServerPrefKey, server.toString());
-      if (username.trim().isNotEmpty) {
-        await prefs.setString(_lastUsernamePrefKey, username.trim());
-      }
-    } catch (_) {}
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _loginAttempt++;
-    _loginCancelToken?.cancel();
-    _passwordController.clear();
-    _totpCodeController.clear();
-    _serverController.dispose();
-    _usernameController.dispose();
-    _passwordController.dispose();
-    _totpCodeController.dispose();
     super.dispose();
-  }
-
-  String _formatLoginFailureMessage(MyPlanL10n myPlanL10n, Object error) {
-    final detail = describeMyPlanErrorDetail(error);
-    return detail == null
-        ? myPlanL10n.loginFailed
-        : '${myPlanL10n.loginFailed} ($detail)';
-  }
-
-  String _mapAuthExceptionMessage(
-    BuildContext context,
-    MyPlanAuthException error,
-  ) {
-    final authStrings = MyPlanAuthStrings.of(context);
-    return switch (error.kind) {
-      MyPlanAuthFailureKind.invalidCredentials =>
-        context.myPlanL10n.loginFailed,
-      MyPlanAuthFailureKind.invalidTotpCode =>
-        error.errorCode == 'unauthorized'
-            ? authStrings.mfaChallengeExpired
-            : authStrings.invalidTotpCode,
-      MyPlanAuthFailureKind.rateLimited => authStrings.rateLimited,
-      MyPlanAuthFailureKind.networkOrServer => authStrings.networkOrServerError,
-    };
-  }
-
-  void _applyAuthenticatedSession(int attempt, MyPlanSession session) {
-    if (!mounted ||
-        attempt != _loginAttempt ||
-        ref.read(myPlanSessionProvider) != null) {
-      return;
-    }
-    _totpCodeController.clear();
-    _pendingMfaChallenge = null;
-    _codeInvalid = false;
-    unawaited(_persistRememberedCredentials(session.server, session.username));
-    if (_trustDevice) {
-      unawaited(MyPlanDeviceTrustStore.instance.saveTrustedSession(session));
-    } else {
-      unawaited(MyPlanDeviceTrustStore.instance.markUntrustedSession());
-    }
-    _applyingLoginResult = true;
-    try {
-      ref.read(myPlanSessionProvider.notifier).signIn(session);
-    } finally {
-      _applyingLoginResult = false;
-    }
-  }
-
-  Future<void> _signIn() async {
-    if (_isSigningIn) return;
-    final myPlanL10n = context.myPlanL10n;
-    late final Uri server;
-    try {
-      server = parseMyPlanServer(_serverController.text);
-    } on FormatException {
-      setState(() {
-        _errorMessage = myPlanL10n.invalidServerAddress;
-        _serverInvalid = true;
-      });
-      _passwordController.clear();
-      return;
-    }
-    ref.read(myPlanSessionProvider.notifier).cancelRestore();
-    setState(() {
-      _isSigningIn = true;
-      _errorMessage = null;
-      _syncError = null;
-      _serverInvalid = false;
-      _codeInvalid = false;
-    });
-    final attempt = ++_loginAttempt;
-    final cancelToken = CancelToken();
-    _loginCancelToken = cancelToken;
-    final password = _passwordController.text;
-    _passwordController.clear();
-    try {
-      final session = await ref
-          .read(myPlanRepositoryProvider)
-          .login(
-            server: server,
-            username: _usernameController.text.trim(),
-            password: password,
-            cancelToken: cancelToken,
-          );
-      _applyAuthenticatedSession(attempt, session);
-    } on MyPlanMfaRequiredException catch (error) {
-      if (!mounted ||
-          attempt != _loginAttempt ||
-          ref.read(myPlanSessionProvider) != null) {
-        return;
-      }
-      _totpCodeController.clear();
-      setState(() {
-        _pendingMfaChallenge = error.challenge;
-        _errorMessage = null;
-        _codeInvalid = false;
-      });
-    } on MyPlanAuthException catch (error) {
-      if (!mounted || attempt != _loginAttempt) return;
-      commonPrint.log(
-        'my_plan sign-in failed (${server.host}): '
-        '${describeMyPlanErrorDetail(error) ?? compactError(error)}',
-        logLevel: LogLevel.warning,
-      );
-      setState(() => _errorMessage = _mapAuthExceptionMessage(context, error));
-    } on DioException catch (error) {
-      if (error.type == DioExceptionType.cancel ||
-          !mounted ||
-          attempt != _loginAttempt) {
-        return;
-      }
-      commonPrint.log(
-        'my_plan sign-in failed (${server.host}): '
-        '${describeMyPlanErrorDetail(error) ?? compactError(error)}',
-        logLevel: LogLevel.warning,
-      );
-      final message = error.response == null
-          ? _formatLoginFailureMessage(myPlanL10n, error)
-          : switch (classifyMyPlanAuthException(error)) {
-              final authError
-                  when authError.kind == MyPlanAuthFailureKind.rateLimited =>
-                MyPlanAuthStrings.of(context).rateLimited,
-              _ => _formatLoginFailureMessage(myPlanL10n, error),
-            };
-      setState(() => _errorMessage = message);
-    } on FormatException catch (error) {
-      if (!mounted || attempt != _loginAttempt) return;
-      commonPrint.log(
-        'my_plan sign-in parse failed (${server.host}): '
-        '${describeMyPlanErrorDetail(error) ?? compactError(error)}',
-        logLevel: LogLevel.warning,
-      );
-      setState(
-        () => _errorMessage = _formatLoginFailureMessage(myPlanL10n, error),
-      );
-    } finally {
-      final isActiveAttempt = identical(_loginCancelToken, cancelToken);
-      if (isActiveAttempt) {
-        _loginCancelToken = null;
-      }
-      if (mounted) {
-        _passwordController.clear();
-        if (isActiveAttempt) {
-          setState(() => _isSigningIn = false);
-        }
-      }
-    }
-  }
-
-  Future<void> _verifyTwoFactor() async {
-    if (_isSigningIn) return;
-    final challenge = _pendingMfaChallenge;
-    if (challenge == null) return;
-    final authStrings = MyPlanAuthStrings.of(context);
-    final code = _totpCodeController.text.trim();
-    if (code.isEmpty) {
-      setState(() {
-        _errorMessage = authStrings.mfaCodeRequired;
-        _codeInvalid = true;
-      });
-      return;
-    }
-    setState(() {
-      _isSigningIn = true;
-      _errorMessage = null;
-      _syncError = null;
-      _codeInvalid = false;
-    });
-    final attempt = ++_loginAttempt;
-    final cancelToken = CancelToken();
-    _loginCancelToken = cancelToken;
-    _totpCodeController.clear();
-    try {
-      final session = await ref
-          .read(myPlanRepositoryProvider)
-          .verifyTwoFactorLogin(
-            server: challenge.server,
-            challengeToken: challenge.challengeToken,
-            code: code,
-            cancelToken: cancelToken,
-          );
-      _applyAuthenticatedSession(attempt, session);
-    } on MyPlanAuthException catch (error) {
-      if (!mounted || attempt != _loginAttempt) return;
-      setState(() {
-        _errorMessage = _mapAuthExceptionMessage(context, error);
-        _codeInvalid = error.kind == MyPlanAuthFailureKind.invalidTotpCode;
-      });
-    } on DioException catch (error) {
-      if (error.type == DioExceptionType.cancel ||
-          !mounted ||
-          attempt != _loginAttempt) {
-        return;
-      }
-      final mapped = classifyMyPlanAuthException(error, isTwoFactor: true);
-      setState(() {
-        _errorMessage = _mapAuthExceptionMessage(context, mapped);
-        _codeInvalid = mapped.kind == MyPlanAuthFailureKind.invalidTotpCode;
-      });
-    } on FormatException {
-      if (!mounted || attempt != _loginAttempt) return;
-      setState(() {
-        _errorMessage = authStrings.networkOrServerError;
-      });
-    } finally {
-      final isActiveAttempt = identical(_loginCancelToken, cancelToken);
-      if (isActiveAttempt) {
-        _loginCancelToken = null;
-      }
-      if (mounted) {
-        _totpCodeController.clear();
-        if (isActiveAttempt) {
-          setState(() => _isSigningIn = false);
-        }
-      }
-    }
-  }
-
-  void _cancelTwoFactorChallenge() {
-    _loginAttempt++;
-    _loginCancelToken?.cancel();
-    _loginCancelToken = null;
-    _totpCodeController.clear();
-    setState(() {
-      _pendingMfaChallenge = null;
-      _errorMessage = null;
-      _syncError = null;
-      _codeInvalid = false;
-      _isSigningIn = false;
-    });
   }
 
   Future<void> _exitPreviousTrial(ProviderContainer container) async {
@@ -433,21 +112,8 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     }
   }
 
-  Future<void> _cleanupSessionOnSignOut(
-    ProviderContainer container, {
-    required bool wipeUntrusted,
-  }) async {
-    await MyPlanDeviceTrustStore.instance.clearSavedSession();
-    if (wipeUntrusted) {
-      await wipeUntrustedMyPlanProfilesWithContainer(container, force: true);
-    } else {
-      await _exitPreviousTrial(container);
-    }
-  }
-
   void _signOut() {
     final active = ref.read(myPlanSessionProvider);
-    final hadSession = active != null;
     if (active?.grant case final grant?) {
       unawaited(
         grant.revoke().then((ok) {
@@ -457,28 +123,14 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         }),
       );
     }
-    final shouldWipeUntrusted =
-        !_trustDevice && hadSession && active.grant == null;
     final container = ProviderScope.containerOf(context, listen: false);
-    _loginAttempt++;
-    _loginCancelToken?.cancel();
-    _loginCancelToken = null;
-    _passwordController.clear();
-    _totpCodeController.clear();
     ref.read(myPlanLocalWorkspaceModeProvider.notifier).clear();
     ref.read(myPlanSessionProvider.notifier).signOut();
-    unawaited(
-      _cleanupSessionOnSignOut(container, wipeUntrusted: shouldWipeUntrusted),
-    );
+    unawaited(_exitPreviousTrial(container));
     setState(() {
-      _pendingMfaChallenge = null;
       _activeTab = MyPlanTab.routing;
       _hydratedProfilesSessionKey = null;
-      _errorMessage = null;
       _syncError = null;
-      _serverInvalid = false;
-      _codeInvalid = false;
-      _isSigningIn = false;
     });
   }
 
@@ -1081,14 +733,6 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         _isAddingProfile = false;
         _syncError = null;
       }
-      if (_isSigningIn && !_applyingLoginResult && previous != next) {
-        _loginAttempt++;
-        _loginCancelToken?.cancel();
-        _loginCancelToken = null;
-        if (mounted) {
-          setState(() => _isSigningIn = false);
-        }
-      }
       if (next == null && previous != null) {
         _hydratedProfilesSessionKey = null;
       }
@@ -1096,11 +740,6 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         unawaited(
           _exitPreviousTrial(ProviderScope.containerOf(context, listen: false)),
         );
-      }
-      if (next != null && _pendingMfaChallenge != null) {
-        _totpCodeController.clear();
-        _pendingMfaChallenge = null;
-        _codeInvalid = false;
       }
     });
     final session = ref.watch(myPlanSessionProvider);
@@ -1117,23 +756,9 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
             logLevel: LogLevel.warning,
           );
         }
-        if (session.grant == null &&
-            error is DioException &&
-            error.response?.statusCode == 401 &&
-            ref.read(myPlanSessionProvider) == session) {
-          final container = ProviderScope.containerOf(context, listen: false);
-          ref.read(myPlanSessionProvider.notifier).signOut(session);
-          unawaited(
-            _cleanupSessionOnSignOut(container, wipeUntrusted: !_trustDevice),
-          );
-          if (mounted) {
-            setState(() => _errorMessage = myPlanL10n.sessionExpired);
-          }
-        }
       });
     }
-    final isLoading =
-        _isSigningIn || _isSyncing || (dashboard?.isLoading ?? false);
+    final isLoading = _isSyncing || (dashboard?.isLoading ?? false);
     final subscriptionUrl = dashboard?.value?.mihomoSubscriptionUrl;
     return Scaffold(
       backgroundColor: SurfaceLevel.page.colorOf(context.colorScheme),
@@ -1161,7 +786,23 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
                   16,
                   32 + bodyContext.bottomInset,
                 ),
-                children: [_buildSignIn(localizations)],
+                children: [
+                  ListItem(
+                    leading: const GlyphIcon(AppGlyphs.link),
+                    title: Text(
+                      myPlanRoutingStrings(context).isZh
+                          ? '连接订阅服务'
+                          : 'Connect subscription service',
+                    ),
+                    subtitle: Text(
+                      myPlanRoutingStrings(context).isZh
+                          ? '在浏览器中授权'
+                          : 'Authorize in browser',
+                    ),
+                    trailing: const GlyphIcon(AppGlyphs.chevronForward),
+                    onTap: () => openSubscriptionService(context, ref),
+                  ),
+                ],
               );
             }
             if (dashboard == null) {
@@ -1183,38 +824,6 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
           },
         ),
       ),
-    );
-  }
-
-  Widget _buildSignIn(AppLocalizations localizations) {
-    if (_pendingMfaChallenge case final challenge?) {
-      return MyPlanTwoFactorSection(
-        challenge: challenge,
-        totpCodeController: _totpCodeController,
-        errorMessage: _errorMessage,
-        codeInvalid: _codeInvalid,
-        isSigningIn: _isSigningIn,
-        onClearCodeInvalid: () => setState(() => _codeInvalid = false),
-        onVerify: () => unawaited(_verifyTwoFactor()),
-        onBackToCredentials: _cancelTwoFactorChallenge,
-      );
-    }
-    return MyPlanSignInSection(
-      serverController: _serverController,
-      usernameController: _usernameController,
-      passwordController: _passwordController,
-      errorMessage: _errorMessage,
-      serverInvalid: _serverInvalid,
-      isSigningIn: _isSigningIn,
-      trustDevice: _trustDevice,
-      onTrustDeviceChanged: (value) {
-        setState(() {
-          _trustDevice = value;
-          _trustDeviceTouched = true;
-        });
-      },
-      onClearServerInvalid: () => setState(() => _serverInvalid = false),
-      onSignIn: () => unawaited(_signIn()),
     );
   }
 
@@ -1561,7 +1170,10 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
               switch (effectiveTab) {
                 MyPlanTab.routing when needsCheck => const SizedBox.shrink(),
                 MyPlanTab.routing => _buildRoutingTab(
-                  cfShortcut: effectiveCfMode != 'off' && matchedProfile != null
+                  cfShortcut:
+                      isAdvancedMode &&
+                          effectiveCfMode != 'off' &&
+                          matchedProfile != null
                       ? CfShortcut(
                           profile: matchedProfile,
                           advanced: isAdvancedMode,
@@ -1655,18 +1267,26 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
               ? '在网页更改方案后，点击同步。'
               : 'Change your plan on the web, then sync.',
           items: [
-            if (tree != null)
+            if (tree != null) ...[
               for (final scene
                   in tree.preferences?.resolved.keys ?? const <String>[])
-                DecorationListItem(
-                  title: Text(
-                    scene == 'Default'
-                        ? (zh ? '默认线路' : 'Default route')
-                        : formatMyPlanSceneLabel(scene, isZh: zh),
+                if (scene != 'Final' || isAdvancedMode)
+                  DecorationListItem(
+                    title: Text(
+                      scene == 'Default'
+                          ? (zh ? '默认线路' : 'Default route')
+                          : formatMyPlanSceneLabel(scene, isZh: zh),
+                    ),
+                    subtitle: Text(
+                      routeSummary(
+                        tree,
+                        scene,
+                        zh: zh,
+                        advanced: isAdvancedMode,
+                      ),
+                    ),
                   ),
-                  subtitle: Text(routeSummary(tree, scene, zh: zh)),
-                )
-            else if (routingTreeAsync.hasError)
+            ] else if (routingTreeAsync.hasError)
               DecorationListItem(
                 title: Text(zh ? '暂时无法加载线路' : 'Could not load routes'),
                 trailing: TonalButton(
@@ -1913,27 +1533,28 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
                 ref.read(setupActionProvider.notifier).changeMode(mode),
           ),
         if (session.grant == null) ...[
-          ListItem(
-            leading: const GlyphIcon(AppGlyphs.swap),
-            title: Text(myPlanL10n.clientChain),
-            subtitle: chain == null
-                ? null
-                : Text(
-                    chain.enabled
-                        ? _chainSubtitle(chain, nodePlans)
-                        : myPlanL10n.clientChainDisabled,
-                  ),
-            trailing: const GlyphIcon(AppGlyphs.chevronForward),
-            onTap: () => unawaited(
-              _openClientChainSheet(
-                session,
-                chain,
-                nodePlans,
-                isAdvancedMode,
-                matchedProfile,
+          if (isAdvancedMode)
+            ListItem(
+              leading: const GlyphIcon(AppGlyphs.swap),
+              title: Text(myPlanL10n.clientChain),
+              subtitle: chain == null
+                  ? null
+                  : Text(
+                      chain.enabled
+                          ? _chainSubtitle(chain, nodePlans)
+                          : myPlanL10n.clientChainDisabled,
+                    ),
+              trailing: const GlyphIcon(AppGlyphs.chevronForward),
+              onTap: () => unawaited(
+                _openClientChainSheet(
+                  session,
+                  chain,
+                  nodePlans,
+                  isAdvancedMode,
+                  matchedProfile,
+                ),
               ),
             ),
-          ),
           ListItem.toggle(
             leading: const GlyphIcon(AppGlyphs.dns),
             title: Text(myPlanL10n.strictDns),
@@ -1941,7 +1562,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
             onChanged: (enabled) =>
                 unawaited(_toggleStrictDns(session, enabled, matchedProfile)),
           ),
-          if (edgeNodes.isNotEmpty)
+          if (isAdvancedMode && edgeNodes.isNotEmpty)
             ListItem(
               leading: const GlyphIcon(AppGlyphs.split),
               title: Text(myPlanL10n.serverRouter),

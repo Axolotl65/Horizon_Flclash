@@ -184,14 +184,7 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
       final previous = await store.load(id);
       final tracked = previous?.url == profile.url;
       if (tracked) checkCurrent();
-      final trust = current == null && tracked && !importing
-          ? await login.loadTrust()
-          : null;
-      if (trust != null) checkCurrent();
-      final session =
-          connecting ??
-          current ??
-          (trust == null ? null : login.trustedSession(trust));
+      final session = connecting ?? current;
       final dashboard = session == null
           ? null
           : myPlanDashboardProvider(session);
@@ -240,11 +233,6 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
           previous.accountKey.isNotEmpty &&
           previous.accountKey != account) {
         throw StateError('Subscription belongs to another account');
-      }
-      if (trust != null) {
-        login.restoreTrustedSession(trust);
-        current = session;
-        checkCurrent();
       }
       DevicePlan? plan;
       var version = '';

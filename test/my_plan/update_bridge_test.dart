@@ -56,7 +56,6 @@ void main() {
   final session = MyPlanSession(
     server: Uri.parse('https://horizon.example:8443'),
     username: 'alice',
-    userAccessToken: 'tok-secret-123',
     plan: null,
   );
 
@@ -107,7 +106,6 @@ void main() {
         grant: grant,
         server: Uri.parse(grant.issuer),
         username: grant.username,
-        userAccessToken: '',
         plan: null,
       ),
     ]) {

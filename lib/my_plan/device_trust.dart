@@ -30,13 +30,11 @@ const _intListEq = ListEquality<int>();
 class MyPlanDeviceTrustState {
   final bool trustedDevice;
   final bool wipePending;
-  final MyPlanSession? savedSession;
   final List<int> managedProfileIds;
 
   const MyPlanDeviceTrustState({
     this.trustedDevice = false,
     this.wipePending = false,
-    this.savedSession,
     this.managedProfileIds = const [],
   });
 
@@ -45,15 +43,6 @@ class MyPlanDeviceTrustState {
     return other is MyPlanDeviceTrustState &&
         other.trustedDevice == trustedDevice &&
         other.wipePending == wipePending &&
-        other.savedSession?.server == savedSession?.server &&
-        other.savedSession?.username == savedSession?.username &&
-        other.savedSession?.userAccessToken == savedSession?.userAccessToken &&
-        other.savedSession?.totpEnabled == savedSession?.totpEnabled &&
-        other.savedSession?.mfaVerified == savedSession?.mfaVerified &&
-        other.savedSession?.plan?.id == savedSession?.plan?.id &&
-        other.savedSession?.plan?.label == savedSession?.plan?.label &&
-        other.savedSession?.plan?.periodQuotaBytes ==
-            savedSession?.plan?.periodQuotaBytes &&
         _intListEq.equals(other.managedProfileIds, managedProfileIds);
   }
 
@@ -61,99 +50,8 @@ class MyPlanDeviceTrustState {
   int get hashCode => Object.hash(
     trustedDevice,
     wipePending,
-    savedSession?.server,
-    savedSession?.username,
-    savedSession?.userAccessToken,
-    savedSession?.totpEnabled,
-    savedSession?.mfaVerified,
-    savedSession?.plan?.id,
-    savedSession?.plan?.label,
-    savedSession?.plan?.periodQuotaBytes,
     _intListEq.hash(managedProfileIds),
   );
-}
-
-Map<String, Object?> encodeMyPlanSessionForTrustStore(MyPlanSession session) {
-  return <String, Object?>{
-    'server': session.server.toString(),
-    'username': session.username,
-    'userAccessToken': session.userAccessToken,
-    'totpEnabled': session.totpEnabled,
-    'mfaVerified': session.mfaVerified,
-    if (session.plan case final plan?)
-      'plan': <String, Object?>{
-        'id': plan.id,
-        'label': plan.label,
-        'periodQuotaBytes': plan.periodQuotaBytes,
-      },
-  };
-}
-
-MyPlanSession? decodeMyPlanSessionFromTrustStore(String? raw) {
-  if (raw == null || raw.trim().isEmpty) {
-    return null;
-  }
-  try {
-    final decoded = jsonDecode(raw);
-    if (decoded is! Map) {
-      return null;
-    }
-    final rawServer = decoded['server'];
-    if (rawServer is! String || rawServer.trim().isEmpty) {
-      return null;
-    }
-    final server = Uri.tryParse(rawServer.trim());
-    if (server == null || !server.hasScheme || server.host.isEmpty) {
-      return null;
-    }
-    final rawUsername = decoded['username'];
-    if (rawUsername is! String || rawUsername.trim().isEmpty) {
-      return null;
-    }
-    final rawToken = decoded['userAccessToken'] ?? decoded['user_access_token'];
-    if (rawToken is! String || rawToken.isEmpty) {
-      return null;
-    }
-    final totpEnabled =
-        decoded['totpEnabled'] == true || decoded['totp_enabled'] == true;
-    final mfaVerified =
-        decoded['mfaVerified'] == true || decoded['mfa_verified'] == true;
-
-    MyPlanSummary? plan;
-    final rawPlan = decoded['plan'];
-    if (rawPlan is Map) {
-      final planId = rawPlan['id'];
-      final planLabel = rawPlan['label'];
-      final rawQuota =
-          rawPlan['periodQuotaBytes'] ?? rawPlan['period_quota_bytes'];
-      final quotaBytes = switch (rawQuota) {
-        final int value => value,
-        final num value => value.toInt(),
-        _ => null,
-      };
-      if (planId is String &&
-          planId.isNotEmpty &&
-          planLabel is String &&
-          quotaBytes != null) {
-        plan = MyPlanSummary(
-          id: planId,
-          label: planLabel,
-          periodQuotaBytes: quotaBytes,
-        );
-      }
-    }
-
-    return MyPlanSession(
-      server: server,
-      username: rawUsername.trim(),
-      userAccessToken: rawToken,
-      plan: plan,
-      totpEnabled: totpEnabled,
-      mfaVerified: mfaVerified,
-    );
-  } catch (_) {
-    return null;
-  }
 }
 
 class MyPlanDeviceTrustStore {
@@ -163,7 +61,7 @@ class MyPlanDeviceTrustStore {
   }) : _prefsProvider = prefsProvider ?? _defaultPrefsProvider,
        _secureStorage = secureStorage;
 
-  // Use the same preference slot as legacy sign-in so only one can be restored.
+  // Only this exact marker permits recovery from secure storage.
   // Removing this marker disables recovery even when the keyring is locked.
   static const _connected = '{"device":true}';
   final ConnectStorage _secureStorage;
@@ -299,9 +197,6 @@ class MyPlanDeviceTrustStore {
     return MyPlanDeviceTrustState(
       trustedDevice: _readBool(prefs, myPlanTrustedDevicePrefKey),
       wipePending: _readBool(prefs, myPlanWipeProfilesOnExitPrefKey),
-      savedSession: decodeMyPlanSessionFromTrustStore(
-        _readString(prefs, myPlanSavedSessionPrefKey),
-      ),
       managedProfileIds: managedIds,
     );
   }
@@ -412,33 +307,9 @@ class MyPlanDeviceTrustStore {
       return MyPlanSession(
         server: Uri.parse(grant.issuer),
         username: grant.username,
-        userAccessToken: '',
         plan: null,
         grant: grant,
       );
-    });
-  }
-
-  Future<void> saveTrustedSession(MyPlanSession session) {
-    if (session.grant case final grant?) {
-      return saveConnectedSession(grant).then((_) {});
-    }
-    return _enqueue(() async {
-      final prefs = await _safePrefs();
-      await _forgetDevice(prefs);
-      if (prefs == null) {
-        return;
-      }
-      try {
-        await Future.wait([
-          prefs.setBool(myPlanTrustedDevicePrefKey, true),
-          prefs.setBool(myPlanWipeProfilesOnExitPrefKey, false),
-          prefs.setString(
-            myPlanSavedSessionPrefKey,
-            jsonEncode(encodeMyPlanSessionForTrustStore(session)),
-          ),
-        ]);
-      } catch (_) {}
     });
   }
 

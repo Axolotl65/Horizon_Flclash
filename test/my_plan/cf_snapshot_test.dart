@@ -183,6 +183,62 @@ void main() {
     },
   );
 
+  test(
+    'paired confirmation supersedes the small probe and preserves both families',
+    () {
+      final history = CfDownloadHistory();
+      final plan = cfPlans(_raw()['proxies']).values.single;
+      final now = DateTime.now();
+      final pool = {
+        for (var i = 1; i <= 6; i++) '192.0.2.$i': i == 1 ? 'HK' : 'JP',
+        _v6: 'HK',
+      };
+      for (var n = 0; n < 2; n++) {
+        history.record(
+          plan,
+          {true: 'h2', false: 'h3'},
+          [
+            for (final id in [2, 6]) ...[
+              {
+                'upload': '192.0.2.$id',
+                'download': '192.0.2.$id',
+                'outcome': 'complete',
+                'bytes': 4096,
+                'maxGapMs': 0,
+              },
+              {
+                'upload': '192.0.2.$id',
+                'download': '192.0.2.$id',
+                'outcome': id == 2 ? 'truncated' : 'complete',
+                'bytes': 36 << 10,
+                'maxGapMs': 10,
+              },
+            ],
+            {
+              'upload': '192.0.2.6',
+              'download': '192.0.2.2',
+              'outcome': 'error',
+            },
+          ],
+          now,
+        );
+      }
+      for (final down in [false, true]) {
+        final selected = history.shortlist(
+          plan,
+          down,
+          down ? 'h2' : 'h3',
+          pool,
+          now,
+        );
+        expect(selected, hasLength(5));
+        expect(selected.first, '192.0.2.6');
+        expect(selected, contains(_v6));
+        expect(selected, isNot(contains('192.0.2.2')));
+      }
+    },
+  );
+
   test('automatic pairs expire atomically, manual pins keep their intent', () {
     for (final mode in [CfMode.auto, CfMode.fixed]) {
       final raw = _raw();

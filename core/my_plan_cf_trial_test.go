@@ -48,11 +48,12 @@ func TestCfTrialXHTTPRoundTrip(t *testing.T) {
 	response := bytes.Repeat([]byte("d"), 128<<10)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/__down" {
-			if r.Method != http.MethodGet || r.URL.Query().Get("nonce") == "" || r.URL.Query().Get("bytes") != "4096" || r.Header.Get("Accept-Encoding") != "identity" {
+			if r.Method != http.MethodGet || r.URL.Query().Get("nonce") == "" || r.URL.Query().Get("bytes") != "4096" && r.URL.Query().Get("bytes") != "36864" || r.Header.Get("Accept-Encoding") != "identity" {
 				t.Error("unexpected download request")
 			}
-			w.Header().Set("Content-Length", "4096")
-			w.Write(response[:4096])
+			n, _ := strconv.Atoi(r.URL.Query().Get("bytes"))
+			w.Header().Set("Content-Length", strconv.Itoa(n))
+			w.Write(response[:n])
 			return
 		}
 		if r.URL.Path == "/ping" {
@@ -132,6 +133,10 @@ func TestCfTrialXHTTPRoundTrip(t *testing.T) {
 	if s.err != nil || !s.downloadVerified || s.payloadVerified || s.downloaded != 4096 || s.first <= 0 {
 		t.Fatalf("bounded download: %+v", s)
 	}
+	s = measure(cfTrialTarget{url: cfTrialDownloadURL, downloadBytes: cfConfirmationBytes("android")})
+	if s.err != nil || !s.downloadVerified || s.downloaded != 36<<10 {
+		t.Fatalf("confirmation through tunnel: %+v", s)
+	}
 	s = measure(cfTrialTarget{url: server.URL + "/ping"})
 	if s.err != nil || s.payloadVerified || s.downloaded != 0 {
 		t.Fatalf("connectivity test: %+v", s)
@@ -141,7 +146,7 @@ func TestCfTrialXHTTPRoundTrip(t *testing.T) {
 func TestCfTrialControlsAndPairing(t *testing.T) {
 	ips := []string{"192.0.2.1", "2001:db8::1", "192.0.2.2", "192.0.2.3", "192.0.2.4"}
 	plan := cfTrialPlan{current: cfTrialPair{"192.0.2.5", "192.0.2.6"}, split: true, uploads: ips, downloads: ips}
-	sample := func(p cfTrialPair) cfTrialSample {
+	sample := func(_ context.Context, p cfTrialPair, _ int64) cfTrialSample {
 		s := cfTrialSample{downloaded: 4096, delay: 900 * time.Millisecond, payloadVerified: true}
 		switch p {
 		case cfTrialPair{}, plan.current:
@@ -157,13 +162,13 @@ func TestCfTrialControlsAndPairing(t *testing.T) {
 		}
 		return s
 	}
-	got := plan.run(t.Context(), sample)
+	got := plan.run(t.Context(), 0, sample)
 	if !got.Accepted || got.Upload != ips[0] || got.Download != ips[1] || !got.OriginalHealthy || !got.PreviousHealthy ||
-		got.Requests != 16 || got.Bytes != 16*4096 || got.ProcessorVerified || got.ProtocolVerified {
+		got.Requests != 9 || got.Bytes != 9*4096 || got.ProcessorVerified || got.ProtocolVerified {
 		t.Fatalf("pair selection: %+v", got)
 	}
 	for _, failure := range []error{context.DeadlineExceeded, errors.New("connection refused")} {
-		got = plan.run(t.Context(), func(pair cfTrialPair) cfTrialSample {
+		got = plan.run(t.Context(), 0, func(_ context.Context, pair cfTrialPair, _ int64) cfTrialSample {
 			if pair == plan.current {
 				return cfTrialSample{err: failure}
 			}
@@ -172,7 +177,7 @@ func TestCfTrialControlsAndPairing(t *testing.T) {
 		if got.Accepted || got.OriginalHealthy != (failure != context.DeadlineExceeded) || got.PreviousHealthy {
 			t.Fatalf("invalid recovery on %v: %+v", failure, got)
 		}
-		got = plan.run(t.Context(), func(pair cfTrialPair) cfTrialSample {
+		got = plan.run(t.Context(), 0, func(_ context.Context, pair cfTrialPair, _ int64) cfTrialSample {
 			if pair == plan.current || pair == (cfTrialPair{}) {
 				return cfTrialSample{err: failure}
 			}
@@ -183,11 +188,11 @@ func TestCfTrialControlsAndPairing(t *testing.T) {
 		}
 	}
 	shared := cfTrialPlan{uploads: ips[:1]}
-	got = shared.run(t.Context(), func(p cfTrialPair) cfTrialSample {
+	got = shared.run(t.Context(), 0, func(_ context.Context, p cfTrialPair, _ int64) cfTrialSample {
 		if p.up != p.down {
 			t.Error("shared endpoint split")
 		}
-		return cfTrialSample{delay: sample(p).delay}
+		return cfTrialSample{delay: 900 * time.Millisecond}
 	})
 	if got.Accepted || got.Requests != 2 || got.PayloadVerified {
 		t.Fatalf("connectivity replaced a healthy route: %+v", got)
@@ -363,8 +368,8 @@ func TestCfDownloadDecision(t *testing.T) {
 		{"cached", 790 * time.Millisecond, false, false},
 		{"budget", 790 * time.Millisecond, false, false},
 	} {
-		result := plan.run(t.Context(), func(p cfTrialPair) cfTrialSample {
-			s := cfTrialSample{downloadVerified: true, downloaded: 4096, delay: time.Second, first: time.Millisecond, outcome: "complete"}
+		result := plan.run(t.Context(), cfConfirmationBytes("android"), func(_ context.Context, p cfTrialPair, size int64) cfTrialSample {
+			s := cfTrialSample{downloadVerified: true, downloaded: size, delay: time.Second, first: time.Millisecond, outcome: "complete"}
 			if p == plan.current && tc.previous != "complete" {
 				s.downloadVerified, s.outcome, s.err = false, tc.previous, errors.New("failed control")
 			} else if p.up == plan.uploads[0] {
@@ -377,6 +382,143 @@ func TestCfDownloadDecision(t *testing.T) {
 		if result.Accepted != tc.accept || result.PreviousFailed != tc.failed || len(result.Samples) != result.Requests ||
 			result.Accepted && (result.Download != plan.uploads[1] || !result.DownloadVerified || result.PayloadVerified || !result.Samples[3].FinalPair) {
 			t.Errorf("case %+v: %+v", tc, result)
+		}
+	}
+}
+
+func TestCfConfirmedPairBudget(t *testing.T) {
+	ips := []string{"192.0.2.1", "2001:db8::1", "192.0.2.3", "192.0.2.4", "192.0.2.5"}
+	plan := cfTrialPlan{split: true, uploads: ips, downloads: ips, current: cfTrialPair{"192.0.2.9", "192.0.2.9"}}
+	for _, tc := range []struct {
+		platform string
+		budget   int64
+	}{{"android", 256 << 10}, {"darwin", 1 << 20}} {
+		size := cfConfirmationBytes(tc.platform)
+		got := plan.run(t.Context(), size, func(_ context.Context, p cfTrialPair, n int64) cfTrialSample {
+			s := cfTrialSample{downloadVerified: true, downloaded: n, first: 100 * time.Millisecond, delay: time.Second, outcome: "complete"}
+			if p == (cfTrialPair{}) || p == plan.current {
+				return cfTrialSample{outcome: "truncated", err: io.ErrUnexpectedEOF}
+			}
+			if p.up == "" || p.down == "" {
+				t.Error("probe used broken domain")
+			}
+			switch p {
+			case cfTrialPair{ips[0], ips[0]}:
+				if n == size {
+					return cfTrialSample{outcome: "stalled", err: errors.New("stalled")}
+				}
+				s.delay = 120 * time.Millisecond
+			case cfTrialPair{ips[2], ips[2]}:
+				// Faster short probe, but the first finalist already covers IPv4.
+				s.delay = 200 * time.Millisecond
+			case cfTrialPair{ips[1], ips[1]}:
+				s.delay = 600 * time.Millisecond
+			}
+			return s
+		})
+		if !got.Accepted || got.Upload != ips[1] || got.Download != ips[1] || !got.PreviousFailed || got.Requests != 13 || 9*4096+6*size > tc.budget || got.Bytes > tc.budget {
+			t.Errorf("%s pair result: %+v", tc.platform, got)
+		}
+	}
+}
+
+func TestCfConfirmationPreservesControl(t *testing.T) {
+	plan := cfTrialPlan{uploads: []string{"192.0.2.1"}}
+	for _, reason := range []string{"slow-first-byte", "control-timeout", "lost-control", "one-off-win", "canceled"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		interrupted := false
+		got := plan.run(ctx, cfConfirmationBytes("android"), func(_ context.Context, p cfTrialPair, n int64) cfTrialSample {
+			s := cfTrialSample{downloadVerified: true, downloaded: n, first: time.Millisecond * 100, delay: time.Second, outcome: "complete"}
+			if p.up != "" {
+				s.delay = time.Millisecond * 700
+			}
+			if n > 4096 {
+				switch reason {
+				case "slow-first-byte":
+					if p.up != "" {
+						s.first = 500 * time.Millisecond
+					}
+				case "control-timeout":
+					if p.up == "" {
+						if !interrupted {
+							interrupted = true
+							return cfTrialSample{err: context.DeadlineExceeded}
+						}
+						s.delay = 500 * time.Millisecond
+					}
+				case "lost-control":
+					if p.up == "" && !interrupted {
+						interrupted = true
+						return cfTrialSample{err: io.ErrUnexpectedEOF, outcome: "truncated"}
+					}
+				case "one-off-win":
+					s.delay = time.Second
+				case "canceled":
+					cancel()
+				}
+			}
+			return s
+		})
+		cancel()
+		if got.Accepted || got.PreviousFailed || reason == "lost-control" && got.Requests != 5 {
+			t.Errorf("%s: %+v", reason, got)
+		}
+	}
+}
+
+func TestCfRepeatedLargeTruncation(t *testing.T) {
+	plan := cfTrialPlan{current: cfTrialPair{"192.0.2.1", "192.0.2.1"}, uploads: []string{"192.0.2.2"}}
+	got := plan.run(t.Context(), cfConfirmationBytes("darwin"), func(_ context.Context, p cfTrialPair, n int64) cfTrialSample {
+		if n > 4096 && p == plan.current {
+			return cfTrialSample{err: io.ErrUnexpectedEOF, outcome: "truncated", downloaded: 8192}
+		}
+		s := cfTrialSample{downloadVerified: true, downloaded: n, delay: time.Second, outcome: "complete"}
+		if p.up == plan.uploads[0] {
+			s.delay = 500 * time.Millisecond
+		}
+		return s
+	})
+	if !got.Accepted || !got.PreviousFailed || !got.OriginalHealthy || got.Requests != 8 {
+		t.Fatalf("large transfer failure missed: %+v", got)
+	}
+}
+
+func TestCfTimeoutRecoveryBudget(t *testing.T) {
+	const size int64 = 4_000_000
+	for _, scenario := range []string{"complete", "incomplete", "budget", "protocol", "stalled", "single-control"} {
+		plan := cfTrialPlan{uploads: []string{"192.0.2.2"}, current: cfTrialPair{"192.0.2.1", "192.0.2.1"}, bodyBudget: 25_000_000 - 900_000}
+		if scenario == "budget" {
+			plan.bodyBudget = 16_000_000
+		}
+		tries := 0
+		got := plan.run(t.Context(), size, func(ctx context.Context, p cfTrialPair, n int64) cfTrialSample {
+			ok := cfTrialSample{downloadVerified: true, downloaded: n, delay: time.Second, outcome: "complete", downloadTransport: cfTransportEvent{Protocol: "h2", Fallback: true, Colo: "ABC"}}
+			if p.up != plan.uploads[0] {
+				if scenario == "single-control" && p == plan.current {
+					return ok
+				}
+				return cfTrialSample{err: context.DeadlineExceeded, downloaded: n / 2}
+			}
+			if n == size {
+				tries++
+				if tries == 2 {
+					switch scenario {
+					case "incomplete":
+						return cfTrialSample{outcome: "truncated", err: io.ErrUnexpectedEOF}
+					case "protocol":
+						ok.downloadTransport.Protocol = "h3"
+					case "stalled":
+						ok.gap = cfBodyStall
+					}
+				}
+			}
+			return ok
+		})
+		if got.Accepted != (scenario == "complete") || got.Bytes > plan.bodyBudget || got.BudgetExhausted != (scenario == "budget") {
+			t.Fatalf("%s: %+v", scenario, got)
+		}
+		if got.Accepted && (!got.TimeoutRecovery || tries != 2 || got.Requests != 9 || got.Bytes != 16_008_192 || got.Samples[2].DownloadColo != "ABC" || !*got.Samples[2].DownloadFallback) {
+			t.Fatalf("incomplete evidence: %+v", got)
 		}
 	}
 }

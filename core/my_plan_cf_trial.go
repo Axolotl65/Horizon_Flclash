@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,22 +33,34 @@ type cfCandidateParams struct {
 	Upload, Download, URL                             string
 	UploadCandidates, DownloadCandidates, CustomCidrs []string
 	Timeout                                           int
+	BodyBudget                                        *int64
+	LargeFirstTrial                                   bool
 }
 
 type cfTrialObservation struct {
-	Upload      string `json:"upload"`
-	Download    string `json:"download"`
-	Original    bool   `json:"original"`
-	Previous    bool   `json:"previous"`
-	FinalPair   bool   `json:"finalPair"`
-	Outcome     string `json:"outcome"`
-	Bytes       int64  `json:"bytes"`
-	ElapsedMs   int64  `json:"elapsedMs"`
-	FirstByteMs *int64 `json:"firstByteMs,omitempty"`
-	MaxGapMs    *int64 `json:"maxGapMs,omitempty"`
+	UploadColo       string    `json:"uploadColo,omitempty"`
+	DownloadColo     string    `json:"downloadColo,omitempty"`
+	UploadFallback   *bool     `json:"uploadFallback,omitempty"`
+	DownloadFallback *bool     `json:"downloadFallback,omitempty"`
+	StartedAt        time.Time `json:"startedAt,omitzero"`
+	UploadProtocol   string    `json:"uploadProtocol,omitempty"`
+	DownloadProtocol string    `json:"downloadProtocol,omitempty"`
+	TargetBytes      int64     `json:"targetBytes,omitempty"`
+	Upload           string    `json:"upload"`
+	Download         string    `json:"download"`
+	Original         bool      `json:"original"`
+	Previous         bool      `json:"previous"`
+	FinalPair        bool      `json:"finalPair"`
+	Outcome          string    `json:"outcome"`
+	Bytes            int64     `json:"bytes"`
+	ElapsedMs        int64     `json:"elapsedMs"`
+	FirstByteMs      *int64    `json:"firstByteMs,omitempty"`
+	MaxGapMs         *int64    `json:"maxGapMs,omitempty"`
 }
 
 type cfCandidateCheck struct {
+	BudgetExhausted   bool                 `json:"budgetExhausted,omitempty"`
+	TimeoutRecovery   bool                 `json:"timeoutRecovery,omitempty"`
 	PreviousFailed    bool                 `json:"previousFailed"`
 	Samples           []cfTrialObservation `json:"samples"`
 	DownloadVerified  bool                 `json:"downloadVerified"`
@@ -70,6 +83,10 @@ type cfCandidateCheck struct {
 // Empty fields always mean the unmodified subscription address.
 type cfTrialPair struct{ up, down string }
 
+func (pair cfTrialPair) v6() bool {
+	return strings.Contains(cmp.Or(pair.down, pair.up), ":")
+}
+
 func (pair cfTrialPair) definition(base map[string]any) map[string]any {
 	m := maps.Clone(base)
 	if pair.up != "" {
@@ -87,6 +104,7 @@ func (pair cfTrialPair) definition(base map[string]any) map[string]any {
 
 type cfTrialPlan struct {
 	current            cfTrialPair
+	bodyBudget         int64
 	split, partial     bool
 	uploads, downloads []string
 }
@@ -215,17 +233,45 @@ func handleCfCandidate(p cfCandidateParams) (cfCandidateCheck, error) {
 	if err != nil {
 		return cfCandidateCheck{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), min(30*time.Second, timeoutFromMillis(int64(p.Timeout), defaultDelayTestTimeout)))
+	budget := min(30*time.Second, timeoutFromMillis(int64(p.Timeout), defaultDelayTestTimeout))
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	target := cfTrialTarget{url: p.URL}
-	result := plan.run(ctx, func(pair cfTrialPair) cfTrialSample {
+	var confirmBytes int64
+	if p.URL == cfTrialDownloadURL {
+		confirmBytes = cfConfirmationBytes(runtime.GOOS)
+		plan.bodyBudget = 9*4096 + 6*confirmBytes
+		if p.BodyBudget != nil {
+			if *p.BodyBudget <= 0 {
+				return cfCandidateCheck{BudgetExhausted: true}, nil
+			}
+			// Only a foreground automatic comparison can opt in to a large first trial.
+			if p.LargeFirstTrial && p.ProfileID != 0 && len(p.UploadCandidates)+len(p.DownloadCandidates) > 0 {
+				confirmBytes, plan.bodyBudget = 4_000_000, 25_000_000
+			} else {
+				confirmBytes, plan.bodyBudget = 36<<10, 256<<10
+			}
+			plan.bodyBudget = min(plan.bodyBudget, *p.BodyBudget)
+		}
+	}
+	result := plan.run(ctx, confirmBytes, func(ctx context.Context, pair cfTrialPair, size int64) cfTrialSample {
+		if confirmBytes > 0 {
+			// Leave time for an independent same-size control and candidate recheck.
+			limit := budget / 3
+			if size == 4096 {
+				limit = budget / 4
+			}
+			var stop context.CancelFunc
+			ctx, stop = context.WithTimeout(ctx, limit)
+			defer stop()
+		}
+		target := cfTrialTarget{url: p.URL, downloadBytes: size}
 		now := time.Now()
 		if lookupProxy(p.Name) != current || pair != plan.current && (!candidates.allows(pair.up, now) || !candidates.allows(pair.down, now)) {
 			cancel()
 			return cfTrialSample{err: errCfTrialPlan}
 		}
 		if pair == plan.current {
-			return target.measure(ctx, cfRouteTransport(ctx, current))
+			return target.measureProxy(ctx, current)
 		}
 		m := pair.definition(base)
 		if v, ok := running["ip-version"]; ok {
@@ -243,7 +289,7 @@ func handleCfCandidate(p cfCandidateParams) (cfCandidateCheck, error) {
 			return cfTrialSample{err: err}
 		}
 		defer proxy.Close()
-		return target.measure(ctx, cfRouteTransport(ctx, proxy))
+		return target.measureProxy(ctx, proxy)
 	})
 	now := time.Now()
 	if lookupProxy(p.Name) != current || !candidates.allows(result.Upload, now) || !candidates.allows(result.Download, now) {
@@ -256,18 +302,43 @@ func handleCfCandidate(p cfCandidateParams) (cfCandidateCheck, error) {
 // test RPC is authorized for GET only and cannot enable uploads.
 type cfTrialTarget struct {
 	url              string
+	downloadBytes    int64
 	upload, expected []byte
 }
 
 type cfTrialSample struct {
-	pair                 cfTrialPair
-	delay                time.Duration
-	downloaded, uploaded int64
-	payloadVerified      bool
-	downloadVerified     bool
-	outcome              string
-	first, gap           time.Duration
-	err                  error
+	startedAt                          time.Time
+	uploadTransport, downloadTransport cfTransportEvent
+	pair                               cfTrialPair
+	delay                              time.Duration
+	downloaded, uploaded               int64
+	payloadVerified                    bool
+	downloadVerified                   bool
+	outcome                            string
+	first, gap                         time.Duration
+	err                                error
+}
+
+func (target cfTrialTarget) measureProxy(ctx context.Context, proxy C.Proxy) cfTrialSample {
+	var mu sync.Mutex
+	var up, down cfTransportEvent
+	ctx = withCFTransportTrace(ctx, func(e cfTransportEvent) {
+		if e.Status == 0 {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if e.Download {
+			down = e
+		} else {
+			up = e
+		}
+	})
+	sample := target.measure(ctx, cfRouteTransport(ctx, proxy))
+	mu.Lock()
+	sample.uploadTransport, sample.downloadTransport = up, down
+	mu.Unlock()
+	return sample
 }
 
 func (target cfTrialTarget) measure(ctx context.Context, transport *http.Transport) (sample cfTrialSample) {
@@ -296,7 +367,10 @@ func (target cfTrialTarget) measure(ctx context.Context, transport *http.Transpo
 	}
 	download := method == http.MethodGet && target.url == cfTrialDownloadURL
 	if download {
-		req.URL.RawQuery += "&nonce=" + rand.Text()
+		if target.downloadBytes > 0 {
+			limit = target.downloadBytes
+		}
+		req.URL.RawQuery = "bytes=" + strconv.FormatInt(limit, 10) + "&nonce=" + rand.Text()
 		req.Header.Set("Accept-Encoding", "identity")
 		req.Header.Set("Cache-Control", "no-cache, no-store")
 	}
@@ -352,9 +426,18 @@ func (s *cfTrialSample) observation(ctx context.Context, current cfTrialPair) cf
 		s.outcome = "budget"
 	}
 	o := cfTrialObservation{
+		StartedAt:      s.startedAt,
+		UploadProtocol: s.uploadTransport.Protocol, DownloadProtocol: s.downloadTransport.Protocol,
+		UploadColo: s.uploadTransport.Colo, DownloadColo: s.downloadTransport.Colo,
 		Upload: s.pair.up, Download: s.pair.down,
 		Original: s.pair == (cfTrialPair{}), Previous: s.pair == current,
 		Outcome: s.outcome, Bytes: s.downloaded, ElapsedMs: s.delay.Milliseconds(),
+	}
+	if s.uploadTransport.Protocol != "" {
+		o.UploadFallback = &s.uploadTransport.Fallback
+	}
+	if s.downloadTransport.Protocol != "" {
+		o.DownloadFallback = &s.downloadTransport.Fallback
 	}
 	if s.first > 0 {
 		first, gap := s.first.Milliseconds(), s.gap.Milliseconds()
@@ -363,119 +446,243 @@ func (s *cfTrialSample) observation(ctx context.Context, current cfTrialPair) cf
 	return o
 }
 
-// At most two controls, five addresses per direction and four complete pairs.
-// A failed single direction cannot qualify a pair, and a failed pair cannot
-// inherit either of its individual measurements.
-func (plan cfTrialPlan) run(ctx context.Context, measure func(cfTrialPair) cfTrialSample) (result cfCandidateCheck) {
-	seen := make(map[cfTrialPair]cfTrialSample)
-	batch := func(pairs []cfTrialPair) []cfTrialSample {
-		var wg sync.WaitGroup
-		slots := make(slots, 4)
-		var samples []*cfTrialSample
-		for _, pair := range pairs {
-			if _, ok := seen[pair]; ok {
-				continue
-			}
-			if result.Requests >= 16 || !slots.acquire(ctx) {
-				break
-			}
-			result.Requests++
-			seen[pair] = cfTrialSample{}
-			sample := new(cfTrialSample)
-			samples = append(samples, sample)
-			wg.Go(func() {
-				defer slots.release()
-				*sample = measure(pair)
-				sample.pair = pair
-			})
-		}
-		wg.Wait()
-		for _, sample := range samples {
-			result.Samples = append(result.Samples, sample.observation(ctx, plan.current))
-			seen[sample.pair] = *sample
-			result.Bytes += sample.downloaded
-			result.UploadBytes += sample.uploaded
-		}
-		var healthy []cfTrialSample
-		for _, pair := range pairs {
-			if s, ok := seen[pair]; ok && s.err == nil && !slices.ContainsFunc(healthy, func(prev cfTrialSample) bool { return prev.pair == pair }) {
-				healthy = append(healthy, s)
-			}
-		}
-		slices.SortStableFunc(healthy, func(a, b cfTrialSample) int { return cmp.Compare(a.delay, b.delay) })
-		return healthy
+// Manual comparisons retain the platform-sized confirmation payload.
+func cfConfirmationBytes(platform string) int64 {
+	if platform == "android" || platform == "ios" {
+		return 36 << 10
 	}
-	batch([]cfTrialPair{{}, plan.current})
-	original, ok := seen[cfTrialPair{}]
-	previous, checked := seen[plan.current]
-	if !ok || !checked || ctx.Err() != nil {
-		return result
-	}
-	for _, control := range []cfTrialSample{original, previous} {
-		switch control.outcome {
-		case "canceled", "timeout", "budget", "cached", "limited", "http_error", "empty", "encoded":
-			return result
-		}
-	}
-	result.OriginalHealthy = original.err == nil
-	result.PreviousHealthy = previous.err == nil
-	result.OriginalMs = original.delay.Milliseconds()
-	result.PreviousMs = previous.delay.Milliseconds()
-	final := plan.finalPairs(batch)
-	candidates := batch(final)
-	for i := range result.Samples {
-		o := &result.Samples[i]
-		o.FinalPair = !plan.partial && slices.Contains(final, cfTrialPair{o.Upload, o.Download})
-	}
-	if ctx.Err() != nil {
-		result.OriginalHealthy, result.PreviousHealthy = false, false
-		return result
-	}
-	result.PreviousFailed = previous.err != nil
-	if len(candidates) == 0 {
-		return result
-	}
-	best := candidates[0]
-	result.CandidateMs = best.delay.Milliseconds()
-	result.PayloadVerified = best.payloadVerified
-	result.DownloadVerified = best.downloadVerified
-	if plan.partial || best.pair == plan.current {
-		return result
-	}
-	// A connectivity-only GET cannot replace a healthy control. The bounded
-	// download verifies completion, not sustained throughput or the outer ALPN.
-	for _, control := range []cfTrialSample{original, previous} {
-		comparable := best.payloadVerified && control.payloadVerified || best.downloadVerified && control.downloadVerified
-		if control.err == nil && (!comparable || control.delay-best.delay < control.delay/5) {
-			return result
-		}
-	}
-	result.Accepted = true
-	result.Upload, result.Download = best.pair.up, best.pair.down
-	return result
+	return 160 << 10
 }
 
-func (plan cfTrialPlan) finalPairs(batch func([]cfTrialPair) []cfTrialSample) []cfTrialPair {
-	var up, down []cfTrialPair
-	for _, ip := range plan.uploads {
-		pair := cfTrialPair{up: ip}
-		if !plan.split {
-			pair.down = ip
+// Probe complete paths even when neither leg works with the original domain.
+// Prefer common addresses, then match the remaining ranks and cross the leaders.
+func (plan cfTrialPlan) pairs() []cfTrialPair {
+	up, down := plan.uploads, plan.downloads
+	var pairs []cfTrialPair
+	if !plan.split || len(up) == 0 || len(down) == 0 {
+		for _, ip := range up {
+			p := cfTrialPair{up: ip}
+			if !plan.split {
+				p.down = ip
+			}
+			pairs = append(pairs, p)
 		}
-		up = append(up, pair)
+		for _, ip := range down {
+			pairs = append(pairs, cfTrialPair{down: ip})
+		}
+		return pairs
 	}
-	for _, ip := range plan.downloads {
-		down = append(down, cfTrialPair{down: ip})
+	var left, right []string
+	for _, ip := range up {
+		if slices.Contains(down, ip) {
+			pairs = append(pairs, cfTrialPair{ip, ip})
+		} else {
+			left = append(left, ip)
+		}
 	}
-	final := append(up, down...)
-	if len(up) > 0 && len(down) > 0 {
-		uploads, downloads := batch(up), batch(down)
-		final = nil
-		for _, u := range uploads[:min(2, len(uploads))] {
-			for _, d := range downloads[:min(2, len(downloads))] {
-				final = append(final, cfTrialPair{up: u.pair.up, down: d.pair.down})
+	for _, ip := range down {
+		if !slices.Contains(up, ip) {
+			right = append(right, ip)
+		}
+	}
+	for i := range max(len(left), len(right)) {
+		p := cfTrialPair{up[0], down[0]}
+		if i < len(left) {
+			p.up = left[i]
+		}
+		if i < len(right) {
+			p.down = right[i]
+		}
+		pairs = append(pairs, p)
+	}
+	if len(pairs) >= 2 {
+		a, b := pairs[0], pairs[1]
+		pairs = append(pairs, cfTrialPair{a.up, b.down}, cfTrialPair{b.up, a.down})
+	}
+	return pairs
+}
+
+type cfMeasure func(context.Context, cfTrialPair, int64) cfTrialSample
+
+type cfRound struct {
+	original, previous cfTrialSample
+	candidates         []cfTrialSample
+}
+
+func (plan cfTrialPlan) round(ctx context.Context, pairs []cfTrialPair, size int64, measure cfMeasure, result *cfCandidateCheck) (r cfRound) {
+	var wg sync.WaitGroup
+	slots := make(slots, 4)
+	var samples []*cfTrialSample
+	seen := make(map[cfTrialPair]bool)
+	var batch []cfTrialPair
+	for _, pair := range append([]cfTrialPair{{}, plan.current}, pairs...) {
+		if seen[pair] {
+			continue
+		}
+		seen[pair] = true
+		batch = append(batch, pair)
+	}
+	// Reserve a whole comparison before dispatch. Charge actual reads, even
+	// partial failures, before reserving the next batch.
+	result.BudgetExhausted = plan.bodyBudget > 0 && int64(len(batch))*size > plan.bodyBudget-result.Bytes
+	for _, pair := range batch {
+		if result.BudgetExhausted || !slots.acquire(ctx) {
+			break
+		}
+		sample := new(cfTrialSample)
+		samples = append(samples, sample)
+		wg.Go(func() {
+			defer slots.release()
+			started := time.Now().UTC()
+			*sample = measure(ctx, pair, size)
+			sample.startedAt = started
+			sample.pair = pair
+		})
+	}
+	wg.Wait()
+	for _, s := range samples {
+		o := s.observation(ctx, plan.current)
+		o.TargetBytes = size
+		o.FinalPair = !plan.partial && !o.Original && !o.Previous
+		result.Samples = append(result.Samples, o)
+		result.Requests++
+		result.Bytes += s.downloaded
+		result.UploadBytes += s.uploaded
+		if o.Original {
+			r.original = *s
+		}
+		if o.Previous {
+			r.previous = *s
+		}
+		if o.FinalPair && s.err == nil {
+			r.candidates = append(r.candidates, *s)
+		}
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		result.BudgetExhausted = true
+	}
+	for _, pair := range batch[len(samples):] {
+		outcome := "canceled"
+		if result.BudgetExhausted {
+			outcome = "budget"
+		}
+		result.Samples = append(result.Samples, cfTrialObservation{
+			Upload: pair.up, Download: pair.down, Original: pair == (cfTrialPair{}), Previous: pair == plan.current, TargetBytes: size, Outcome: outcome,
+		})
+	}
+	slices.SortStableFunc(r.candidates, func(a, b cfTrialSample) int { return cmp.Compare(a.delay, b.delay) })
+	return r
+}
+
+func (r cfRound) controlsTimedOut() bool {
+	return r.original.outcome == "timeout" && r.previous.outcome == "timeout"
+}
+
+func (r cfRound) conclusive() bool {
+	for _, c := range []cfTrialSample{r.original, r.previous} {
+		switch c.outcome {
+		case "complete", "connectivity", "truncated", "stalled", "error":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// Compare a full transfer with controls of the same size. A faster total
+// cannot excuse a material regression in the wait for the first body byte.
+func (c cfTrialSample) beats(control cfTrialSample) bool {
+	if control.err != nil {
+		return true
+	}
+	comparable := c.payloadVerified && control.payloadVerified || c.downloadVerified && control.downloadVerified
+	return comparable && control.delay > 0 && 5*c.delay <= 4*control.delay &&
+		c.first <= max(2*control.first, control.first+150*time.Millisecond)
+}
+
+func (plan cfTrialPlan) run(ctx context.Context, confirmBytes int64, measure cfMeasure) (result cfCandidateCheck) {
+	screen := plan.round(ctx, plan.pairs(), 4096, measure, &result)
+	if ctx.Err() != nil || plan.partial || !screen.conclusive() && !(confirmBytes > 0 && screen.controlsTimedOut()) {
+		return result
+	}
+	final := screen
+	if confirmBytes > 0 {
+		var finalists []cfTrialPair
+		for _, c := range screen.candidates {
+			if !c.downloadVerified || c.downloaded != 4096 {
+				continue
+			}
+			if len(finalists) < 2 {
+				finalists = append(finalists, c.pair)
+				continue
+			}
+			// Give the other download family a chance at the longer transfer.
+			// A fast handshake alone should not occupy both confirmation slots.
+			if finalists[0].v6() == finalists[1].v6() && c.pair.v6() != finalists[0].v6() {
+				finalists[1] = c.pair
+				break
 			}
 		}
+		if len(finalists) == 0 && (screen.previous.err == nil || screen.original.err != nil) {
+			return result
+		}
+		final = plan.round(ctx, finalists, confirmBytes, measure, &result)
+		if ctx.Err() != nil {
+			return result
+		}
+		if final.controlsTimedOut() {
+			if len(final.candidates) == 0 {
+				return result
+			}
+			best := final.candidates[0]
+			if !best.downloadVerified || best.downloaded != confirmBytes || best.gap >= cfBodyStall {
+				return result
+			}
+			repeat := plan.round(ctx, []cfTrialPair{best.pair}, confirmBytes, measure, &result)
+			if ctx.Err() != nil || len(repeat.candidates) != 1 {
+				return result
+			}
+			again := repeat.candidates[0]
+			if !again.downloadVerified || again.downloaded != confirmBytes || again.gap >= cfBodyStall ||
+				again.uploadTransport.Protocol != best.uploadTransport.Protocol || again.downloadTransport.Protocol != best.downloadTransport.Protocol {
+				return result
+			}
+			if repeat.controlsTimedOut() {
+				result.TimeoutRecovery = true
+			} else if !repeat.original.downloadVerified || !repeat.previous.downloadVerified {
+				return result
+			}
+			final = repeat
+		} else if !final.conclusive() {
+			return result
+		}
 	}
-	return final
+	// A tunnel can pass every tiny probe yet truncate a longer response.
+	// Repeat that comparison's controls before treating it as a failure.
+	if !result.TimeoutRecovery && ((screen.previous.err == nil && final.previous.err != nil) ||
+		(screen.original.err == nil && final.original.err != nil)) {
+		recheck := plan.round(ctx, nil, confirmBytes, measure, &result)
+		if ctx.Err() != nil || !recheck.conclusive() ||
+			(recheck.previous.err == nil) != (final.previous.err == nil) ||
+			(recheck.original.err == nil) != (final.original.err == nil) {
+			return result
+		}
+	}
+	result.OriginalHealthy = final.original.err == nil && (screen.original.err == nil || screen.controlsTimedOut())
+	result.PreviousHealthy = final.previous.err == nil
+	result.PreviousFailed = final.previous.err != nil
+	result.OriginalMs, result.PreviousMs = final.original.delay.Milliseconds(), final.previous.delay.Milliseconds()
+	for _, c := range final.candidates {
+		if confirmBytes > 0 && (!c.downloadVerified || c.downloaded != confirmBytes) {
+			continue
+		}
+		result.CandidateMs = c.delay.Milliseconds()
+		result.PayloadVerified, result.DownloadVerified = c.payloadVerified, c.downloadVerified
+		if c.beats(final.original) && c.beats(final.previous) {
+			result.Accepted = true
+			result.Upload, result.Download = c.pair.up, c.pair.down
+			break
+		}
+	}
+	return result
 }

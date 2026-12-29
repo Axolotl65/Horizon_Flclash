@@ -114,16 +114,7 @@ func cfScreenAddresses(p cfSweepParams) []string {
 		}
 	}
 	// Preserve source order within each family and give both a turn before truncation.
-	out := make([]string, 0, len(v4)+len(v6))
-	for i := range max(len(v4), len(v6)) {
-		if i < len(v4) {
-			out = append(out, v4[i])
-		}
-		if i < len(v6) {
-			out = append(out, v6[i])
-		}
-	}
-	return out
+	return cfInterleave(v4, v6)
 }
 
 func cfScreenProtocols(p cfSweepParams) ([]string, error) {

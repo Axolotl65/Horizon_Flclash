@@ -697,6 +697,8 @@ DnsLeakApiCheckResult parseBashWsDnsLeakJson(
   return _parseBashWsRows(jsonDecode(rawJson), provider);
 }
 
+const _bashWsNoResolvers = 'No DNS servers found. Try again...';
+
 DnsLeakApiCheckResult _parseBashWsRows(Object? decoded, String provider) {
   if (decoded is! List) {
     return DnsLeakApiCheckResult(
@@ -829,13 +831,20 @@ Future<DnsLeakApiCheckResult?> defaultMyPlanBashWsDnsLeakCheck(
   final budget = timeout < const Duration(seconds: 4)
       ? const Duration(seconds: 4)
       : timeout;
-  final rid = (1000000 + Random.secure().nextInt(8999999)).toString();
-  final client = HttpClient()..connectionTimeout = budget;
+  final random = Random.secure();
+  final rid = List.generate(
+    8,
+    (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ).join();
+  final client = HttpClient()
+    ..connectionTimeout = budget
+    ..badCertificateCallback = null;
   final elapsed = Stopwatch()..start();
   var stage = '触发查询';
   Future<List<String?>> triggerQueries(String rid) async {
-    // Local resolution may only return a Fake-IP. Open HTTPS as well to
-    // trigger resolution at the proxy, even when the local lookup fails.
+    // A local lookup may only return a Fake-IP. Connecting to the probe name
+    // also triggers resolution through the app's normal proxy path. The probe
+    // names can fail certificate verification after DNS has already run.
     return Future.wait([
       for (var i = 1; i <= 3; i++)
         () async {
@@ -844,13 +853,11 @@ Future<DnsLeakApiCheckResult?> defaultMyPlanBashWsDnsLeakCheck(
               .timeout(const Duration(seconds: 2))
               .then((ips) => ips.isNotEmpty, onError: (_) => false);
           try {
-            final req = await client
-                .getUrl(Uri.https(host, '/'))
-                .timeout(budget);
+            final req = await client.getUrl(Uri.https(host, '/'));
             req.followRedirects = false;
             req.headers.set(HttpHeaders.userAgentHeader, 'FlClash/privacy');
-            final response = await req.close().timeout(budget);
-            await response.drain<void>().timeout(const Duration(seconds: 1));
+            final response = await req.close();
+            await response.listen(null).cancel();
             await lookup;
             return null;
           } on Exception catch (error) {
@@ -861,38 +868,42 @@ Future<DnsLeakApiCheckResult?> defaultMyPlanBashWsDnsLeakCheck(
   }
 
   Future<(int, String)> fetch(Uri url) async {
-    stage = '连接结果服务';
-    final req = await client.getUrl(url).timeout(budget);
+    final req = await client.getUrl(url);
+    req.followRedirects = false;
     req.headers.set(HttpHeaders.acceptHeader, 'application/json');
     req.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
     req.headers.set(HttpHeaders.userAgentHeader, 'FlClash/privacy');
-    stage = '等待结果';
-    final response = await req.close().timeout(budget);
+    final response = await req.close();
     final status = response.statusCode;
     if (status < 200 || status >= 300) {
       await response.listen(null).cancel();
       return (status, '');
     }
-    stage = '读取结果';
-    return (status, await utf8.decoder.bind(response).join().timeout(budget));
+    return (status, await utf8.decoder.bind(response).join());
   }
 
   Future<DnsLeakApiCheckResult> check() async {
-    final attempts = await (trigger ?? triggerQueries)(rid);
+    final attempts = await Future.sync(() => (trigger ?? triggerQueries)(rid))
+        .timeout(const Duration(milliseconds: 2500))
+        .onError<Exception>((error, _) => [_dnsFailure(error)]);
     final url = Uri.parse('https://bash.ws/dnsleak/test/$rid?json');
-    const delay = Duration(milliseconds: 300);
     for (var attempt = 0; ; attempt++) {
+      var delay = const Duration(milliseconds: 300);
       bool canRetry() => attempt == 0 && elapsed.elapsed + delay < budget * 3;
       try {
         stage = '读取结果';
-        final (status, body) = await (readResult ?? fetch)(url);
+        final (status, body) = await (readResult ?? fetch)(url).timeout(budget);
         if (status < 200 || status >= 300) {
           if (status < 500 || status >= 600 || !canRetry()) {
             return _dnsWarning('HTTP $status');
           }
         } else {
           stage = '解析结果';
-          final rows = jsonDecode(body);
+          final decoded = jsonDecode(body);
+          // bash.ws uses an error object while the authority has no records.
+          final rows = decoded is Map && decoded['error'] == _bashWsNoResolvers
+              ? const []
+              : decoded;
           final result = _parseBashWsRows(rows, 'bash.ws');
           // Only an empty observation can be delayed. Never replace a
           // resolver sighting or a malformed response with a later sample.
@@ -905,6 +916,7 @@ Future<DnsLeakApiCheckResult?> defaultMyPlanBashWsDnsLeakCheck(
               )) {
             return result;
           }
+          delay = const Duration(milliseconds: 1500);
           if (!canRetry()) {
             if (attempts.isNotEmpty && !attempts.contains(null)) {
               return _dnsWarning('未观测到解析器，触发查询时${attempts.first}');

@@ -30,20 +30,6 @@ Dio createMyPlanDirectDio(ProviderReader read) {
 }
 
 abstract interface class MyPlanRepository {
-  Future<MyPlanSession> login({
-    required Uri server,
-    required String username,
-    required String password,
-    CancelToken? cancelToken,
-  });
-
-  Future<MyPlanSession> verifyTwoFactorLogin({
-    required Uri server,
-    required String challengeToken,
-    required String code,
-    CancelToken? cancelToken,
-  });
-
   Future<MyPlanDashboard> dashboard(
     MyPlanSession session, {
     CancelToken? cancelToken,
@@ -187,13 +173,11 @@ Future<Response<T>> sendMyPlanRequest<T>(
 }
 
 Options myPlanAuthOptions(MyPlanSession session) => Options(
-  headers: session.grant == null
-      ? {'Authorization': 'Bearer ${session.userAccessToken}'}
-      : null,
+  headers: {},
   extra: session.grant == null
       ? null
       : {'connectDevice': session.grant!.deviceId},
-  followRedirects: session.grant == null ? null : false,
+  followRedirects: false,
   responseType: ResponseType.json,
 );
 
@@ -207,97 +191,6 @@ class MyPlanApi implements MyPlanRepository {
       sendMyPlanRequest(_dio, _directDio, call);
 
   Options _authOptions(MyPlanSession session) => myPlanAuthOptions(session);
-
-  @override
-  Future<MyPlanSession> login({
-    required Uri server,
-    required String username,
-    required String password,
-    CancelToken? cancelToken,
-  }) async {
-    final response = await _send(
-      (client) => client.postUri<Object?>(
-        server.resolve('/api/v1/auth/login'),
-        data: {'username': username, 'password': password},
-        cancelToken: cancelToken,
-        options: Options(
-          headers: {'X-Client-Channel': 'flclash'},
-          responseType: ResponseType.json,
-        ),
-      ),
-    );
-    final body = _map(response.data);
-    if (body['mfa_required'] == true) {
-      final challengeToken = _optionalString(body['mfa_challenge_token']);
-      if (challengeToken == null || challengeToken.isEmpty) {
-        throw const FormatException('Missing mfa_challenge_token');
-      }
-      final rawMethods = body['mfa_methods'];
-      final methods = rawMethods is List
-          ? [
-              for (final item in rawMethods)
-                if (item is String && item.isNotEmpty) item,
-            ]
-          : const <String>[];
-      throw MyPlanMfaRequiredException(
-        MyPlanMfaChallenge(
-          server: server,
-          username: username,
-          challengeToken: challengeToken,
-          methods: List.unmodifiable(methods),
-        ),
-      );
-    }
-    return _parseSessionResponse(server, body);
-  }
-
-  @override
-  Future<MyPlanSession> verifyTwoFactorLogin({
-    required Uri server,
-    required String challengeToken,
-    required String code,
-    CancelToken? cancelToken,
-  }) async {
-    try {
-      final response = await _send(
-        (client) => client.postUri<Object?>(
-          server.resolve('/api/v1/auth/login/2fa'),
-          data: {'mfa_challenge_token': challengeToken, 'code': code},
-          cancelToken: cancelToken,
-          options: Options(responseType: ResponseType.json),
-        ),
-      );
-      return _parseSessionResponse(server, response.data);
-    } on DioException catch (error) {
-      if (error.type == DioExceptionType.cancel) {
-        rethrow;
-      }
-      throw classifyMyPlanAuthException(error, isTwoFactor: true);
-    }
-  }
-
-  MyPlanSession _parseSessionResponse(Uri server, Object? data) {
-    final body = _map(data, 'session');
-    final account = _map(body['account'], 'account');
-    if (!body.containsKey('traffic_plan')) {
-      throw const FormatException('Missing traffic_plan');
-    }
-    final rawPlan = body['traffic_plan'];
-    final plan = rawPlan == null ? null : _plan(_map(rawPlan, 'traffic_plan'));
-    // Horizon checks browser scope on the user dashboard, even for user-only logins.
-    final browserAccessJwt = body['browser_access_jwt'];
-    final accessToken = browserAccessJwt == null
-        ? _string(body['user_access_jwt'], 'user_access_jwt')
-        : _string(browserAccessJwt, 'browser_access_jwt');
-    return MyPlanSession(
-      server: server,
-      username: _string(account['username'], 'account.username'),
-      userAccessToken: accessToken,
-      plan: plan,
-      totpEnabled: body['totp_enabled'] == true,
-      mfaVerified: body['mfa_verified'] == true,
-    );
-  }
 
   @override
   Future<MyPlanDashboard> dashboard(
@@ -772,44 +665,6 @@ class MyPlanApi implements MyPlanRepository {
   }
 }
 
-MyPlanAuthException classifyMyPlanAuthException(
-  DioException error, {
-  bool isTwoFactor = false,
-}) {
-  final statusCode = error.response?.statusCode;
-  final errorCode = _extractAuthErrorCode(error.response?.data);
-  if (statusCode == 429 || errorCode == 'totp_rate_limited') {
-    return MyPlanAuthException(
-      kind: MyPlanAuthFailureKind.rateLimited,
-      errorCode: errorCode,
-      statusCode: statusCode,
-    );
-  }
-  if (errorCode == 'invalid_totp_code' || (isTwoFactor && statusCode == 400)) {
-    return MyPlanAuthException(
-      kind: MyPlanAuthFailureKind.invalidTotpCode,
-      errorCode: errorCode,
-      statusCode: statusCode,
-    );
-  }
-  if (statusCode == 401 ||
-      errorCode == 'totp_auth_failed' ||
-      errorCode == 'unauthorized') {
-    return MyPlanAuthException(
-      kind: isTwoFactor || errorCode == 'totp_auth_failed'
-          ? MyPlanAuthFailureKind.invalidTotpCode
-          : MyPlanAuthFailureKind.invalidCredentials,
-      errorCode: errorCode,
-      statusCode: statusCode,
-    );
-  }
-  return MyPlanAuthException(
-    kind: MyPlanAuthFailureKind.networkOrServer,
-    errorCode: errorCode,
-    statusCode: statusCode,
-  );
-}
-
 String? _extractAuthErrorCode(Object? data) => _extractJsonField(data, 'error');
 
 String? _extractAuthErrorMessage(Object? data) =>
@@ -885,20 +740,6 @@ String? describeMyPlanErrorDetail(Object error) {
     final msg = _normalizeSingleLine(error.message);
     return msg.isNotEmpty ? '响应解析失败: $msg' : '响应解析失败';
   }
-  if (error is MyPlanAuthException) {
-    final statusCode = error.statusCode;
-    final errorCode = error.errorCode;
-    if (statusCode != null && errorCode != null && errorCode.isNotEmpty) {
-      return 'HTTP $statusCode ($errorCode)';
-    }
-    if (statusCode != null) {
-      return 'HTTP $statusCode';
-    }
-    if (errorCode != null && errorCode.isNotEmpty) {
-      return errorCode;
-    }
-    return null;
-  }
   return null;
 }
 
@@ -918,42 +759,6 @@ Uri resolveMyPlanSubscriptionUrl(Uri server, String value) {
     throw const FormatException('Subscription URL must be same-origin');
   }
   return resolved;
-}
-
-Uri parseMyPlanServer(String value) {
-  final uri = Uri.tryParse(value.trim());
-  if (uri == null ||
-      !uri.hasAuthority ||
-      uri.host.isEmpty ||
-      uri.userInfo.isNotEmpty ||
-      uri.query.isNotEmpty ||
-      uri.fragment.isNotEmpty ||
-      (uri.path.isNotEmpty && uri.path != '/')) {
-    throw const FormatException('Invalid server address');
-  }
-  if (uri.scheme == 'https') {
-    return uri.replace(path: '');
-  }
-  if (uri.scheme == 'http' &&
-      const {'localhost', '127.0.0.1', '::1'}.contains(uri.host)) {
-    return uri.replace(path: '');
-  }
-  throw const FormatException('Server address must use HTTPS');
-}
-
-MyPlanSummary _plan(Map<String, Object?> value) {
-  final quota = _integer(
-    value['period_quota_bytes'],
-    'traffic_plan.period_quota_bytes',
-  );
-  if (quota <= 0) {
-    throw const FormatException('Invalid traffic_plan quota');
-  }
-  return MyPlanSummary(
-    id: _string(value['id'], 'traffic_plan.id'),
-    label: _string(value['label'], 'traffic_plan.label'),
-    periodQuotaBytes: quota,
-  );
 }
 
 MyPlanNodeSummary _nodeSummary(Map<String, Object?> value) {

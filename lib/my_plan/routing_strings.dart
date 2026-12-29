@@ -6,6 +6,7 @@ import 'routing_tree_models.dart';
 
 String formatMyPlanSceneLabel(String sceneKey, {bool isZh = true}) {
   return switch (sceneKey) {
+    'Final' => isZh ? '漏网之鱼' : 'Unmatched traffic',
     'AdBlock' => isZh ? '广告' : 'Ads',
     'CN-Direct' => isZh ? '国内网站' : 'China sites',
     'AI-Anthropic' => 'Claude (Anthropic)',

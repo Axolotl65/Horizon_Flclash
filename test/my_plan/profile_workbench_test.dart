@@ -36,32 +36,6 @@ class _FakeMainRepository implements MyPlanRepository {
   final savedWorkspaceModes = <String>[];
 
   @override
-  Future<MyPlanSession> login({
-    required Uri server,
-    required String username,
-    required String password,
-    CancelToken? cancelToken,
-  }) async => MyPlanSession(
-    server: server,
-    username: username,
-    userAccessToken: 'token-1',
-    plan: null,
-  );
-
-  @override
-  Future<MyPlanSession> verifyTwoFactorLogin({
-    required Uri server,
-    required String challengeToken,
-    required String code,
-    CancelToken? cancelToken,
-  }) async => MyPlanSession(
-    server: server,
-    username: 'alice',
-    userAccessToken: 'token-1',
-    plan: null,
-  );
-
-  @override
   Future<MyPlanDashboard> dashboard(
     MyPlanSession session, {
     CancelToken? cancelToken,
@@ -426,11 +400,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final fields = find.byType(EditableText);
-    await tester.enterText(fields.at(0), 'https://panel.example');
-    await tester.enterText(fields.at(1), 'alice');
-    await tester.enterText(fields.at(2), 'secret');
-    await tester.tap(find.text(MyPlanL10n.current.signIn));
+    container.read(myPlanSessionProvider.notifier).signIn(MyPlanSession(
+      server: Uri.parse('https://panel.example'), username: 'alice', plan: null,
+    ));
     await tester.pumpAndSettle();
   }
 

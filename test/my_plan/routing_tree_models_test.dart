@@ -441,7 +441,6 @@ void main() {
       final session = MyPlanSession(
         server: Uri.parse('https://panel.example'),
         username: 'alice',
-        userAccessToken: 'tok-123',
         plan: null,
       );
 
@@ -609,7 +608,6 @@ void main() {
         MyPlanSession(
           server: Uri.parse('https://panel.example'),
           username: 'alice',
-          userAccessToken: 'tok-123',
           plan: null,
         ),
       );

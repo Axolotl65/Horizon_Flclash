@@ -47,7 +47,39 @@ enum CfProbeDirection { shared, upload, download }
 /// Only fully successful candidates are retained, and each is tested again.
 class CfCandidateHistory {
   final downloads = CfDownloadHistory();
-  final _recent = <(CfPlan, CfProbeDirection, bool), List<String>>{};
+  final _recent =
+      <(Object, CfProbeDirection, bool), (DateTime, List<String>)>{};
+
+  // This sampler remembers addresses for a fresh HTTPS probe, never metrics.
+  // A shared probe of split targets requires both directions to match.
+  Object _key(CfPlan plan, CfProbeDirection direction) =>
+      direction == CfProbeDirection.shared &&
+          plan.split &&
+          plan.endpoints != null
+      ? (cfEdgeKey(plan, false), cfEdgeKey(plan, true))
+      : cfEdgeKey(plan, direction == CfProbeDirection.download);
+
+  List<String> _cached(CfPlan plan, CfProbeDirection direction, bool ipv6) {
+    final entry = _recent[(_key(plan, direction), direction, ipv6)];
+    if (entry == null) return const [];
+    final age = DateTime.now().difference(entry.$1);
+    return age.isNegative || age >= const Duration(hours: 6)
+        ? const []
+        : entry.$2;
+  }
+
+  void inheritEdges(CfCandidateHistory previous) {
+    final now = DateTime.now();
+    downloads.inheritEdges(previous.downloads, now);
+    for (final entry in previous._recent.entries) {
+      final age = now.difference(entry.value.$1);
+      if (entry.key.$1 is! CfPlan &&
+          !age.isNegative &&
+          age < const Duration(hours: 6)) {
+        _recent[entry.key] = entry.value;
+      }
+    }
+  }
 
   void remember(
     CfPlan plan,
@@ -55,11 +87,14 @@ class CfCandidateHistory {
     bool ipv6,
     List<MyPlanCfProbeResult> results,
   ) {
-    _recent[(plan, direction, ipv6)] = results
-        .where((r) => r.stable && r.ip.contains(':') == ipv6)
-        .take(3)
-        .map((r) => r.ip)
-        .toList();
+    _recent[(_key(plan, direction), direction, ipv6)] = (
+      DateTime.now(),
+      results
+          .where((r) => r.stable && r.ip.contains(':') == ipv6)
+          .take(3)
+          .map((r) => r.ip)
+          .toList(),
+    );
   }
 
   List<CloudflareProbeCandidate> sample({
@@ -71,7 +106,7 @@ class CfCandidateHistory {
     List<String> customCidrs = const [],
   }) {
     final seen = <String>{};
-    final cached = _recent[(plan, direction, ipv6)] ?? const [];
+    final cached = _cached(plan, direction, ipv6);
     return <CloudflareProbeCandidate>[
       if (current != null && current.contains(':') == ipv6 && seen.add(current))
         (ip: current, cidr: '当前地址'),
@@ -100,7 +135,7 @@ class CfCandidateHistory {
     List<String> customCidrs = const [],
   }) {
     final seen = <String>{};
-    final cached = _recent[(plan, direction, ipv6)] ?? const [];
+    final cached = _cached(plan, direction, ipv6);
     return <CloudflareProbeCandidate>[
       if (current != null && current.contains(':') == ipv6 && seen.add(current))
         (ip: current, cidr: '当前地址'),

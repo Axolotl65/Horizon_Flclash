@@ -2,9 +2,16 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:fl_clash/common/app_ports.dart';
+import 'package:fl_clash/common/service_probe.dart' show routedOutbound;
+import 'package:fl_clash/providers/ip_quality.dart';
+import 'package:fl_clash/providers/outbound_ip.dart';
+import 'package:fl_clash/providers/routed_probe.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/my_plan/cf_selection.dart';
 import 'package:fl_clash/my_plan/connect_home.dart';
+import 'package:fl_clash/my_plan/connect_access.dart';
+import 'package:fl_clash/my_plan/connect_protocol.dart';
+import 'package:fl_clash/views/dashboard/widgets/widgets.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/my_plan/cf_auto_selection.dart';
 import 'package:fl_clash/my_plan/managed_dashboard.dart';
@@ -33,10 +40,26 @@ import '../helpers/app_paths.dart';
 import '../helpers/test_app.dart';
 import '../helpers/test_profiles.dart';
 
+class _DashboardIp extends OutboundIpProbe {
+  @override
+  RoutedProbeState<String, IpInfo> build() => const RoutedProbeState({
+    routedOutbound: ProbeEntry(
+      phase: ProbePhase.fresh,
+      value: IpInfo(ip: '203.0.113.9', countryCode: 'JP'),
+    ),
+  });
+
+  @override
+  void watch(String target) {}
+
+  @override
+  void unwatch(String target) {}
+}
+
 const profile = Profile(
   id: 1,
   label: 'Horizon',
-  url: 'https://panel.example.test/sub/a',
+  url: 'https://panel.example.test/api/v1/connect/profiles/test/mihomo',
   type: ProfileType.url,
   autoUpdateDuration: Duration.zero,
 );
@@ -46,9 +69,14 @@ final other = profile.copyWith(
   label: 'Local',
 );
 final session = MyPlanSession(
+  grant: ConnectAccess(
+    ConnectClient(),
+    ConnectTokens.restore(
+      '{"issuer":"https://panel.example.test","capabilities":["profile"],"refresh_token":"fcr_test","device_id":"test","username":"demo","account_id":"demo"}',
+    ),
+  ),
   server: Uri.parse('https://panel.example.test'),
   username: 'demo',
-  userAccessToken: '',
   plan: null,
 );
 const fields = {
@@ -325,7 +353,8 @@ void main() {
       tester.view.physicalSize = const Size(390, 844);
       addTearDown(tester.view.reset);
       final store = MyPlanProfileIntegrityStore();
-      final baseline = MyPlanProfileBaseline(
+      MyPlanProfileBaseline baseline(String mode) => MyPlanProfileBaseline(
+        devicePlan: (name: '工作', mode: mode, source: 'device'),
         profileId: profile.id,
         url: profile.url,
         label: profile.label,
@@ -334,7 +363,7 @@ void main() {
         metaDigest: computeProfileMetaDigest(profile),
         syncedAtIso: '',
       );
-      await store.save(baseline);
+      await store.save(baseline('basic'));
       final dashboard = MyPlanDashboard(
         usage: MyPlanUsage(
           periodUsedBillableBytes: 1 << 30,
@@ -350,6 +379,19 @@ void main() {
         overrides: [
           safeModeProvider.overrideWithValue(false),
           isStartProvider.overrideWithValue(true),
+          heldCoreStatusProvider.overrideWithBuild(
+            (_, _) => CoreStatus.connected,
+          ),
+          outboundIpProbeProvider.overrideWith(_DashboardIp.new),
+          ipQualityProvider.overrideWith(
+            (_, ip) async => IpQuality(
+              ip: ip,
+              source: IpQualitySource.ipLocate,
+              type: IpType.residential,
+              organization: 'Example ISP',
+              asn: 64500,
+            ),
+          ),
           profilesProvider.overrideWith(() => TestProfiles([other, profile])),
           currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
           myPlanProfileIntegrityStoreProvider.overrideWithValue(store),
@@ -365,9 +407,7 @@ void main() {
       addTearDown(() => navigationPort = null);
       globalState.container = container;
       container.read(myPlanSessionProvider.notifier).signIn(session);
-      container
-          .read(myPlanLocalWorkspaceModeProvider.notifier)
-          .setMode('basic');
+      addTearDown(session.grant!.closeLocal);
       container
           .read(patchClashConfigProvider.notifier)
           .update((s) => s.copyWith(mode: Mode.global));
@@ -376,9 +416,8 @@ void main() {
           .read(setupActionProvider.notifier)
           .changeMode(Mode.direct);
       expect(container.read(effectiveOutboundModeProvider), Mode.rule);
-      container
-          .read(myPlanLocalWorkspaceModeProvider.notifier)
-          .setMode('advanced');
+      await store.save(baseline('advanced'));
+      container.read(myPlanProfileIntegrityTickProvider.notifier).bump();
       await container
           .read(setupActionProvider.notifier)
           .changeMode(Mode.direct);
@@ -406,7 +445,8 @@ void main() {
             ),
           ),
         );
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
       }
 
       container
@@ -415,21 +455,32 @@ void main() {
       container
           .read(cfActivityProvider.notifier)
           .record('东京  42 ms', at: DateTime(2026, 12, 12, 14, 36));
-      for (final width in [320, 820, 1200, 390]) {
+      for (final width in [320, 820, 900, 1200, 1600, 390]) {
         tester.view.physicalSize = Size(
           width.toDouble(),
-          width == 320 ? 720 : 844,
+          width == 320
+              ? 720
+              : width == 1600
+              ? 1000
+              : width == 820
+              ? 1180
+              : 844,
         );
         await render(const ConnectHome(), dark: width == 320 || width == 1200);
-        expect(find.byType(ManagedDashboard), findsOneWidget);
+        expect(find.byType(ManagedSubscriptionCard), findsOneWidget);
+        expect(find.byType(CurrentOutboundCard), findsOneWidget);
+        expect(find.byType(ProfilesCard), findsOneWidget);
+        expect(find.byType(ProxyGroupsCard), findsNothing);
+        expect(find.byType(ProxyGroupsSummaryCard), findsNothing);
+        expect(find.byType(OutboundModeBar), findsNothing);
+        expect(find.byType(OutboundModeCard), findsNothing);
         expect(find.textContaining('42 ms'), findsOneWidget);
         expect(tester.takeException(), isNull);
         await capture(tester, 'home-$width');
       }
-      final media = find.byKey(const Key('dashboard_scene_Media'));
-      await tester.ensureVisible(media);
-      await tester.tap(media);
-      expect(container.read(routeShortcutProvider).$2, 'Media');
+      final subscription = find.byType(ManagedSubscriptionCard);
+
+      await tester.tap(subscription);
       expect(container.read(shownPageLabelProvider), PageLabel.myPlan);
       container.read(currentProfileIdProvider.notifier).value = other.id;
       await tester.pump();
@@ -444,9 +495,10 @@ void main() {
       );
       container.read(currentProfileIdProvider.notifier).value = profile.id;
       await tester.pump();
-      expect(find.byType(ManagedDashboard), findsOneWidget);
+      expect(find.byType(ManagedSubscriptionCard), findsOneWidget);
       container.read(myPlanSessionProvider.notifier).signOut();
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
       expect(find.text('重新连接订阅服务'), findsOneWidget);
       expect(find.text('我的订阅'), findsNothing);
       expect(find.textContaining('42 ms'), findsNothing);
@@ -525,8 +577,123 @@ void main() {
     await tester.tap(find.byKey(const Key('inherit_default')));
     await tester.pumpAndSettle();
     expect(draft.edits['CN-Direct']?['source'], 'default');
-    expect(find.byKey(const Key('overview_cf')), findsOneWidget);
+    expect(find.byKey(const Key('overview_cf')), findsNothing);
     await capture(tester, 'cf-390');
+  });
+
+  testWidgets('Final is advanced-only and edits never replace Default', (
+    tester,
+  ) async {
+    final prefs = tree.preferences!;
+    final model = MyPlanRoutingTree.fromJson({
+      'node_options': [
+        {'node_id': 'entry', 'name': '东京'},
+        {
+          'node_id': 'home',
+          'name': '家宽',
+          'role': 'egress',
+          'can_act_as_egress': true,
+        },
+      ],
+      'preferences': {
+        ...prefs.json,
+        'resolved': {
+          ...prefs.resolved,
+          'Final': {...route, 'source': 'default'},
+        },
+        'baseline': {
+          ...prefs.baseline,
+          'Final': {'source': 'default'},
+        },
+        'candidates': {
+          ...prefs.candidates,
+          'Final': {
+            ...prefs.candidates['Media']!,
+            'actions': ['direct', 'reject', 'custom'],
+          },
+        },
+      },
+    });
+    final draft = RouteDraft()..scene = 'Final';
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    for (final (width, advanced) in [
+      (390, false),
+      (390, true),
+      (820, true),
+      (1600, true),
+    ]) {
+      tester.view.physicalSize = Size(
+        width.toDouble(),
+        width == 390
+            ? 844
+            : width == 820
+            ? 1180
+            : 1000,
+      );
+      await tester.pumpWidget(
+        TestApp(
+          wrapInProviderScope: true,
+          locale: const Locale('zh', 'CN'),
+          theme: ThemeData(
+            fontFamily: fontPath.isEmpty ? null : 'Preview',
+            brightness: width == 820 ? Brightness.dark : Brightness.light,
+          ),
+          child: RepaintBoundary(
+            key: boundary,
+            child: Scaffold(
+              title: 'Horizon',
+              body: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 80, 16, 16),
+                children: [
+                  MyPlanRoutingTreeSection(
+                    tree: model,
+                    draft: draft,
+                    nodes: const [],
+                    isAdvancedMode: advanced,
+                    onSaveTree: (_) async => true,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      if (!advanced) {
+        await tester.tap(find.text('切换场景'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('scene_Final')), findsNothing);
+        expect(find.text('漏网之鱼'), findsNothing);
+        continue;
+      }
+      expect(find.text('漏网之鱼'), findsWidgets);
+      expect(find.text('跟随默认'), findsOneWidget);
+      await capture(tester, 'final-$width');
+      if (width == 1600) {
+        expect(find.byKey(const Key('scene_Final')), findsOneWidget);
+        for (final (label, action) in [('本机直连', 'direct'), ('拦截', 'reject')]) {
+          await tester.tap(find.byKey(const Key('route_source')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(label).last);
+          await tester.pumpAndSettle();
+          expect(draft.edits, {
+            'Final': {'action': action},
+          });
+        }
+        await tester.tap(find.byKey(const Key('route_reset')));
+        await tester.pumpAndSettle();
+        expect(draft.edits, isEmpty);
+        await tester.tap(find.byKey(const Key('pick_exit_managed_home')));
+        await tester.pumpAndSettle();
+        expect(draft.edits.keys, ['Final']);
+        expect(draft.edits['Final']?['exit']['id'], 'home');
+        expect(
+          draft.preview(model.preferences!, 'Default')['entry']['id'],
+          'entry',
+        );
+      }
+    }
   });
 
   testWidgets('relay intent requires an eligible plan, not a literal plan ID', (
@@ -733,6 +900,11 @@ void main() {
       );
       await tester.pumpAndSettle();
       if (basic) {
+        expect(find.byKey(const Key('part_entry')), findsNothing);
+        expect(find.byKey(const Key('pick_exit_managed_home')), findsNothing);
+        expect(find.text('东京'), findsNothing);
+        await tester.tap(find.byKey(const Key('route_details')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('pick_exit_managed_home')));
         await tester.pumpAndSettle();
       }
