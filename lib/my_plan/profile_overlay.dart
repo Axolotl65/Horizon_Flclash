@@ -10,6 +10,7 @@ import 'cf_optimizer.dart';
 import 'managed_surface.dart';
 import 'port_state.dart';
 import 'ports.dart';
+import 'state.dart';
 
 const _stringListEq = ListEquality<String>();
 const _proxyMetaListEq = ListEquality<ProfileProxyMeta>();
@@ -131,12 +132,38 @@ Future<MyPlanSetupContext> readMyPlanSetupContext(
       break;
     }
   }
+  final device = deviceProfileId(profileId, profileUrl);
+  final session = ref.read(myPlanSessionProvider);
+  final dashboard =
+      device != null &&
+          session != null &&
+          session.grant?.profileUrl == profileUrl
+      ? myPlanDashboardProvider(session)
+      : null;
+  final nodes = dashboard != null && ref.exists(dashboard)
+      ? ref.read(dashboard).value?.nodes
+      : null;
   final cfMeta = await MyPlanCfHeaderCache.instance.load(
     profileId,
     url: profileUrl,
   );
   return MyPlanSetupContext(
-    ports: ports,
+    ports: device == null
+        ? ports
+        : ports.copyWith(
+            cfOptimizerSettings: ports.optimizerFor(device),
+            nodeIpVersionOverrides: ports.nodeVersionsFor(device),
+            localRouting: ports.localRouting.withActiveProfile(
+              null,
+              nodeDisplayNames: {
+                if (nodes != null)
+                  for (final node in nodes)
+                    node.nodeId: node.countryEmoji.isEmpty
+                        ? node.name
+                        : '${node.countryEmoji} ${node.name}',
+              },
+            ),
+          ),
     profileId: profileId,
     managed:
         ref.read(myPlanManagedActiveProvider) &&

@@ -19,6 +19,7 @@ import 'cf_optimizer.dart';
 import 'cf_selection.dart';
 import 'cf_settings.dart';
 import 'port_state.dart';
+import 'ports.dart' show deviceProfileId;
 import 'subscription_sync.dart';
 
 void registerCfAutoSelection(ProviderContainer container) {
@@ -50,6 +51,17 @@ final cfRouteDelayReporterProvider = Provider<void Function(int)?>((ref) {
   };
 });
 
+final _optimizerProvider = Provider((ref) {
+  final profile = ref.watch(
+    currentProfileProvider.select(
+      (p) => p == null ? null : deviceProfileId(p.id, p.url),
+    ),
+  );
+  return ref.watch(
+    myPlanPortSettingsProvider.select((s) => s.optimizerFor(profile)),
+  );
+});
+
 final _cfAutoProvider = Provider<_CfWatcher?>((ref) {
   if (!ref.watch(appVisibleProvider) ||
       ref.watch(safeModeProvider) ||
@@ -66,7 +78,7 @@ final _cfAutoProvider = Provider<_CfWatcher?>((ref) {
   if (profile == null) return null;
   ref.watch(cfAccountProvider);
   ref.watch(patchClashConfigProvider.select((c) => c.ipv6));
-  ref.watch(myPlanPortSettingsProvider.select((s) => s.cfOptimizerSettings));
+  ref.watch(_optimizerProvider);
   ref.watch(realTestUrlProvider(null));
   final route = ref.watch(cfSelectionRouteProvider);
   if (route.mode == Mode.direct) return null;
@@ -157,7 +169,7 @@ final _cfStatusProvider = FutureProvider.autoDispose<String>((ref) async {
   final settings = ref.watch(myPlanPortSettingsProvider);
   final selected = settings.choiceFor(watcher.id, plan);
   final local = resolveCfOverrideForNode(
-    settings: settings.cfOptimizerSettings,
+    settings: ref.watch(_optimizerProvider),
     nodeId: cfNodeIdOfPlan(plan.plan),
     ipv6MasterEnabled: ref.watch(
       patchClashConfigProvider.select((c) => c.ipv6),
@@ -471,7 +483,7 @@ class _CfWatcher {
     final settings = ref.read(myPlanPortSettingsProvider);
     final previous = settings.choiceFor(id, plan);
     if (previous != null && previous.mode != CfMode.auto) return;
-    final optimizerSettings = settings.cfOptimizerSettings;
+    final optimizerSettings = ref.read(_optimizerProvider);
     final nodeId = cfNodeIdOfPlan(plan.plan);
     final override = optimizerSettings.nodeOverrides[nodeId];
     final profile = override?.mode == CfNodeOverrideMode.profile

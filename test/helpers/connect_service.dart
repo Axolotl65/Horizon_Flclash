@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -12,6 +13,9 @@ const issuer = 'https://sub.example.com';
 
 class TestConnectService implements HttpClientAdapter {
   String metadataIssuer = issuer;
+  String version = 'a' * 64;
+  final receipts = <String>[];
+  final applied = Completer<void>();
   late Map<String, String> prepared;
   final calls = <String>[];
 
@@ -84,7 +88,10 @@ class TestConnectService implements HttpClientAdapter {
             'mode: rule\nproxies: []\nproxy-groups: []\nrules: []\n',
             200,
             headers: {
-              'x-horizon-subscription-version': ['a' * 64],
+              'x-horizon-subscription-version': [version],
+              'x-horizon-profile-name': [Uri.encodeComponent('工作 + A')],
+              'x-horizon-profile-mode': ['advanced'],
+              'x-horizon-profile-source': ['device'],
             },
           );
         }
@@ -102,6 +109,12 @@ class TestConnectService implements HttpClientAdapter {
       case 'receipt':
       case 'revoke':
         expect(options.headers['Authorization'], 'Bearer fcs_example');
+        if (action == 'receipt') {
+          receipts.add(body!['status']!);
+          if (body['status'] == 'applied' && !applied.isCompleted) {
+            applied.complete();
+          }
+        }
         result['status'] = action == 'receipt' ? body!['status']! : 'revoked';
       default:
         fail('Unexpected endpoint');

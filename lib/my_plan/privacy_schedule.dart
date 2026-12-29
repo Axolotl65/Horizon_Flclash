@@ -5,9 +5,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'models.dart';
 import 'privacy_probe.dart';
 import 'state.dart';
+import 'subscription_sync.dart';
 
 typedef _ProbeSettings = ({
   MyPlanSession session,
+  MyPlanAppliedSubscription? applied,
   int hours,
   String policy,
   bool ipv6,
@@ -28,8 +30,10 @@ final _schedule = NotifierProvider.autoDispose
 // needs to rebuild when the report or the running state changes.
 NotifierProvider<PrivacySchedule, PrivacyProbeState> privacyScheduleFor(
   MyPlanSession session,
-  MyPlanSmartRouting routing,
-) => _schedule((
+  MyPlanSmartRouting routing, {
+  MyPlanAppliedSubscription? applied,
+}) => _schedule((
+  applied: applied,
   session: session,
   hours: routing.privacyCheckIntervalHours,
   policy: routing.stunPolicy,
@@ -43,8 +47,9 @@ class PrivacySchedule extends Notifier<PrivacyProbeState> {
   final _cache = MyPlanPrivacyProbeCache.instance;
   Timer? _timer;
   bool _started = false;
-  String get _scope =>
-      '${_settings.session.server.host}_${_settings.session.username}';
+  String get _scope => _settings.applied != null
+      ? '${myPlanAccountKey(_settings.session)}_${_settings.applied!.profileId}_${_settings.applied!.version}'
+      : '${_settings.session.server.host}_${_settings.session.username}';
 
   @override
   PrivacyProbeState build() {
@@ -101,7 +106,9 @@ class PrivacySchedule extends Notifier<PrivacyProbeState> {
       await _cache.save(_scope, result);
       if (!ref.mounted) return;
       state = (report: result, running: false, manualFailed: false);
-      ref.invalidate(myPlanPrivacyAuditProvider(session));
+      if (session.grant == null) {
+        ref.invalidate(myPlanPrivacyAuditProvider(session));
+      }
     } catch (_) {
       if (!ref.mounted) return;
       state = (report: state.report, running: false, manualFailed: manual);

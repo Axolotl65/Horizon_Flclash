@@ -119,7 +119,10 @@ final horizonAdvancedProvider = Provider<bool>((ref) {
           HorizonOwnership.current) {
     return false;
   }
-  return (ref.watch(myPlanLocalWorkspaceModeProvider) ??
+  final localMode = session.grant == null
+      ? ref.watch(myPlanLocalWorkspaceModeProvider)
+      : null;
+  return (localMode ??
           ref.watch(myPlanPreferencesProvider(session)).value?.workspaceMode) ==
       'advanced';
 });
@@ -130,6 +133,7 @@ class _ManagedMode extends Notifier<Mode> {
   Mode build() {
     ref.watch(currentProfileProvider.select((p) => (p?.id, p?.url)));
     ref.watch(myPlanManagedActiveProvider);
+    ref.watch(myPlanSessionProvider.select((s) => s?.grant));
     return Mode.rule;
   }
 

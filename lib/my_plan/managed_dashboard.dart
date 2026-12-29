@@ -142,6 +142,13 @@ class ManagedDashboard extends ConsumerWidget {
         zh ? '待应用' : 'Apply pending',
       _ => zh ? '已应用' : 'Applied',
     };
+    final devicePlan =
+        session?.grant != null &&
+            baseline?.accountKey == myPlanAccountKey(session!) &&
+            baseline?.url == profile.url &&
+            baseline?.yamlSha256 == report?.currentYamlSha256
+        ? baseline?.devicePlan
+        : null;
     final caption = AppTextStyle.footnote.of(context).toLighter.toTabular;
     final data = AppTextStyle.title3.of(context, emphasized: true).toTabular;
     const arrow = GlyphIcon(AppGlyphs.chevronForward);
@@ -229,7 +236,12 @@ class ManagedDashboard extends ConsumerWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
-              subtitle: Text(label, style: caption),
+              subtitle: Text(
+                devicePlan == null
+                    ? label
+                    : '$label · ${devicePlanLabel(devicePlan, zh)}',
+                style: caption,
+              ),
               trailing: arrow,
               onTap: () => showProfilesSheet(context),
             ),
@@ -308,14 +320,15 @@ class ManagedDashboard extends ConsumerWidget {
                 subtitle: tree == null
                     ? null
                     : Text(routeSummary(tree, id, zh: zh), style: caption),
-                trailing: arrow,
-                onTap: () => shortcuts.open(id),
+                trailing: session?.grant == null ? arrow : null,
+                onTap: session?.grant == null ? () => shortcuts.open(id) : null,
               ),
-        ListItem(
-          title: Text(zh ? '查看全部' : 'All routes'),
-          trailing: arrow,
-          onTap: () => shortcuts.open(null),
-        ),
+        if (session?.grant == null)
+          ListItem(
+            title: Text(zh ? '查看全部' : 'All routes'),
+            trailing: arrow,
+            onTap: () => shortcuts.open(null),
+          ),
       ],
     );
     final recent = generateSection(

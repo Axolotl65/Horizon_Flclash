@@ -419,6 +419,7 @@ void main() {
             ],
           ),
           coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
+          safeModeProvider.overrideWithValue(false),
           myPlanAppliedSubscriptionProvider.overrideWithValue((
             profileId: id,
             version: 'v1',

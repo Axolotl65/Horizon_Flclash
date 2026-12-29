@@ -17,6 +17,7 @@ import 'connect_protocol.dart';
 import 'connect_storage.dart';
 import 'deployment_trial.dart';
 import 'models.dart';
+import 'port_state.dart';
 import 'profile_integrity.dart';
 
 const myPlanTrustedDevicePrefKey = 'my_plan_trusted_device_v1';
@@ -637,6 +638,9 @@ Future<int> wipeUntrustedMyPlanProfilesWithContainer(
         }
       },
       clearCaches: (id) async {
+        container
+            .read(myPlanPortSettingsProvider.notifier)
+            .update((state) => state.withoutProfiles({id}));
         try {
           await container.read(myPlanProfileIntegrityStoreProvider).remove(id);
         } catch (_) {}

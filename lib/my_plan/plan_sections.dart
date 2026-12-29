@@ -18,6 +18,7 @@ import 'ports.dart';
 import 'privacy_probe.dart';
 import 'routing_strings.dart';
 import 'privacy_schedule.dart';
+import 'subscription_sync.dart';
 
 enum MyPlanTab { routing, rules, privacy, device }
 
@@ -322,12 +323,14 @@ class MyPlanSummaryHeader extends StatelessWidget {
 }
 
 class MyPlanSegmentedTabBar extends StatelessWidget {
+  final bool readOnly;
   final MyPlanTab activeTab;
   final bool isAdvancedMode;
   final ValueChanged<MyPlanTab> onSelectTab;
 
   const MyPlanSegmentedTabBar({
     super.key,
+    this.readOnly = false,
     required this.activeTab,
     required this.isAdvancedMode,
     required this.onSelectTab,
@@ -339,7 +342,7 @@ class MyPlanSegmentedTabBar extends StatelessWidget {
     final segments = <(MyPlanTab, String)>[
       (MyPlanTab.routing, zh ? '概览' : 'Overview'),
       if (isAdvancedMode) ...[
-        (MyPlanTab.rules, zh ? '规则' : 'Rules'),
+        if (!readOnly) (MyPlanTab.rules, zh ? '规则' : 'Rules'),
         (MyPlanTab.privacy, zh ? '隐私' : 'Privacy'),
       ],
       (MyPlanTab.device, zh ? '本机' : 'Device'),
@@ -998,7 +1001,13 @@ class _MyPlanAdvancedPrivacySectionState
     final zh = strings.isZh;
     final cs = context.colorScheme;
     final routing = widget.routing;
-    final schedule = privacyScheduleFor(widget.session, routing);
+    final schedule = privacyScheduleFor(
+      widget.session,
+      routing,
+      applied: widget.session.grant == null
+          ? null
+          : ref.watch(myPlanAppliedSubscriptionProvider),
+    );
     final probe = ref.watch(schedule);
     final report = probe.report;
     final audit = report?.serverAudit ?? widget.latestAudit;
@@ -1227,82 +1236,87 @@ class _MyPlanAdvancedPrivacySectionState
                       unawaited(ref.read(schedule.notifier).run(manual: true)),
           ),
         ),
-        generateSection(
-          title: strings.advancedPrivacySectionTitle,
-          footer: strings.privacyPolicyFooter,
-          last: true,
-          items: [
-            PopupAnchor(
-              targetBuilder: (open) => DecorationListItem(
-                key: const ValueKey('my_plan_adv_stun_policy'),
-                separated: false,
-                title: Text(strings.stunPolicyTitle),
-                subtitle: Text(
-                  strings.stunPolicyDescription(routing.stunPolicy),
+        if (widget.session.grant == null)
+          generateSection(
+            title: strings.advancedPrivacySectionTitle,
+            footer: strings.privacyPolicyFooter,
+            last: true,
+            items: [
+              PopupAnchor(
+                targetBuilder: (open) => DecorationListItem(
+                  key: const ValueKey('my_plan_adv_stun_policy'),
+                  separated: false,
+                  title: Text(strings.stunPolicyTitle),
+                  subtitle: Text(
+                    strings.stunPolicyDescription(routing.stunPolicy),
+                  ),
+                  trailing: const GlyphIcon(AppGlyphs.chevronDown),
+                  onPressed: open,
                 ),
-                trailing: const GlyphIcon(AppGlyphs.chevronDown),
-                onPressed: open,
-              ),
-              popupBuilder: (_) => PopupMenu(
-                items: [
-                  for (final policy in myPlanStunPolicies)
-                    PopupMenuItem(
-                      label: strings.stunPolicyDescription(policy),
-                      checked: policy == routing.stunPolicy,
-                      onPressed: () => unawaited(
-                        _updateRouting(routing.copyWith(stunPolicy: policy)),
+                popupBuilder: (_) => PopupMenu(
+                  items: [
+                    for (final policy in myPlanStunPolicies)
+                      PopupMenuItem(
+                        label: strings.stunPolicyDescription(policy),
+                        checked: policy == routing.stunPolicy,
+                        onPressed: () => unawaited(
+                          _updateRouting(routing.copyWith(stunPolicy: policy)),
+                        ),
                       ),
-                    ),
-                ],
-              ),
-            ),
-            ListItem<String>.options(
-              key: const ValueKey('my_plan_adv_cn_geoip_mode'),
-              title: Text(strings.cnGeoipModeTitle),
-              options: myPlanCnGeoipModes,
-              value: routing.cnGeoipMode,
-              textBuilder: strings.cnGeoipModeLabel,
-              onChanged: (mode) => unawaited(
-                _updateRouting(routing.copyWith(cnGeoipMode: mode)),
-              ),
-            ),
-            ListItem.toggle(
-              key: const ValueKey('my_plan_adv_client_ipv6_toggle'),
-              title: Text(strings.clientIpv6EnabledTitle),
-              value: ref.watch(patchClashConfigProvider.select((c) => c.ipv6)),
-              onChanged: (enabled) {
-                ref
-                    .read(patchClashConfigProvider.notifier)
-                    .update((state) => state.copyWith(ipv6: enabled));
-                unawaited(
-                  _updateRouting(routing.copyWith(clientIpv6Enabled: enabled)),
-                );
-              },
-            ),
-            ListItem<int>.options(
-              key: const ValueKey('my_plan_adv_privacy_interval'),
-              title: Text(strings.privacyCheckIntervalTitle),
-              options: myPlanPrivacyCheckIntervals,
-              value: routing.privacyCheckIntervalHours,
-              textBuilder: strings.privacyCheckIntervalLabel,
-              onChanged: (hours) => unawaited(
-                _updateRouting(
-                  routing.copyWith(privacyCheckIntervalHours: hours),
+                  ],
                 ),
               ),
-            ),
-            ListItem<String>.options(
-              key: const ValueKey('my_plan_adv_isp_preference'),
-              title: Text(strings.ispPreferenceTitle),
-              options: myPlanIspPreferences,
-              value: routing.ispPreference,
-              textBuilder: strings.ispPreferenceLabel,
-              onChanged: (isp) => unawaited(
-                _updateRouting(routing.copyWith(ispPreference: isp)),
+              ListItem<String>.options(
+                key: const ValueKey('my_plan_adv_cn_geoip_mode'),
+                title: Text(strings.cnGeoipModeTitle),
+                options: myPlanCnGeoipModes,
+                value: routing.cnGeoipMode,
+                textBuilder: strings.cnGeoipModeLabel,
+                onChanged: (mode) => unawaited(
+                  _updateRouting(routing.copyWith(cnGeoipMode: mode)),
+                ),
               ),
-            ),
-          ],
-        ),
+              ListItem.toggle(
+                key: const ValueKey('my_plan_adv_client_ipv6_toggle'),
+                title: Text(strings.clientIpv6EnabledTitle),
+                value: ref.watch(
+                  patchClashConfigProvider.select((c) => c.ipv6),
+                ),
+                onChanged: (enabled) {
+                  ref
+                      .read(patchClashConfigProvider.notifier)
+                      .update((state) => state.copyWith(ipv6: enabled));
+                  unawaited(
+                    _updateRouting(
+                      routing.copyWith(clientIpv6Enabled: enabled),
+                    ),
+                  );
+                },
+              ),
+              ListItem<int>.options(
+                key: const ValueKey('my_plan_adv_privacy_interval'),
+                title: Text(strings.privacyCheckIntervalTitle),
+                options: myPlanPrivacyCheckIntervals,
+                value: routing.privacyCheckIntervalHours,
+                textBuilder: strings.privacyCheckIntervalLabel,
+                onChanged: (hours) => unawaited(
+                  _updateRouting(
+                    routing.copyWith(privacyCheckIntervalHours: hours),
+                  ),
+                ),
+              ),
+              ListItem<String>.options(
+                key: const ValueKey('my_plan_adv_isp_preference'),
+                title: Text(strings.ispPreferenceTitle),
+                options: myPlanIspPreferences,
+                value: routing.ispPreference,
+                textBuilder: strings.ispPreferenceLabel,
+                onChanged: (isp) => unawaited(
+                  _updateRouting(routing.copyWith(ispPreference: isp)),
+                ),
+              ),
+            ],
+          ),
       ],
     );
   }

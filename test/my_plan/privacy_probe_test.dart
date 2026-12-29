@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:fl_clash/models/clash_config.dart' show PatchClashConfig;
+import 'package:fl_clash/providers/providers.dart' show patchClashConfigProvider;
 import 'package:fl_clash/my_plan/api.dart';
 import 'package:fl_clash/my_plan/models.dart';
 import 'package:fl_clash/my_plan/plan_sections.dart';
@@ -1036,6 +1038,9 @@ void main() {
             overrides: [
               myPlanRepositoryProvider.overrideWithValue(fakeRepo),
               myPlanPrivacyProbeRunnerProvider.overrideWithValue(fakeRunner),
+              patchClashConfigProvider.overrideWithBuild(
+                (_, _) => const PatchClashConfig(ipv6: false),
+              ),
               myPlanPrivacyProbeAutoStartProvider.overrideWithValue(true),
             ],
             child: TestApp(
@@ -1135,7 +1140,7 @@ void main() {
               locale: const Locale('zh'),
               child: MyPlanGlobalSmartRoutingSheet(
                 session: session,
-                initialRouting: const MyPlanSmartRouting(),
+                initialRouting: const MyPlanSmartRouting(clientIpv6Enabled: false),
                 nodes: const [],
               ),
             ),

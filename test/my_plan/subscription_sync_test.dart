@@ -8,6 +8,10 @@ import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/my_plan/connect_entry.dart';
+import 'package:fl_clash/my_plan/cf_selection.dart';
+import 'package:fl_clash/my_plan/cf_directions.dart';
+import 'package:fl_clash/my_plan/port_state.dart';
+import 'package:fl_clash/my_plan/ports.dart';
 import 'package:fl_clash/my_plan/connect_protocol.dart';
 import 'package:fl_clash/my_plan/deployment_trial.dart';
 import 'package:fl_clash/my_plan/device_trust.dart';
@@ -50,6 +54,12 @@ class _TrialSetup extends SetupAction {
 }
 
 void main() {
+  test('managed administrator default has a single localized label', () {
+    const plan = (name: '管理员默认', source: 'admin_default', mode: 'basic');
+    expect(devicePlanLabel(plan, true), '管理员默认 · 普通');
+    expect(devicePlanLabel(plan, false), 'Administrator default · Basic');
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   final alice = MyPlanSession(
     server: Uri.parse('https://panel.example.test'),
@@ -346,6 +356,34 @@ void main() {
     },
   );
 
+  test(
+    'device IP and optimizer settings remain separate after restart',
+    () async {
+      const pinned = CfOptimizerSettings(
+        profiles: [CfProfile(pinnedIpv4: '192.0.2.1')],
+      );
+      final settings = const MyPlanPortSettings()
+          .withNodeIpVersionOverride('device:1:entry', 'ipv6-only')
+          .withNodeIpVersionOverride('entry', 'ipv4-only')
+          .withOptimizer(1, pinned);
+      await saveMyPlanPortSettings(settings);
+      final loaded = await loadMyPlanPortSettings();
+      expect(loaded.optimizerFor(1).activeProfile.pinnedIpv4, '192.0.2.1');
+      expect(loaded.optimizerFor(2).activeProfile.hasPinnedIp, isFalse);
+      expect(loaded.optimizerFor(null).activeProfile.hasPinnedIp, isFalse);
+      expect(loaded.nodeVersionsFor(1), {'entry': 'ipv6-only'});
+      expect(loaded.nodeVersionsFor(2), isEmpty);
+      expect(loaded.nodeVersionsFor(null)['entry'], 'ipv4-only');
+      await saveMyPlanPortSettings(
+        loaded.withoutProfiles({1}),
+        previous: loaded,
+      );
+      final remaining = await loadMyPlanPortSettings();
+      expect(remaining.deviceOptimizers, isEmpty);
+      expect(remaining.nodeIpVersionOverrides, {'entry': 'ipv4-only'});
+    },
+  );
+
   for (final confirm in [false, true]) {
     test(
       'device switch requires application evidence (confirmed: $confirm)',
@@ -406,6 +444,49 @@ void main() {
           ));
           expect(c.read(myPlanSessionProvider), same(device));
           expect(setup.calls, 1);
+          final input = (await staged.candidate(result.profile))!;
+          expect(MyPlanProfileBaseline.fromJson(input.toJson()).devicePlan, (
+            name: '工作 + A',
+            mode: 'advanced',
+            source: 'device',
+          ));
+          final service = grant.dio.httpClientAdapter as TestConnectService;
+          final history = c.read(cfCandidateHistoryProvider);
+          final ports = c.read(myPlanPortSettingsProvider.notifier);
+          ports.update(
+            (state) => state.copyWith(
+              cfPreferences: [
+                for (final mode in CfMode.values)
+                  (
+                    profileId: result.profile.id,
+                    plan: mode.name,
+                    revision: 1,
+                    mode: mode,
+                    upload: '192.0.2.1',
+                    download: null,
+                  ),
+              ],
+            ),
+          );
+          service.version = v2;
+          final refreshed = await staged.download(
+            result.profile,
+            validate: (_, _) async => null,
+          );
+          expect(refreshed.alreadyApplied, isFalse);
+          expect(c.read(myPlanAppliedSubscriptionProvider), isNull);
+          expect(c.read(cfCandidateHistoryProvider), isNot(same(history)));
+          expect(
+            c.read(myPlanPortSettingsProvider).cfPreferences.map((p) => p.mode),
+            [CfMode.fixed, CfMode.domain],
+          );
+          await staged.complete(
+            await staged.candidate(result.profile),
+            success: true,
+          );
+          expect(c.read(myPlanAppliedSubscriptionProvider)?.version, v2);
+          await service.applied.future.timeout(const Duration(seconds: 2));
+          expect(service.receipts, ['downloaded', 'applied']);
         } else {
           await expectLater(
             attempt,

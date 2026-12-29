@@ -16,11 +16,13 @@ enum _Panel { plans, ip }
 class MyPlanDeviceNodes extends ConsumerStatefulWidget {
   const MyPlanDeviceNodes({
     super.key,
+    this.deviceProfileId,
     required this.plans,
     required this.edgeNodes,
     required this.onSelectPlan,
   });
 
+  final int? deviceProfileId;
   final List<MyPlanNodePlans> plans;
   final List<MyPlanNodeSummary> edgeNodes;
   final void Function(String nodeId, String planId) onSelectPlan;
@@ -69,7 +71,11 @@ class _DeviceNodesState extends ConsumerState<MyPlanDeviceNodes> {
     final overrides = ref.watch(
       myPlanPortSettingsProvider.select((v) => v.nodeIpVersionOverrides),
     );
-    final count = nodes.where((n) => overrides.containsKey(n.nodeId)).length;
+    final device = widget.deviceProfileId;
+    String nodeKey(String id) => device == null ? id : 'device:$device:$id';
+    final count = nodes
+        .where((n) => overrides.containsKey(nodeKey(n.nodeId)))
+        .length;
     return generateSection(
       title: zh ? '节点设置' : 'Node settings',
       items: [
@@ -128,7 +134,7 @@ class _DeviceNodesState extends ConsumerState<MyPlanDeviceNodes> {
               ListItem<String>.options(
                 key: Key('my_plan_node_ip_version_${node.nodeId}'),
                 title: Text(node.name),
-                value: overrides[node.nodeId] ?? '',
+                value: overrides[nodeKey(node.nodeId)] ?? '',
                 options: const ['', ...allowedNodeIpVersions],
                 textBuilder: (v) => zh
                     ? formatNodeIpVersionLabel(v.isEmpty ? null : v)
@@ -144,7 +150,7 @@ class _DeviceNodesState extends ConsumerState<MyPlanDeviceNodes> {
                       .read(myPlanPortSettingsProvider.notifier)
                       .update(
                         (state) => state.withNodeIpVersionOverride(
-                          node.nodeId,
+                          nodeKey(node.nodeId),
                           next.isEmpty ? null : next,
                         ),
                       );

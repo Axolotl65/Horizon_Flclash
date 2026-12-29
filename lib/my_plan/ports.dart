@@ -23,7 +23,36 @@ const _strMapEq = MapEquality<String, String>();
 
 enum MyPlanPortKind { global, rule, direct }
 
+int? deviceProfileId(int id, String? url) =>
+    url != null &&
+        RegExp(
+          r'^/api/v1/connect/profiles/[^/]+/mihomo$',
+        ).hasMatch(Uri.tryParse(url)?.path ?? '')
+    ? id
+    : null;
+
 class MyPlanPortSettings {
+  final Map<int, CfOptimizerSettings> deviceOptimizers;
+
+  CfOptimizerSettings optimizerFor(int? device) => device == null
+      ? cfOptimizerSettings
+      : deviceOptimizers[device] ?? const CfOptimizerSettings();
+
+  MyPlanPortSettings withOptimizer(int? device, CfOptimizerSettings settings) =>
+      device == null
+      ? copyWith(cfOptimizerSettings: settings)
+      : copyWith(deviceOptimizers: {...deviceOptimizers, device: settings});
+
+  Map<String, String> nodeVersionsFor(int? device) {
+    if (device == null) return nodeIpVersionOverrides;
+    final prefix = 'device:$device:';
+    return {
+      for (final entry in nodeIpVersionOverrides.entries)
+        if (entry.key.startsWith(prefix))
+          entry.key.substring(prefix.length): entry.value,
+    };
+  }
+
   final bool globalEnabled;
   final int globalPort;
   final bool ruleEnabled;
@@ -38,6 +67,7 @@ class MyPlanPortSettings {
   final MyPlanLocalRouting localRouting;
 
   const MyPlanPortSettings({
+    this.deviceOptimizers = const {},
     this.globalEnabled = false,
     this.globalPort = defaultMyPlanGlobalPort,
     this.ruleEnabled = false,
@@ -62,6 +92,18 @@ class MyPlanPortSettings {
       cfPreferences.any(
         (choice) => choice.upload != null || choice.download != null,
       );
+
+  MyPlanPortSettings withoutProfiles(Set<int> removed) => copyWith(
+    deviceOptimizers: Map.of(deviceOptimizers)
+      ..removeWhere((id, _) => removed.contains(id)),
+    nodeIpVersionOverrides: Map.of(nodeIpVersionOverrides)
+      ..removeWhere(
+        (key, _) => removed.any((id) => key.startsWith('device:$id:')),
+      ),
+    cfPreferences: cfPreferences
+        .where((c) => !removed.contains(c.profileId))
+        .toList(),
+  );
 
   MyPlanPortSettings withNodeIpVersionOverride(
     String nodeId,
@@ -125,6 +167,7 @@ class MyPlanPortSettings {
   }
 
   MyPlanPortSettings copyWith({
+    Map<int, CfOptimizerSettings>? deviceOptimizers,
     bool? globalEnabled,
     int? globalPort,
     bool? ruleEnabled,
@@ -139,6 +182,9 @@ class MyPlanPortSettings {
     MyPlanLocalRouting? localRouting,
   }) {
     return MyPlanPortSettings(
+      deviceOptimizers: deviceOptimizers == null
+          ? this.deviceOptimizers
+          : Map.unmodifiable(deviceOptimizers),
       globalEnabled: globalEnabled ?? this.globalEnabled,
       globalPort: globalPort ?? this.globalPort,
       ruleEnabled: ruleEnabled ?? this.ruleEnabled,
@@ -272,6 +318,10 @@ class MyPlanPortSettings {
           other.cfPreferences,
           cfPreferences,
         ) &&
+        const MapEquality<int, CfOptimizerSettings>().equals(
+          other.deviceOptimizers,
+          deviceOptimizers,
+        ) &&
         other.cfOptimizerSettings == cfOptimizerSettings &&
         _strMapEq.equals(
           other.nodeIpVersionOverrides,
@@ -292,6 +342,7 @@ class MyPlanPortSettings {
     _portListEq.hash(directPortProxyExceptions),
     const ListEquality<CfPreference>().hash(cfPreferences),
     cfOptimizerSettings,
+    const MapEquality<int, CfOptimizerSettings>().hash(deviceOptimizers),
     _strMapEq.hash(nodeIpVersionOverrides),
     localRouting,
   );

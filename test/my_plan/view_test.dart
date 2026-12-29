@@ -6,6 +6,9 @@ import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/features/form/form.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/my_plan/api.dart';
+import 'package:fl_clash/my_plan/connect_access.dart';
+import 'package:fl_clash/my_plan/connect_protocol.dart';
+import 'package:fl_clash/my_plan/cf_selection.dart';
 import 'package:fl_clash/my_plan/forms.dart';
 import 'package:fl_clash/my_plan/l10n.dart';
 import 'package:fl_clash/my_plan/models.dart';
@@ -86,7 +89,11 @@ class _FakeRepository implements MyPlanRepository {
     'policy_revision': 2,
     'candidates': {
       for (final id in ['Default', 'YouTube', 'AdBlock', 'CDN', 'Media'])
-        id: {'editable': true, 'entry': ['edge_jp'], 'exit': ['egress_ph']},
+        id: {
+          'editable': true,
+          'entry': ['edge_jp'],
+          'exit': ['egress_ph'],
+        },
     },
     'resolved': {
       for (final id in ['Default', ...myPlanRoutingTreeSceneKeys]) id: {},
@@ -575,6 +582,45 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+    'device routes are read-only and same-account device changes reset samples',
+    (tester) async {
+      final repo = _FakeRepository();
+      final container = buildContainer(tester, repository: repo);
+      void select(String id) {
+        final grant = ConnectAccess(
+          ConnectClient(),
+          ConnectTokens.restore(
+            '{"issuer":"https://panel.example","capabilities":["profile"],"refresh_token":"fcr_test","device_id":"$id","username":"alice","account_id":"a"}',
+          ),
+        );
+        addTearDown(grant.closeLocal);
+        container
+            .read(myPlanSessionProvider.notifier)
+            .signIn(
+              MyPlanSession(
+                server: Uri.parse(grant.issuer),
+                username: grant.username,
+                userAccessToken: '',
+                plan: null,
+                grant: grant,
+              ),
+            );
+      }
+
+      select('first');
+      await pumpView(tester, container, locale: const Locale('zh'));
+      expect(find.text('网页方案'), findsOneWidget);
+      final history = container.read(cfCandidateHistoryProvider);
+      select('second');
+      await tester.pumpAndSettle();
+      expect(container.read(cfCandidateHistoryProvider), isNot(same(history)));
+      await tapVisible(tester, find.text('本机'));
+      expect(find.text(MyPlanL10n.current.clientChain), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('shows an unconfigured plan without inventing quota or link', (
     tester,
@@ -1754,10 +1800,7 @@ void main() {
     await pumpView(tester, container, locale: const Locale('zh'));
     await signIn(tester, 'https://proxy.example');
     await selectTab(tester, '本机');
-    container
-        .read(patchClashConfigProvider.notifier)
-        .update((state) => state.copyWith(ipv6: true));
-    await tester.pumpAndSettle();
+    expect(container.read(patchClashConfigProvider).ipv6, isTrue);
     expect(find.text('1 个节点需检查'), findsOneWidget);
     expect(find.byType(MyPlanConnectionPlanRow), findsNothing);
     await tapVisible(tester, find.byKey(const Key('device_nodes_plans')));

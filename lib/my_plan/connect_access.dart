@@ -39,6 +39,11 @@ final class ConnectAccess {
           final uri = options.uri;
           final userRequest =
               uri.path.startsWith('/api/v1/user/') &&
+              (options.method == 'GET' ||
+                  (options.method == 'POST' &&
+                      (uri.path == '/api/v1/user/privacy-audit' ||
+                          uri.path == '/api/v1/user/routing-tree/preview' &&
+                              !uri.hasQuery))) &&
               options.extra['connectDevice'] == deviceId;
           final profileRequest =
               options.method == 'GET' && uri.toString() == profileUrl;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -11,6 +12,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yaml/yaml.dart';
 
 import 'connect_access.dart';
+import 'cf_optimizer.dart';
+import 'port_state.dart';
 import 'models.dart';
 import 'profile_integrity.dart';
 import 'state.dart';
@@ -116,6 +119,7 @@ final myPlanSubscriptionSyncProvider =
 
 class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
   final _requests = <int, Object>{};
+  final _pendingReceipts = <int, String>{};
   int _selection = 0;
   int get selection => _selection;
 
@@ -143,6 +147,7 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
 
   void forget(int id) {
     _requests.remove(id);
+    _pendingReceipts.remove(id);
     if (state?.input.profileId == id) state = null;
   }
 
@@ -241,6 +246,7 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
         current = session;
         checkCurrent();
       }
+      DevicePlan? plan;
       var version = '';
       var digest = '';
       var renames = const <String, String>{};
@@ -253,6 +259,7 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
             if (version.isEmpty) {
               throw const FormatException('Missing device revision');
             }
+            plan = downloadedPlan(headers);
             await compute(validateConnectedProfile, (bytes, grant.issuer));
           }
           digest = sha256.convert(bytes).toString();
@@ -306,6 +313,7 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
           profileId: id,
           url: profile.url,
           label: updated.label,
+          devicePlan: plan,
           yamlSha256: digest,
           metaDigest: computeProfileMetaDigest(updated),
           accountKey: account,
@@ -317,6 +325,27 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
       );
       checkCurrent();
       ref.read(myPlanProfileIntegrityTickProvider.notifier).bump();
+      if (grant != null && !alreadyApplied && connecting == null) {
+        if (!same) {
+          ref
+              .read(myPlanPortSettingsProvider.notifier)
+              .update(
+                (ports) => ports.copyWith(
+                  cfPreferences: [
+                    for (final choice in ports.cfPreferences)
+                      if (choice.profileId != id || choice.mode != CfMode.auto)
+                        choice,
+                  ],
+                ),
+              );
+          ref.invalidate(myPlanPreferencesProvider(session));
+          ref.invalidate(myPlanSmartRoutingProvider(session));
+          ref.invalidate(myPlanRoutingTreeProvider(session));
+        }
+        final sent = await grant.report('downloaded', version);
+        checkCurrent();
+        if (sent) _pendingReceipts[id] = version;
+      }
       return (
         profile: updated,
         alreadyApplied: alreadyApplied,
@@ -373,7 +402,23 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
       state = null;
       return;
     }
+    final session = ref.read(myPlanSessionProvider);
+    final grant = session?.grant;
+    final report =
+        grant != null &&
+        grant.profileUrl == current.url &&
+        myPlanAccountKey(session!) == current.accountKey &&
+        (_pendingReceipts[current.profileId] == current.downloadedVersion ||
+            (session ==
+                    ref.read(myPlanSessionProvider.notifier).restoredSession &&
+                current.appliedVersion != current.downloadedVersion));
     state = (input: current, success: success);
+    if (report) {
+      _pendingReceipts.remove(current.profileId);
+      unawaited(
+        grant.report(success ? 'applied' : 'failed', current.downloadedVersion),
+      );
+    }
     if (!success) return;
     final applied = current.copyWith(appliedVersion: current.downloadedVersion);
     if (current != applied) {

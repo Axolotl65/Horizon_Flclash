@@ -24,6 +24,8 @@ Future<SharedPreferences?> _safePortPreferences() async {
   }
 }
 
+const _optimizerPrefix = '${myPlanPortsPreferenceKey}_device_';
+
 Future<MyPlanPortSettings> loadMyPlanPortSettings() async {
   try {
     final prefs = await _safePortPreferences();
@@ -33,7 +35,17 @@ Future<MyPlanPortSettings> loadMyPlanPortSettings() async {
     }
     final decoded = json.decode(raw);
     if (decoded is Map) {
-      return MyPlanPortSettings.fromJson(Map<String, Object?>.from(decoded));
+      return MyPlanPortSettings.fromJson(
+        Map<String, Object?>.from(decoded),
+      ).copyWith(
+        deviceOptimizers: {
+          for (final key in prefs!.getKeys().where(
+            (key) => key.startsWith(_optimizerPrefix),
+          ))
+            ?int.tryParse(key.substring(_optimizerPrefix.length)):
+                CfOptimizerSettings.fromJson(jsonDecode(prefs.getString(key)!)),
+        },
+      );
     }
     return const MyPlanPortSettings();
   } catch (e) {
@@ -45,13 +57,31 @@ Future<MyPlanPortSettings> loadMyPlanPortSettings() async {
   }
 }
 
-Future<void> saveMyPlanPortSettings(MyPlanPortSettings settings) async {
+Future<void> saveMyPlanPortSettings(
+  MyPlanPortSettings settings, {
+  MyPlanPortSettings? previous,
+}) async {
   try {
     final prefs = await _safePortPreferences();
-    await prefs?.setString(
-      myPlanPortsPreferenceKey,
-      json.encode(settings.toJson()),
+    if (prefs == null) return;
+    final writes = <Future<bool>>[];
+    for (final id in {
+      ...?previous?.deviceOptimizers.keys,
+      ...settings.deviceOptimizers.keys,
+    }) {
+      final next = settings.deviceOptimizers[id];
+      if (previous?.deviceOptimizers[id] == next) continue;
+      final key = '$_optimizerPrefix$id';
+      if (next == null) {
+        writes.add(prefs.remove(key));
+      } else {
+        writes.add(prefs.setString(key, jsonEncode(next.toJson())));
+      }
+    }
+    writes.add(
+      prefs.setString(myPlanPortsPreferenceKey, json.encode(settings.toJson())),
     );
+    await Future.wait(writes);
   } catch (e) {
     commonPrint.log(
       'saveMyPlanPortSettings error ${e.toString()}',
@@ -80,8 +110,9 @@ class MyPlanPortSettingsNotifier extends Notifier<MyPlanPortSettings> {
     if (next == state) {
       return;
     }
+    final previous = state;
     state = next;
-    unawaited(saveMyPlanPortSettings(next));
+    unawaited(saveMyPlanPortSettings(next, previous: previous));
   }
 }
 

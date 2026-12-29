@@ -144,7 +144,7 @@ Future<void> _connect(WidgetRef ref, ConnectIntent intent) async {
         .read(profilesProvider.notifier)
         .labeled(
           Profile.normal(
-            label: '个人方案 · ${session.server.host}',
+            label: 'Horizon · ${session.server.host}',
             url: grant.profileUrl,
           ),
         );

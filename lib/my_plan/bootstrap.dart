@@ -136,13 +136,7 @@ void registerMyPlanListeners(
     }
     container
         .read(myPlanPortSettingsProvider.notifier)
-        .update(
-          (state) => state.copyWith(
-            cfPreferences: state.cfPreferences
-                .where((c) => !removed.contains(c.profileId))
-                .toList(),
-          ),
-        );
+        .update((state) => state.withoutProfiles(removed));
   });
 
   var lastCheck = DateTime.now();

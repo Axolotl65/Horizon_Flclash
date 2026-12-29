@@ -17,6 +17,7 @@ import 'cf_optimizer.dart';
 import 'cf_optimizer_sheet.dart';
 import 'cf_settings_page.dart';
 import 'port_state.dart';
+import 'ports.dart';
 import 'state.dart';
 import 'subscription_sync.dart';
 
@@ -52,19 +53,15 @@ final cfNetworkEpochProvider = NotifierProvider<_CfNetworkEpoch, int>(
 
 final cfAccountProvider = Provider((ref) {
   final session = ref.watch(myPlanSessionProvider);
-  return session == null ? null : (session.server, session.username);
+  return session == null ? null : myPlanAccountKey(session);
 });
 
 final cfCandidateHistoryProvider = Provider((ref) {
   ref.watch(cfNetworkEpochProvider);
   ref.watch(cfAccountProvider);
   ref.watch(currentProfileProvider.select((p) => (p?.id, p?.url)));
-  final history = CfCandidateHistory();
-  ref.listen(
-    myPlanAppliedSubscriptionProvider,
-    (_, _) => history.downloads.clear(),
-  );
-  return history;
+  ref.watch(myPlanAppliedSubscriptionProvider);
+  return CfCandidateHistory();
 });
 
 typedef CfSelectionRoute = ({Mode mode, String? name, int epoch});
@@ -153,6 +150,7 @@ Future<void> _showCfOptimizer(
   final container = ProviderScope.containerOf(context, listen: false);
   final read = container.read;
   final id = profile.id;
+  final device = deviceProfileId(id, profile.url);
   final account = read(cfAccountProvider);
   final route = read(cfSelectionRouteProvider);
   final history = read(cfCandidateHistoryProvider);
@@ -171,6 +169,10 @@ Future<void> _showCfOptimizer(
       return '账号或订阅已切换，请重新打开优选';
     }
     final receipt = read(myPlanAppliedSubscriptionProvider);
+    if (device != null &&
+        (receipt == null || receipt.profileId != id || receipt != applied)) {
+      return '请先应用当前设备的订阅';
+    }
     if (applied != null &&
         receipt != applied &&
         (receipt != null || latest?.lastUpdateDate != profile.lastUpdateDate)) {
@@ -291,13 +293,24 @@ Future<void> _showCfOptimizer(
     patchClashConfigProvider.select((config) => config.ipv6),
   );
 
+  bool saveSettings(CfOptimizerSettings next) {
+    if (issue() case final reason?) {
+      dialogs.showBanner(reason);
+      return false;
+    }
+    read(
+      myPlanPortSettingsProvider.notifier,
+    ).update((state) => state.withOptimizer(device, next));
+    return true;
+  }
+
   await showSheet<void>(
     context: context,
     builder: (_) => MyPlanCfSettingsPage(
       advanced: advanced,
       profileId: id,
       plans: plans,
-      initialSettings: read(myPlanPortSettingsProvider).cfOptimizerSettings,
+      initialSettings: read(myPlanPortSettingsProvider).optimizerFor(device),
       ipv6MasterEnabled: ipv6MasterEnabled,
       choiceFor: (targetPlan) =>
           read(myPlanPortSettingsProvider).choiceFor(id, targetPlan),
@@ -312,13 +325,9 @@ Future<void> _showCfOptimizer(
         }
         return null;
       },
-      onSettingsChanged: (nextSettings) => read(
-        myPlanPortSettingsProvider.notifier,
-      ).update((state) => state.copyWith(cfOptimizerSettings: nextSettings)),
+      onSettingsChanged: saveSettings,
       onApplyOptimizerSettings: (nextSettings, {bannerText}) async {
-        read(
-          myPlanPortSettingsProvider.notifier,
-        ).update((state) => state.copyWith(cfOptimizerSettings: nextSettings));
+        if (!saveSettings(nextSettings)) return;
         final setup = read(setupActionProvider.notifier);
         if (bannerText != null && bannerText.isNotEmpty) {
           dialogs.showBanner(bannerText);

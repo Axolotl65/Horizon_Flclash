@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
@@ -14,6 +16,7 @@ import 'port_state.dart';
 import 'profile_integrity.dart';
 import 'routing_strings.dart';
 import 'routing_tree_models.dart';
+import 'state.dart';
 import 'subscription_sync.dart';
 
 class MyPlanSubscriptionStatus extends ConsumerWidget {
@@ -41,6 +44,8 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
     final version =
         baseline != null &&
             baseline.accountKey == myPlanAccountKey(session) &&
+            baseline.profileId == profile?.id &&
+            baseline.url == profile?.url &&
             baseline.yamlSha256 == report?.currentYamlSha256 &&
             baseline.downloadedVersion.length == 64
         ? baseline.downloadedVersion
@@ -90,8 +95,15 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
     };
     final protocol = tree?.effectiveDefaultProtocol;
     final metaParts = <String>[
-      if (advanced && source != null) source,
-      if (advanced && protocol != null && protocol.isNotEmpty)
+      if (session.grant != null &&
+          version.isNotEmpty &&
+          baseline?.devicePlan != null)
+        devicePlanLabel(baseline!.devicePlan!, zh),
+      if (session.grant == null && advanced && source != null) source,
+      if (session.grant == null &&
+          advanced &&
+          protocol != null &&
+          protocol.isNotEmpty)
         formatMyPlanProtocolLabel(protocol),
       if (advanced && version.isNotEmpty) '#${version.substring(0, 8)}',
       if (advanced &&
@@ -161,6 +173,8 @@ class _RouteCheckState extends ConsumerState<_RouteCheck> {
 
   Future<void> _check() async {
     final report = ref.read(cfRouteDelayReporterProvider);
+    final grant = ref.read(myPlanSessionProvider)?.grant;
+    final applied = ref.read(myPlanAppliedSubscriptionProvider);
     setState(() => checking = true);
     int? result;
     try {
@@ -181,6 +195,16 @@ class _RouteCheckState extends ConsumerState<_RouteCheck> {
     }
     if (!mounted) return;
     if (result != null) report?.call(result);
+    if (grant != null &&
+        applied != null &&
+        (result ?? 0) > 0 &&
+        ref.read(myPlanSessionProvider)?.grant == grant &&
+        ref.read(myPlanAppliedSubscriptionProvider) == applied &&
+        ref.read(isStartProvider) &&
+        !ref.read(suspendProvider) &&
+        ref.read(effectiveOutboundModeProvider) != Mode.direct) {
+      unawaited(grant.report('verified', applied.version));
+    }
     setState(() {
       delay = result ?? -1;
       checking = false;

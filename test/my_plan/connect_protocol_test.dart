@@ -220,6 +220,18 @@ void main() {
         ),
         grant.dio.get<Object>('${grant.profileUrl}?extra=1'),
         grant.dio.post<Object>(grant.profileUrl),
+        grant.dio.put<Object>(
+          '$issuer/api/v1/user/preferences/local-router-dns',
+          options: options,
+        ),
+        grant.dio.patch<Object>(
+          '$issuer/api/v1/user/routing-tree',
+          options: options,
+        ),
+        grant.dio.post<Object>(
+          '$issuer/api/v1/user/routing-tree/preview?plan=other',
+          options: options,
+        ),
       ]) {
         await expectLater(request, throwsA(isA<DioException>()));
       }

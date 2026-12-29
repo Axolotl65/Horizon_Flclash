@@ -24,7 +24,41 @@ bool isLegacyDefaultMyPlanProfileLabel(String label) {
       normalized == 'mihomo.yml';
 }
 
+typedef DevicePlan = ({String name, String source, String mode});
+
+DevicePlan? downloadedPlan(Map<String, List<String>> headers) {
+  String? field(String suffix) =>
+      headers['x-horizon-profile-$suffix']?.singleOrNull;
+  final name = field('name');
+  final source = field('source');
+  final mode = field('mode');
+  if (name == null && source == null && mode == null) return null;
+  if (name == null ||
+      source == null ||
+      !const {'device', 'personal_default', 'admin_default'}.contains(source) ||
+      mode == null ||
+      !const {'basic', 'advanced'}.contains(mode)) {
+    throw const FormatException('Invalid device plan');
+  }
+  return (name: Uri.decodeComponent(name), source: source, mode: mode);
+}
+
+String devicePlanLabel(DevicePlan plan, bool zh) {
+  final source = switch (plan.source) {
+    'device' => zh ? '设备指定' : 'Assigned to device',
+    'personal_default' => zh ? '个人默认' : 'Personal default',
+    'admin_default' => zh ? '管理员默认' : 'Administrator default',
+    _ => zh ? '来源未知' : 'Unknown source',
+  };
+  return [
+    if (plan.source != 'admin_default' && plan.name.isNotEmpty) plan.name,
+    source,
+    plan.mode == 'advanced' ? (zh ? '进阶' : 'Advanced') : (zh ? '普通' : 'Basic'),
+  ].join(' · ');
+}
+
 class MyPlanProfileBaseline {
+  final DevicePlan? devicePlan;
   final int profileId;
   final String url;
   final String label;
@@ -38,6 +72,7 @@ class MyPlanProfileBaseline {
 
   const MyPlanProfileBaseline({
     required this.profileId,
+    this.devicePlan,
     required this.url,
     required this.label,
     required this.yamlSha256,
@@ -65,6 +100,15 @@ class MyPlanProfileBaseline {
 
     return MyPlanProfileBaseline(
       profileId: profileId,
+      devicePlan: switch (json['device_plan']) {
+        {
+          'name': final String name,
+          'source': final String source,
+          'mode': final String mode,
+        } =>
+          (name: name, source: source, mode: mode),
+        _ => null,
+      },
       url: readStr('url', 'url'),
       label: readStr('label', 'label'),
       yamlSha256: readStr('yaml_sha256', 'yamlSha256'),
@@ -82,6 +126,12 @@ class MyPlanProfileBaseline {
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'profile_id': profileId,
+    if (devicePlan case final plan?)
+      'device_plan': {
+        'name': plan.name,
+        'source': plan.source,
+        'mode': plan.mode,
+      },
     'url': url,
     'label': label,
     'yaml_sha256': yamlSha256,
@@ -107,6 +157,7 @@ class MyPlanProfileBaseline {
   }) {
     return MyPlanProfileBaseline(
       profileId: profileId ?? this.profileId,
+      devicePlan: devicePlan,
       url: url ?? this.url,
       label: label ?? this.label,
       yamlSha256: yamlSha256 ?? this.yamlSha256,
@@ -123,6 +174,7 @@ class MyPlanProfileBaseline {
   bool operator ==(Object other) {
     return other is MyPlanProfileBaseline &&
         other.profileId == profileId &&
+        other.devicePlan == devicePlan &&
         other.url == url &&
         other.label == label &&
         other.yamlSha256 == yamlSha256 &&
@@ -137,6 +189,7 @@ class MyPlanProfileBaseline {
   @override
   int get hashCode => Object.hash(
     profileId,
+    devicePlan,
     url,
     label,
     yamlSha256,
