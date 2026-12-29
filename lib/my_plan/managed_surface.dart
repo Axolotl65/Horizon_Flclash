@@ -114,14 +114,25 @@ final myPlanManagedActiveProvider = Provider<bool>((ref) {
 final horizonAdvancedProvider = Provider<bool>((ref) {
   if (!ref.watch(myPlanManagedActiveProvider)) return false;
   final session = ref.watch(myPlanSessionProvider);
+  final profile = ref.watch(currentProfileProvider)!;
   if (session == null ||
-      ref.watch(horizonOwnershipProvider(ref.watch(currentProfileProvider)!)) !=
+      ref.watch(horizonOwnershipProvider(profile)) !=
           HorizonOwnership.current) {
     return false;
   }
-  final localMode = session.grant == null
-      ? ref.watch(myPlanLocalWorkspaceModeProvider)
-      : null;
+  if (session.grant case final grant?) {
+    // A device can be rebound without changing its profile URL or YAML.
+    ref.watch(myPlanProfileIntegrityTickProvider);
+    final baseline = ref
+        .watch(myPlanProfileIntegrityStoreProvider)
+        .cached(profile.id);
+    return grant.profileUrl == profile.url &&
+        baseline?.profileId == profile.id &&
+        baseline?.url == profile.url &&
+        baseline?.accountKey == myPlanAccountKey(session) &&
+        baseline?.devicePlan?.mode == 'advanced';
+  }
+  final localMode = ref.watch(myPlanLocalWorkspaceModeProvider);
   return (localMode ??
           ref.watch(myPlanPreferencesProvider(session)).value?.workspaceMode) ==
       'advanced';
@@ -133,7 +144,9 @@ class _ManagedMode extends Notifier<Mode> {
   Mode build() {
     ref.watch(currentProfileProvider.select((p) => (p?.id, p?.url)));
     ref.watch(myPlanManagedActiveProvider);
-    ref.watch(myPlanSessionProvider.select((s) => s?.grant));
+    if (ref.watch(myPlanSessionProvider.select((s) => s?.grant)) != null) {
+      ref.watch(horizonAdvancedProvider);
+    }
     return Mode.rule;
   }
 

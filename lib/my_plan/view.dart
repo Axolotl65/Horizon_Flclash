@@ -1305,12 +1305,11 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     final matchedProfile = _findMatchedProfile(subscriptionUrl);
     final preference = ref.watch(myPlanPreferencesProvider(session)).value;
     final connected = session.grant != null;
-    final localWorkspaceMode = connected
-        ? null
-        : ref.watch(myPlanLocalWorkspaceModeProvider);
-    final effectiveWorkspaceMode =
-        localWorkspaceMode ?? preference?.workspaceMode ?? 'basic';
-    final isAdvancedMode = effectiveWorkspaceMode == 'advanced';
+    final isAdvancedMode = connected
+        ? ref.watch(horizonAdvancedProvider)
+        : (ref.watch(myPlanLocalWorkspaceModeProvider) ??
+                  preference?.workspaceMode) ==
+              'advanced';
     final routingSettings = ref.watch(myPlanSmartRoutingProvider(session));
     final smartRouting = routingSettings.value;
     if (isAdvancedMode && !connected) {

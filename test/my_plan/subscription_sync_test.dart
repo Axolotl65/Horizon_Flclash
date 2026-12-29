@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -7,7 +8,10 @@ import 'package:fl_clash/my_plan/api.dart';
 import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/my_plan/connect_access.dart';
 import 'package:fl_clash/my_plan/connect_entry.dart';
+import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/my_plan/cf_selection.dart';
 import 'package:fl_clash/my_plan/cf_directions.dart';
 import 'package:fl_clash/my_plan/port_state.dart';
@@ -468,25 +472,76 @@ void main() {
               ],
             ),
           );
+          expect(c.read(horizonAdvancedProvider), isTrue);
+          c.read(horizonModeProvider.notifier).select(Mode.global);
+          expect(c.read(horizonModeProvider), Mode.global);
+          grant.dio.interceptors.add(
+            InterceptorsWrapper(
+              onResponse: (response, handler) {
+                if (response.requestOptions.path.endsWith('/mihomo')) {
+                  response.headers.set('x-horizon-profile-mode', 'basic');
+                }
+                handler.next(response);
+              },
+            ),
+          );
           service.version = v2;
           final refreshed = await staged.download(
             result.profile,
             validate: (_, _) async => null,
           );
           expect(refreshed.alreadyApplied, isFalse);
+          final rebound = (await staged.candidate(refreshed.profile))!;
+          expect(rebound.yamlSha256, input.yamlSha256);
+          expect(rebound.devicePlan?.mode, 'basic');
+          expect(c.read(horizonModeProvider), Mode.rule);
+          expect(c.read(horizonAdvancedProvider), isFalse);
           expect(c.read(myPlanAppliedSubscriptionProvider), isNull);
           expect(c.read(cfCandidateHistoryProvider), isNot(same(history)));
           expect(
             c.read(myPlanPortSettingsProvider).cfPreferences.map((p) => p.mode),
             [CfMode.fixed, CfMode.domain],
           );
-          await staged.complete(
-            await staged.candidate(result.profile),
-            success: true,
-          );
+          await staged.complete(rebound, success: true);
           expect(c.read(myPlanAppliedSubscriptionProvider)?.version, v2);
           await service.applied.future.timeout(const Duration(seconds: 2));
           expect(service.receipts, ['downloaded', 'applied']);
+
+          final oldHistory = c.read(cfCandidateHistoryProvider);
+          final other = ConnectAccess(
+            grant.client,
+            ConnectTokens.restore(
+              jsonEncode({
+                ...jsonDecode(grant.secureRecord) as Map,
+                'device_id': 'other',
+              }),
+            ),
+            adapter: TestConnectService(),
+          );
+          addTearDown(other.closeLocal);
+          c
+              .read(myPlanSessionProvider.notifier)
+              .signIn(
+                MyPlanSession(
+                  server: device.server,
+                  username: device.username,
+                  userAccessToken: '',
+                  plan: null,
+                  grant: other,
+                ),
+              );
+          expect(c.read(myPlanAppliedSubscriptionProvider), isNull);
+          expect(c.read(cfCandidateHistoryProvider), isNot(same(oldHistory)));
+          await expectLater(
+            staged.download(refreshed.profile, validate: (_, _) async => null),
+            throwsA(
+              isA<StateError>().having(
+                (e) => e.message,
+                'message',
+                'Subscription belongs to another account',
+              ),
+            ),
+          );
         } else {
           await expectLater(
             attempt,
