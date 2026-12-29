@@ -21,8 +21,8 @@ Usage: tool/release.sh <pre|stable> [options]
   stable             Write the changelog, pause for edits, commit it, and
                      tag vX.Y.Z.
 
-CI takes the app version from the tag and the build number from the clock,
-so neither mode writes a build number into pubspec.yaml.
+These modes describe upstream main. On horizon only --dry-run is supported.
+The approved version tag triggers a build using the committed pubspec number.
 
 Options:
   --version X.Y.Z    Target app version. Defaults to the pubspec version,
@@ -101,8 +101,8 @@ branch="$(git rev-parse --abbrev-ref HEAD)"
 if [[ "$branch" == "horizon" ]]; then
   tag="$(sed -n 's/^version: \([^+]*\)+.*/v\1/p' pubspec.yaml)"
   [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-horizon\.[0-9]+$ ]] || die "expected a Horizon version in pubspec.yaml"
-  ((dry_run && !do_push)) || die "Horizon releases are manual. Run build.yaml from horizon with tag $tag."
-  echo "Manual GitHub Actions build on horizon: $tag (no local tag)"
+  ((dry_run && !do_push)) || die "Only an approved push of $tag on horizon triggers the build. Publication is manual."
+  echo "Horizon build trigger: push $tag after approval (no local tag created)"
   exit 0
 fi
 if [[ "$branch" != "main" ]]; then

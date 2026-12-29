@@ -1,21 +1,9 @@
 name: build
 
 on:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Version tag matching pubspec.yaml (unused for release candidates)
-        required: true
-        type: string
-      test_only:
-        description: Test only (allow an existing version and block release staging)
-        required: true
-        type: boolean
-        default: true
-      build_number:
-        description: Shared base build number (minimum 2026122011)
-        required: true
-        type: string
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+-horizon.[0-9]+'
 
 permissions:
   contents: read
@@ -26,8 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  TAG: ${{ inputs.tag }}
-  BUILD_NUMBER: ${{ inputs.build_number }}
+  TAG: ${{ github.ref_name }}
   FLUTTER_VERSION: '3.50.1'
   GO_VERSION: '1.27.1'
   NDK_VERSION: r28c
@@ -37,9 +24,10 @@ env:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/horizon'
+    if: github.event.created && !github.event.deleted
     runs-on: ubuntu-22.04
     outputs:
+      build_number: ${{ steps.version.outputs.build_number }}
       core_sha256: ${{ steps.windows.outputs.core_sha256 }}
     defaults:
       run:
@@ -48,27 +36,26 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           submodules: recursive
           persist-credentials: false
 
       - name: Check version and prepare build copy
-        env:
-          TEST_ONLY: ${{ inputs.test_only }}
+        id: version
         run: |
           [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-horizon\.[0-9]+$ ]]
           name="${BASH_REMATCH[1]}"
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/horizon
           committed="$(sed -n 's/^version: //p' pubspec.yaml)"
-          [[ "${committed%+*}" == "${TAG#v}" && "${committed##*+}" =~ ^[0-9]+$ ]]
-          [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]{9}$ ]]
-          (( BUILD_NUMBER >= 2026122011 && BUILD_NUMBER >= ${committed##*+} && BUILD_NUMBER + 2000 <= 2100000000 ))
-          if [[ "$TEST_ONLY" != true ]]; then
-            existing="$(git ls-remote --tags origin "refs/tags/$TAG")"
-            [[ -z "$existing" ]] || { echo "::error::Tag already exists"; exit 1; }
-          fi
+          BUILD_NUMBER="${committed##*+}"
+          [[ "$committed" == "${TAG#v}+$BUILD_NUMBER" && "$BUILD_NUMBER" =~ ^[1-9][0-9]{9}$ ]]
+          (( BUILD_NUMBER >= 2026122011 && BUILD_NUMBER + 2000 <= 2100000000 ))
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
           sed -i "s/^version: .*/version: $name+$BUILD_NUMBER/" pubspec.yaml
           jq -n --arg tag "$TAG" --arg commit "$GITHUB_SHA" --arg build_number "$BUILD_NUMBER" \
-            '{tag:$tag,commit:$commit,build_number:$build_number} +
-             (if env.TEST_ONLY == "true" then {test_only:true} else {} end)' > "$RUNNER_TEMP/build.json"
+            '{tag:$tag,commit:$commit,build_number:$build_number}' > "$RUNNER_TEMP/build.json"
           git submodule status --recursive
           df -h .
 
@@ -220,7 +207,7 @@ jobs:
     needs: build
     uses: ./.github/workflows/windows.yaml
     with:
-      tag: ${{ inputs.tag }}
+      tag: ${{ github.ref_name }}
       input_run: ${{ github.run_id }}
-      build_number: ${{ inputs.build_number }}
+      build_number: ${{ needs.build.outputs.build_number }}
       core_sha256: ${{ needs.build.outputs.core_sha256 }}

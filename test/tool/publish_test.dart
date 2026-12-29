@@ -217,7 +217,18 @@ void main() {
     final workflow =
         loadYaml(File('.github/workflows/build.yaml').readAsStringSync())
             as YamlMap;
+    expect(workflow['on'], {
+      'push': {
+        'tags': ['v[0-9]+.[0-9]+.[0-9]+-horizon.[0-9]+'],
+      },
+    });
+    expect(workflow['env']['TAG'], r'${{ github.ref_name }}');
     final jobs = workflow['jobs'] as YamlMap;
+    expect(jobs['windows']['with']['tag'], r'${{ github.ref_name }}');
+    expect(
+      jobs['windows']['with']['build_number'],
+      r'${{ needs.build.outputs.build_number }}',
+    );
     expect(jobs.keys, ['build', 'windows']);
     expect(jobs['windows']['needs'], 'build');
     expect(jobs['windows']['uses'], './.github/workflows/windows.yaml');
@@ -226,7 +237,21 @@ void main() {
       jobs['windows']['with']['core_sha256'],
       r'${{ needs.build.outputs.core_sha256 }}',
     );
-    expect(workflow['permissions']['contents'], 'read');
+    final native =
+        loadYaml(File('.github/workflows/windows.yaml').readAsStringSync())
+            as YamlMap;
+    for (final config in [workflow, native]) {
+      expect(config['permissions'], {'contents': 'read', 'actions': 'read'});
+    }
+    final manual = native['on']['workflow_dispatch']['inputs'];
+    expect(manual['candidate_sha256']['required'], isTrue);
+    final steps = native['jobs']['native']['steps'] as YamlList;
+    final assembly = steps.singleWhere(
+      (step) =>
+          (step['run'] as String?)?.contains('tool/package.dart windows') ==
+          true,
+    );
+    expect(assembly['if'], "github.event_name == 'push'");
     expect(jobs['build']['runs-on'], startsWith('ubuntu-'));
     expect(jobs['build']['strategy'], isNull);
     expect(
