@@ -10,6 +10,28 @@ void main() {
       applicationsDir: '/home/me/.local/share/applications',
     );
 
+    test('rejects line breaks and NUL before desktop registration', () {
+      expect(plan.hasValidPaths, isTrue);
+      for (final bad in ['/opt/a\nb', '/opt/a\rb', '/opt/a\x00b']) {
+        expect(
+          LinuxProtocolRegistrationPlan(
+            schemes: protocolSchemes,
+            executable: bad,
+            applicationsDir: plan.applicationsDir,
+          ).hasValidPaths,
+          isFalse,
+        );
+        expect(
+          LinuxProtocolRegistrationPlan(
+            schemes: protocolSchemes,
+            executable: plan.executable,
+            applicationsDir: bad,
+          ).hasValidPaths,
+          isFalse,
+        );
+      }
+    });
+
     test('writes a hidden desktop entry claiming every scheme', () {
       expect(
         plan.desktopPath,

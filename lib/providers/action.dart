@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dio/dio.dart' show CancelToken, DioException;
 import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/common/app_data.dart';
 import 'package:fl_clash/common/window.dart';
@@ -10,7 +9,7 @@ import 'package:fl_clash/common/boot_guard.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/macos_update.dart';
 import 'package:fl_clash/common/mitm_module.dart';
-import 'package:fl_clash/common/release_asset.dart';
+import 'package:fl_clash/my_plan/update_bridge.dart';
 import 'package:fl_clash/core/core.dart';
 import 'package:fl_clash/database/database.dart';
 import 'package:fl_clash/enum/enum.dart';

@@ -738,12 +738,6 @@ class _StatusCard extends ConsumerWidget {
     }
   }
 
-  void _install(BuildContext context, WidgetRef ref) {
-    final action = ref.read(commonActionProvider.notifier);
-    Navigator.of(context).pop();
-    unawaited(action.installUpdate());
-  }
-
   /// Asks module by module, each as it stands when its turn comes, until the
   /// card goes or a prompt is dismissed.
   Future<void> _reviewModules(BuildContext context, WidgetRef ref) async {
@@ -768,25 +762,15 @@ class _StatusCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = context.colorScheme;
     final appLocalizations = context.appLocalizations;
-    final action = ref.read(commonActionProvider.notifier);
     final level = SurfaceLevel.floatingOf(colorScheme);
     final neutral = level.next.colorOf(colorScheme);
     final core = ref.read(coreActionProvider.notifier);
     final effects = status.preview == null
         ? (
             restartCore: () => unawaited(_restartCore(core)),
-            stopDownload: action.cancelUpdateDownload,
-            install: () => _install(context, ref),
-            discard: () => unawaited(action.discardUpdate()),
             reviewModules: () => unawaited(_reviewModules(context, ref)),
           )
-        : (
-            restartCore: _inert,
-            stopDownload: _inert,
-            install: _inert,
-            discard: _inert,
-            reviewModules: _inert,
-          );
+        : (restartCore: _inert, reviewModules: _inert);
     final (
       tint,
       hero,
@@ -835,11 +819,11 @@ class _StatusCard extends ConsumerWidget {
       ),
       UpdateStatus(download: final UpdateReady download) => (
         colorScheme.successContainer,
-        _ReadyHero(tag: download.tag, onDiscard: effects.discard),
+        _ReadyHero(tag: download.tag, onDiscard: _inert),
         appLocalizations.updateReady,
         _readyTip(appLocalizations),
         appLocalizations.installUpdate,
-        effects.install,
+        _inert,
         (colorScheme.success, colorScheme.onSuccess),
       ),
       MitmConsentStatus(:final names) => (
@@ -865,7 +849,7 @@ class _StatusCard extends ConsumerWidget {
         title: appLocalizations.stopUpdateDownloadTip,
         body: appLocalizations.stopUpdateDownloadDesc,
         label: appLocalizations.stopDownload,
-        run: effects.stopDownload,
+        run: _inert,
       ),
       null => null,
     };

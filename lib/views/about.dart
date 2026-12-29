@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/my_plan/update_bridge.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
@@ -86,18 +87,11 @@ class AboutView extends ConsumerWidget {
                     .read(appSettingProvider.notifier)
                     .update((state) => state.copyWith(autoCheckUpdate: value)),
               ),
-              ConfigOptionsItem<UpdateChannel>(
-                leading: const _GlyphBadge(glyph: AppGlyphs.updateChannel),
-                minHeight: badgeRowHeight,
-                title: (l) => l.updateChannel,
-                options: UpdateChannel.values,
-                textBuilder: (channel) => channel.label,
-                selector: appSettingProvider.select(
-                  (state) => state.updateChannel,
-                ),
-                onChanged: (ref, value) => ref
-                    .read(appSettingProvider.notifier)
-                    .update((state) => state.copyWith(updateChannel: value)),
+              _buildLinkItem(
+                glyph: AppGlyphs.code,
+                title: 'Horizon',
+                url: 'https://github.com/$horizonRepository',
+                label: 'github.com/$horizonRepository',
               ),
             ],
           ),

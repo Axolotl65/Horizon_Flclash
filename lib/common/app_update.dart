@@ -1,15 +1,11 @@
-import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:fl_clash/common/common.dart';
-import 'package:fl_clash/common/macos_update.dart';
-import 'package:fl_clash/common/release_asset.dart';
 import 'package:fl_clash/common/release_version.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/plugins/app.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:path/path.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -35,31 +31,11 @@ final class UpdateReady extends UpdateDownload {
   final String path;
 }
 
-@visibleForTesting
-SelfUpdateAsset? Function() resolveSelfUpdateAsset = () => selfUpdateAssetFor(
-  Abi.current(),
-  replaceable: system.isWindows
-      ? isInstalledWindowsBuild
-      : macosAppUpdate?.canReplace ?? false,
-);
-
-final MacosAppUpdate? macosAppUpdate = switch (system.isMacOS
-    ? appBundleOf(Platform.resolvedExecutable)
-    : null) {
-  final bundle? => MacosAppUpdate(bundle),
-  null => null,
-};
-
 Future<String> get macosInstallFailurePath async {
   return join(await appPath.updateDirPath, 'install-failed');
 }
 
-SelfUpdateAsset? get selfUpdateAsset => resolveSelfUpdateAsset();
-
-@visibleForTesting
 Future<bool> Function(Uri uri) launchReleasePage = launchUrl;
-
-const appReleaseLine = ReleaseLine.dev;
 
 const _builtReleaseTag = String.fromEnvironment('RELEASE_TAG');
 
@@ -89,19 +65,6 @@ String installedVersionName(
   packageVersion,
   builtTag: builtTag,
 ).replaceFirst(RegExp('^v'), '');
-
-Future<bool> Function(String tag)? openReleasePageOverride;
-
-Future<bool> openReleasePage(String tag) {
-  if (openReleasePageOverride case final override?) return override(tag);
-  return launchReleasePage(
-    Uri.https('github.com', '/$repository/releases/tag/$tag'),
-  );
-}
-
-Uri releaseAssetUri(String tag, String name) {
-  return Uri.https('github.com', '/$repository/releases/download/$tag/$name');
-}
 
 Future<String> fileSha256(String path) {
   return Isolate.run(() async {

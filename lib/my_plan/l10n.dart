@@ -80,8 +80,6 @@ abstract class MyPlanL10n {
   String get exclusivePortDirect;
   String get exclusivePortsOff;
   String get syncChangesFailed;
-  String get updateSignInRequired;
-  String get updateServerUnsupported;
 }
 
 extension MyPlanL10nContext on BuildContext {
@@ -172,12 +170,6 @@ final class _MyPlanL10nEn extends MyPlanL10n {
   String get exclusivePortsOff => 'Disabled';
   @override
   String get syncChangesFailed => 'Failed to sync settings';
-  @override
-  String get updateSignInRequired =>
-      'Sign in to Horizon before checking for updates';
-  @override
-  String get updateServerUnsupported =>
-      'This Horizon server does not support in-app update checks yet. Please download from the web portal.';
 }
 
 final class _MyPlanL10nZh extends MyPlanL10n {
@@ -262,10 +254,6 @@ final class _MyPlanL10nZh extends MyPlanL10n {
   String get exclusivePortsOff => '未开启';
   @override
   String get syncChangesFailed => '同步配置失败';
-  @override
-  String get updateSignInRequired => '请登录 Horizon 后检查更新';
-  @override
-  String get updateServerUnsupported => '此服务器不支持应用内更新，请到网页版下载';
 }
 
 final class _MyPlanL10nEs extends MyPlanL10n {
@@ -351,12 +339,6 @@ final class _MyPlanL10nEs extends MyPlanL10n {
   String get exclusivePortsOff => 'Desactivado';
   @override
   String get syncChangesFailed => 'Error al sincronizar la configuración';
-  @override
-  String get updateSignInRequired =>
-      'Inicia sesión en Horizon antes de buscar actualizaciones';
-  @override
-  String get updateServerUnsupported =>
-      'Este servidor Horizon aún no admite comprobar actualizaciones desde la app. Descárgala desde el portal web.';
 }
 
 final class _MyPlanL10nFr extends MyPlanL10n {
@@ -442,12 +424,6 @@ final class _MyPlanL10nFr extends MyPlanL10n {
   String get exclusivePortsOff => 'Désactivé';
   @override
   String get syncChangesFailed => 'Échec de la synchronisation';
-  @override
-  String get updateSignInRequired =>
-      'Connectez-vous à Horizon avant de rechercher des mises à jour';
-  @override
-  String get updateServerUnsupported =>
-      'Ce serveur Horizon ne prend pas encore en charge la vérification des mises à jour dans l’application. Téléchargez depuis le portail web.';
 }
 
 final class _MyPlanL10nJa extends MyPlanL10n {
@@ -532,11 +508,6 @@ final class _MyPlanL10nJa extends MyPlanL10n {
   String get exclusivePortsOff => '無効';
   @override
   String get syncChangesFailed => '設定の同期に失敗しました';
-  @override
-  String get updateSignInRequired => '更新を確認する前に Horizon にログインしてください';
-  @override
-  String get updateServerUnsupported =>
-      'この Horizon サーバーはアプリ内の更新チェックに対応していません。Web ポータルからダウンロードしてください。';
 }
 
 final class _MyPlanL10nKo extends MyPlanL10n {
@@ -621,11 +592,6 @@ final class _MyPlanL10nKo extends MyPlanL10n {
   String get exclusivePortsOff => '비활성화됨';
   @override
   String get syncChangesFailed => '설정 동기화에 실패했습니다';
-  @override
-  String get updateSignInRequired => '업데이트를 확인하기 전에 Horizon에 로그인하세요';
-  @override
-  String get updateServerUnsupported =>
-      '이 Horizon 서버는 아직 앱 내 업데이트 확인을 지원하지 않습니다. 웹 포털에서 다운로드하세요.';
 }
 
 final class _MyPlanL10nRu extends MyPlanL10n {
@@ -711,10 +677,4 @@ final class _MyPlanL10nRu extends MyPlanL10n {
   String get exclusivePortsOff => 'Выключено';
   @override
   String get syncChangesFailed => 'Не удалось синхронизировать настройки';
-  @override
-  String get updateSignInRequired =>
-      'Войдите в Horizon перед проверкой обновлений';
-  @override
-  String get updateServerUnsupported =>
-      'Этот сервер Horizon пока не поддерживает проверку обновлений в приложении. Скачайте с веб-портала.';
 }

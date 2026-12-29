@@ -1,12 +1,8 @@
 import 'dart:async';
 
-import 'package:fl_clash/common/app_update.dart';
-import 'package:fl_clash/common/request.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/profile.dart';
 import 'package:fl_clash/providers/providers.dart';
-import 'package:fl_clash/state.dart';
-import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'cf_auto_selection.dart';
@@ -14,13 +10,11 @@ import 'cf_optimizer.dart';
 import 'cf_selection.dart';
 import 'device_trust.dart';
 import 'managed_surface.dart';
-import 'models.dart';
 import 'port_state.dart';
 import 'ports.dart';
 import 'state.dart';
 import 'subscription_sync.dart';
 import 'profile_integrity.dart';
-import 'update_bridge.dart';
 
 Future<void> myPlanBootstrap(ProviderContainer container) async {
   final ports = await loadMyPlanPortSettings();
@@ -47,18 +41,11 @@ Future<void> myPlanBootstrap(ProviderContainer container) async {
 
   onProfileResponseHeaders = _handleProfileResponseHeaders;
 
-  final updateBridge = HorizonUpdateBridge(container: container);
-  request.updateSource = updateBridge;
-  openReleasePageOverride = updateBridge.openReleasePage;
-
   registerMyPlanListeners(container);
   registerCfAutoSelection(container);
 }
 
-void registerMyPlanListeners(
-  ProviderContainer container, {
-  VoidCallback? onSessionAutoCheck,
-}) {
+void registerMyPlanListeners(ProviderContainer container) {
   container.listen<MyPlanPortSettings>(myPlanPortSettingsProvider, (
     prev,
     next,
@@ -142,53 +129,12 @@ void registerMyPlanListeners(
   var lastCheck = DateTime.now();
   container.listen(appVisibleProvider, (_, visible) {
     if (!visible ||
-        container.read(myPlanSessionProvider) == null ||
-        container.read(myPlanSessionProvider)?.grant != null ||
         !container.read(appSettingProvider).autoCheckUpdate ||
         DateTime.now().difference(lastCheck) < const Duration(hours: 6)) {
       return;
     }
     lastCheck = DateTime.now();
     unawaited(container.read(commonActionProvider.notifier).autoCheckUpdate());
-  });
-
-  var checkedSessionKey = '';
-  container.listen<MyPlanSession?>(myPlanSessionProvider, (prev, next) {
-    if (next == null || next.grant != null) {
-      checkedSessionKey = '';
-      return;
-    }
-    final sessionKey =
-        '${next.server}|${next.username}|${next.userAccessToken}';
-    final isNewSession =
-        prev == null ||
-        prev.server != next.server ||
-        prev.username != next.username;
-    if (!isNewSession || sessionKey == checkedSessionKey) {
-      return;
-    }
-    if (!container.read(appSettingProvider).autoCheckUpdate) {
-      return;
-    }
-    lastCheck = DateTime.now();
-    checkedSessionKey = sessionKey;
-    if (onSessionAutoCheck != null) {
-      onSessionAutoCheck();
-      return;
-    }
-    void runAutoCheck() {
-      if (globalState.navigatorKey.currentContext != null) {
-        unawaited(
-          container.read(commonActionProvider.notifier).autoCheckUpdate(),
-        );
-      }
-    }
-
-    if (globalState.navigatorKey.currentContext != null) {
-      runAutoCheck();
-    } else {
-      WidgetsBinding.instance.addPostFrameCallback((_) => runAutoCheck());
-    }
   });
 }
 

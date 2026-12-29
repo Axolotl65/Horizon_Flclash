@@ -58,6 +58,26 @@ void main() {
     expect(received, ['https://example.com/a.yaml']);
   });
 
+  test('legacy links and QR codes accept only one clean target', () async {
+    await listen();
+    for (final target in [
+      'not-a-url',
+      'https://example.com/a%0Ab',
+      'https://example.com/a%E2%80%AEb',
+      'https://example.com/a&url=https://example.com/b',
+    ]) {
+      final link = 'flclash://install-config?url=$target';
+      await emit(link);
+      expect(profileUrlFromQrCodes([link]), isNull);
+    }
+    expect(received, isEmpty);
+    const share = 'vmess://ZXhhbXBsZQ==';
+    final link = 'clash://install-config?url=${Uri.encodeComponent(share)}';
+    await emit(link);
+    expect(received, [share]);
+    expect(profileUrlFromQrCodes([link]), share);
+  });
+
   test('an install-config link without a url is ignored', () async {
     await listen();
 

@@ -297,25 +297,22 @@ void main() {
     );
     expect(
       tester.getRect(find.text(l10n.autoCheckUpdate)).top,
-      lessThan(tester.getRect(find.text(l10n.updateChannel)).top),
+      lessThan(tester.getRect(find.text('Horizon')).top),
     );
     expect(
-      tester.getRect(find.text(l10n.updateChannel)).bottom,
+      tester.getRect(find.text('Horizon')).bottom,
       lessThan(tester.getRect(find.widgetWithText(ListHeader, l10n.more)).top),
     );
     expect(find.byGlyph(AppGlyphs.autoCheckUpdate), findsOneWidget);
-    expect(find.byGlyph(AppGlyphs.updateChannel), findsOneWidget);
+    expect(find.text(l10n.updateChannel), findsNothing);
     final titleStart = tester.getRect(find.text(l10n.project)).left;
     expect(tester.getRect(find.text(l10n.autoCheckUpdate)).left, titleStart);
-    expect(tester.getRect(find.text(l10n.updateChannel)).left, titleStart);
+    expect(tester.getRect(find.text('Horizon')).left, titleStart);
     final linkRowHeight = tester
         .getSize(find.widgetWithText(ListItem, l10n.project))
         .height;
     expect(tester.getSize(find.byType(ConfigToggleItem)).height, linkRowHeight);
-    expect(
-      tester.getSize(find.byType(ConfigOptionsItem<UpdateChannel>)).height,
-      linkRowHeight,
-    );
+    expect(find.text('github.com/Axolotl65/Horizon_Flclash'), findsOneWidget);
 
     expect(container.read(appSettingProvider).autoCheckUpdate, isTrue);
     await tester.tap(
@@ -327,16 +324,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(container.read(appSettingProvider).autoCheckUpdate, isFalse);
 
-    expect(
-      container.read(appSettingProvider).updateChannel,
-      UpdateChannel.stable,
-    );
-    await tester.tap(find.text(l10n.updateChannel));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.updateChannelPre));
-    await tester.pumpAndSettle();
-    expect(container.read(appSettingProvider).updateChannel, UpdateChannel.pre);
-    expect(find.text(l10n.updateChannelPre), findsOneWidget);
     expect(tester.takeException(), null);
   });
 
@@ -344,10 +331,10 @@ void main() {
     tester,
   ) async {
     final container = _containerFor(tester);
-    final originalAdapter = request.dio.httpClientAdapter;
-    addTearDown(() => request.dio.httpClientAdapter = originalAdapter);
+    final originalAdapter = request.releaseDio.httpClientAdapter;
+    addTearDown(() => request.releaseDio.httpClientAdapter = originalAdapter);
     final adapter = _PendingAdapter();
-    request.dio.httpClientAdapter = adapter;
+    request.releaseDio.httpClientAdapter = adapter;
 
     await tester.pumpWidget(
       UncontrolledProviderScope(
@@ -368,7 +355,11 @@ void main() {
 
     adapter.response.complete(
       ResponseBody.fromString(
-        jsonEncode({'tag_name': 'v0.0.0'}),
+        jsonEncode({
+          'tag_name': 'v0.0.0-horizon.1',
+          'draft': false,
+          'prerelease': false,
+        }),
         200,
         headers: {
           Headers.contentTypeHeader: [Headers.jsonContentType],

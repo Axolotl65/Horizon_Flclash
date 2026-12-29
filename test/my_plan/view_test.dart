@@ -618,6 +618,9 @@ void main() {
       expect(container.read(cfCandidateHistoryProvider), isNot(same(history)));
       await tapVisible(tester, find.text('本机'));
       expect(find.text(MyPlanL10n.current.clientChain), findsNothing);
+      await openAccount(tester);
+      expect(find.byKey(const Key('my_plan_check_update')), findsOneWidget);
+      expect(find.text('自动检查更新'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

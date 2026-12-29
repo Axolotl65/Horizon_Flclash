@@ -13,7 +13,7 @@ import 'string.dart';
 String? profileUrlFromQrCodes(Iterable<String?> values) {
   for (final value in values) {
     final text = value?.trim();
-    if (text == null || text.isEmpty) {
+    if (text == null || text.isEmpty || _linkControls.hasMatch(text)) {
       continue;
     }
     if (text.isUrl || text.isShareLink) {
@@ -28,19 +28,23 @@ String? profileUrlFromQrCodes(Iterable<String?> values) {
       continue;
     }
     final url = _installConfigUrl(uri);
-    if (url != null && url.isUrl) {
+    if (url != null) {
       return url;
     }
   }
   return null;
 }
 
+final _linkControls = RegExp(r'[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]');
+
 String? _installConfigUrl(Uri uri) {
   if (uri.host != 'install-config') {
     return null;
   }
-  final url = uri.queryParameters['url']?.trim();
-  return url == null || url.isEmpty ? null : url;
+  final value = uri.queryParametersAll['url']?.singleOrNull;
+  if (value == null || _linkControls.hasMatch(value)) return null;
+  final url = value.trim();
+  return url.isUrl || url.isShareLink ? url : null;
 }
 
 const _linkChannel = MethodChannel('$packageName/link');

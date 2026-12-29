@@ -21,6 +21,11 @@ class LinuxProtocolRegistrationPlan {
     required this.applicationsDir,
   });
 
+  bool get hasValidPaths {
+    final invalid = RegExp(r'[\r\n\x00]');
+    return !invalid.hasMatch(executable) && !invalid.hasMatch(applicationsDir);
+  }
+
   String get desktopId => 'flclash-url-handler.desktop';
 
   String get desktopPath => '$applicationsDir/$desktopId';
@@ -87,6 +92,10 @@ class Protocol {
       applicationsDir:
           '${dataHome?.isNotEmpty == true ? dataHome : '$home/.local/share'}/applications',
     );
+    if (!plan.hasValidPaths) {
+      commonPrint.log('linux protocol registration skipped: invalid path');
+      return;
+    }
     try {
       final file = File(plan.desktopPath);
       await file.parent.create(recursive: true);

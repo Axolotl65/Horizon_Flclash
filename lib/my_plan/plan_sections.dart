@@ -87,28 +87,28 @@ class MyPlanSummaryHeader extends StatelessWidget {
                           ? null
                           : Text(session.plan!.id),
                     ),
-                    DecorationListItem(
-                      key: const Key('my_plan_check_update'),
-                      title: Text(context.appLocalizations.checkUpdate),
-                      trailing: const GlyphIcon(AppGlyphs.chevronForward),
-                      onPressed: () => Navigator.of(sheet).pop(
-                        () => ProviderScope.containerOf(context, listen: false)
-                            .read(commonActionProvider.notifier)
-                            .checkForUpdates(context),
-                      ),
-                    ),
-                    Consumer(
-                      builder: (context, ref, _) => ListItem.toggle(
-                        title: Text(context.appLocalizations.autoCheckUpdate),
-                        value: ref.watch(
-                          appSettingProvider.select((s) => s.autoCheckUpdate),
-                        ),
-                        onChanged: (value) => ref
-                            .read(appSettingProvider.notifier)
-                            .update((s) => s.copyWith(autoCheckUpdate: value)),
-                      ),
-                    ),
                   ],
+                  DecorationListItem(
+                    key: const Key('my_plan_check_update'),
+                    title: Text(context.appLocalizations.checkUpdate),
+                    trailing: const GlyphIcon(AppGlyphs.chevronForward),
+                    onPressed: () => Navigator.of(sheet).pop(
+                      () => ProviderScope.containerOf(context, listen: false)
+                          .read(commonActionProvider.notifier)
+                          .checkForUpdates(context),
+                    ),
+                  ),
+                  Consumer(
+                    builder: (context, ref, _) => ListItem.toggle(
+                      title: Text(context.appLocalizations.autoCheckUpdate),
+                      value: ref.watch(
+                        appSettingProvider.select((s) => s.autoCheckUpdate),
+                      ),
+                      onChanged: (value) => ref
+                          .read(appSettingProvider.notifier)
+                          .update((s) => s.copyWith(autoCheckUpdate: value)),
+                    ),
+                  ),
                   DecorationListItem(
                     key: const ValueKey('my_plan_workspace_mode_setting'),
                     title: Text(zh ? '使用模式' : 'Mode'),
