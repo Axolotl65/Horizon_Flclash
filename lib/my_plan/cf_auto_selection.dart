@@ -125,6 +125,7 @@ class XhttpStatusShortcut extends ConsumerWidget {
     }
     final core = ref.watch(coreHandlerProvider);
     return CfTransportStatus(
+      collapsible: true,
       key: ValueKey((plan, applied, watcher.route)),
       plan: plan,
       read: () async {

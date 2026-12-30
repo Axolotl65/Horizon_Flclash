@@ -834,6 +834,10 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
+          expect(find.textContaining('H3 · BBR'), findsNothing);
+          expect(find.textContaining('下行暂用 H2'), findsOneWidget);
+          await tester.tap(find.byKey(const Key('xhttp_connection_details')));
+          await tester.pumpAndSettle();
           expect(find.textContaining('H3 · BBR'), findsOneWidget);
           expect(find.textContaining('下行 · H2'), findsOneWidget);
         }

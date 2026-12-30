@@ -28,6 +28,7 @@ import 'routing_tree_models.dart';
 
 part 'route_composer.dart';
 part 'route_map.dart';
+part 'route_diagram.dart';
 part 'route_comparison.dart';
 
 const myPlanRoutingExpandedGroupsPrefKey = 'my_plan_routing_expanded_groups_v1';
@@ -432,6 +433,7 @@ class _MyPlanRoutingTreeSectionState
           strings.routingTreeTitle,
           style: AppTextStyle.title2.of(context, emphasized: true),
         );
+    if (!widget.isAdvancedMode) return title;
     final actions = Wrap(
       spacing: 14,
       runSpacing: 8,
@@ -451,7 +453,7 @@ class _MyPlanRoutingTreeSectionState
             onChanged: (list) => setState(() => _list = list),
           ),
         ),
-        if (widget.onOpenWeb == null && widget.isAdvancedMode)
+        if (widget.onOpenWeb == null)
           TextButton.icon(
             key: const Key('routing_manage_routes_button'),
             icon: const GlyphIcon(AppGlyphs.sliders, size: 16),
@@ -613,18 +615,31 @@ class _MyPlanRoutingTreeSectionState
                 guard: _saved.anthropicGuard,
                 strings: strings,
               ),
-            _RouteComposer(
-              cfShortcut: widget.cfShortcut,
-              nodes: {for (final node in widget.nodes) node.nodeId: node},
-              tree: _saved,
-              draft: _draft,
-              advanced: widget.isAdvancedMode,
-              list: _list,
-              onOpenWeb: widget.onOpenWeb,
-              save: widget.onSaveTree,
-              saveFavorite: (route) =>
-                  _openOutboundSheet(existing: route, asCopy: true),
-            ),
+            if (!widget.isAdvancedMode)
+              generateSection(
+                items: [
+                  DecorationListItem(
+                    key: const Key('routing_inherited'),
+                    title: Text(
+                      strings.isZh
+                          ? '线路与分流由管理员设置'
+                          : 'Routes are managed by your administrator',
+                    ),
+                  ),
+                ],
+              )
+            else
+              _RouteComposer(
+                cfShortcut: widget.cfShortcut,
+                nodes: {for (final node in widget.nodes) node.nodeId: node},
+                tree: _saved,
+                draft: _draft,
+                list: _list,
+                onOpenWeb: widget.onOpenWeb,
+                save: widget.onSaveTree,
+                saveFavorite: (route) =>
+                    _openOutboundSheet(existing: route, asCopy: true),
+              ),
           ],
         );
       },

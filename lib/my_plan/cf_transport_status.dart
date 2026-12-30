@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
 import 'package:flutter/widgets.dart';
@@ -9,7 +11,13 @@ class CfTransportStatus extends StatefulWidget {
   final CfPlan plan;
   final Future<Map<String, dynamic>> Function() read;
 
-  const CfTransportStatus({super.key, required this.plan, required this.read});
+  final bool collapsible;
+  const CfTransportStatus({
+    super.key,
+    required this.plan,
+    required this.read,
+    this.collapsible = false,
+  });
 
   @override
   State<CfTransportStatus> createState() => _CfTransportStatusState();
@@ -17,6 +25,24 @@ class CfTransportStatus extends StatefulWidget {
 
 class _CfTransportStatusState extends State<CfTransportStatus> {
   late Future<Map<String, dynamic>> _status = widget.read();
+  bool _expanded = false;
+  Timer? _refresh;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.collapsible) {
+      _refresh = Timer.periodic(const Duration(seconds: 20), (_) {
+        setState(() => _status = widget.read());
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _refresh?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -26,6 +52,7 @@ class _CfTransportStatusState extends State<CfTransportStatus> {
       builder: (context, snapshot) {
         final waiting = snapshot.connectionState != ConnectionState.done;
         final rows = <Widget>[];
+        final alerts = <String>[];
         for (final (leg, label) in [
           ('upload', zh ? '上行' : 'Upload'),
           ('download', zh ? '下行' : 'Download'),
@@ -52,6 +79,21 @@ class _CfTransportStatusState extends State<CfTransportStatus> {
             'rebuild-h3' => zh ? '重建 H3 连接' : 'Rebuilding H3',
             _ => null,
           };
+          if (widget.collapsible &&
+              protocol == 'h2' &&
+              reason != null &&
+              observation['reason'] != 'rebuild-h3') {
+            final direction = widget.plan.split ? label : '';
+            final seconds = observation['retrySeconds'];
+            final retry = seconds is int && seconds > 0
+                ? (seconds / 60).ceil()
+                : null;
+            alerts.add(
+              zh
+                  ? '$direction暂用 H2${retry == null ? '' : '，$retry 分钟后可重试 H3'}'
+                  : '${direction.isEmpty ? '' : '$direction · '}Temporary H2${retry == null ? '' : ', H3 retry in $retry min'}',
+            );
+          }
           final details = [
             if (observation['ageSeconds'] case final int age
                 when measured && age >= 0)
@@ -70,7 +112,21 @@ class _CfTransportStatusState extends State<CfTransportStatus> {
             ),
           );
         }
-        return generateSection(
+        final more = widget.collapsible
+            ? ListItem(
+                key: const Key('xhttp_connection_details'),
+                title: Text(zh ? '连接详情' : 'Connection details'),
+                subtitle: alerts.isEmpty
+                    ? null
+                    : Text([widget.plan.name, ...alerts].join(' · ')),
+                trailing: GlyphIcon(
+                  _expanded ? AppGlyphs.chevronUp : AppGlyphs.chevronDown,
+                ),
+                onTap: () => setState(() => _expanded = !_expanded),
+              )
+            : null;
+        if (more != null && !_expanded) return more;
+        final section = generateSection(
           title: zh
               ? '最近实测 · ${widget.plan.name}'
               : 'Last observed · ${widget.plan.name}',
@@ -97,6 +153,7 @@ class _CfTransportStatusState extends State<CfTransportStatus> {
                   ),
                 ],
         );
+        return more == null ? section : Column(children: [more, section]);
       },
     );
   }

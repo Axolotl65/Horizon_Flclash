@@ -404,7 +404,7 @@ class ManagedDashboard extends ConsumerWidget {
                   dashboard == null
                       ? '—'
                       : '${nodes.where((n) => n.isHealthy).length}/${nodes.length} ${zh ? "在线" : "online"}',
-                  session == null
+                  !advanced
                       ? null
                       : () =>
                             openPlanRoute(ref, part: entry ? 'entry' : 'exit'),
@@ -457,8 +457,10 @@ class ManagedDashboard extends ConsumerWidget {
               _heading(
                 context,
                 zh ? '场景分流' : 'Routing',
-                zh ? '设置分流' : 'Edit routes',
-                session == null ? null : () => openPlanRoute(ref),
+                advanced
+                    ? (zh ? '设置分流' : 'Edit routes')
+                    : (zh ? '管理员设置' : 'Managed'),
+                advanced ? () => openPlanRoute(ref) : null,
               ),
               const SizedBox(height: 8),
               if (mode != Mode.rule)
@@ -487,7 +489,9 @@ class ManagedDashboard extends ConsumerWidget {
                     context,
                     formatMyPlanSceneLabel(id, isZh: zh),
                     _sceneValue(tree, id, zh, advanced),
-                    () => openPlanRoute(ref, scene: id, part: 'exit'),
+                    advanced
+                        ? () => openPlanRoute(ref, scene: id, part: 'exit')
+                        : null,
                     key: Key('dashboard_scene_$id'),
                   ),
               if (advanced &&

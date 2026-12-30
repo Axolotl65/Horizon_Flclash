@@ -321,6 +321,7 @@ void main() {
       required ValueChanged<MyPlanXhttpTransport> onChanged,
     }) async {
       var draft = initial;
+      final session = MyPlanXhttpDraft(isNew: initial?.isCustom != true);
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(
@@ -334,6 +335,7 @@ void main() {
               children: [
                 OrthogonalXhttpTransportSection(
                   capabilities: capabilities,
+                  draft: session,
                   advanced: advanced,
                   value: draft,
                   onChanged: (next) {
@@ -349,37 +351,93 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    testWidgets('normal mode shows clean 3-choice preset selector only', (
+    testWidgets('normal mode inherits the managed plan', (tester) async {
+      await pumpSection(
+        tester,
+        capabilities: fullCaps,
+        advanced: false,
+        initial: null,
+        onChanged: (_) => fail('Unexpected transport change'),
+      );
+      expect(find.byKey(const Key('xhttp_transport_preset')), findsNothing);
+      expect(
+        find.byKey(const Key('xhttp_transport_connections')),
+        findsNothing,
+      );
+    });
+
+    test(
+      'only new supported custom routes start with separate connections',
+      () {
+        final draft = MyPlanXhttpDraft(isNew: true);
+        final direct = draft.custom(fullCaps, null);
+        expect(direct.uplink?.kind, 'direct_tls');
+        expect(direct.sameAddress, isTrue);
+        final cf = draft.custom(fullCaps, MyPlanXhttpTransport.preset('relay'));
+        expect(cf.uplink?.kind, 'cf');
+        expect(cf.sameAddress, isTrue);
+        expect(
+          draft
+              .custom(
+                const MyPlanNodeXhttpCapabilities(hasDirectTls: true),
+                null,
+              )
+              .sameAddress,
+          isFalse,
+        );
+        expect(
+          draft
+              .custom(
+                const MyPlanNodeXhttpCapabilities(
+                  hasReality: true,
+                  sameAddress: true,
+                ),
+                null,
+              )
+              .sameAddress,
+          isFalse,
+        );
+        for (final explicit in [false, true]) {
+          final saved = MyPlanXhttpTransport.fromJson({
+            'preset': 'custom',
+            if (explicit) 'same_address': false,
+            'uplink': {'kind': 'direct_tls', 'alpn': 'h3'},
+          });
+          final edit = MyPlanXhttpDraft(isNew: false);
+          final split = edit.setSplit(fullCaps, saved, true);
+          final back = edit.setSplit(fullCaps, split, false);
+          expect(back, saved);
+          expect(back.toJson().containsKey('same_address'), isFalse);
+          expect(back.uplink?.alpn, 'h3');
+          expect(edit.setSplit(fullCaps, back, true), split);
+        }
+      },
+    );
+
+    testWidgets('new custom route keeps the toggle across route changes', (
       tester,
     ) async {
       MyPlanXhttpTransport? latest;
       await pumpSection(
         tester,
         capabilities: fullCaps,
-        advanced: false,
+        advanced: true,
         initial: null,
         onChanged: (v) => latest = v,
       );
-
-      expect(
-        find.byKey(const Key('xhttp_transport_connections')),
-        findsNothing,
-      );
+      expect(latest, isNull);
       await tap(tester, find.byKey(const Key('xhttp_transport_preset')));
-      expect(find.text('自动推荐'), findsWidgets);
-      expect(find.text('直连'), findsOneWidget);
-      expect(find.text('中转'), findsOneWidget);
-      expect(find.text('自定义'), findsNothing);
-      expect(find.textContaining('H2'), findsNothing);
-      expect(find.textContaining('H3'), findsNothing);
-      expect(find.textContaining('HK'), findsNothing);
-
-      await tap(tester, find.text('直连'));
-      expect(latest, MyPlanXhttpTransport.preset('direct'));
-
-      await tap(tester, find.byKey(const Key('xhttp_transport_preset')));
-      await tap(tester, find.text('中转'));
-      expect(latest, MyPlanXhttpTransport.preset('relay'));
+      await tap(tester, find.text('自定义'));
+      expect(latest!.sameAddress, isTrue);
+      await tap(tester, find.text('上传和下载分开连接'));
+      expect(latest!.sameAddress, isFalse);
+      await tap(tester, find.byKey(const Key('xhttp_transport_connections')));
+      await tap(tester, find.text('分别选路').last);
+      expect(find.text('上传和下载分开连接'), findsNothing);
+      await tap(tester, find.byKey(const Key('xhttp_transport_connections')));
+      await tap(tester, find.text('同一路径').last);
+      expect(latest!.sameAddress, isFalse);
+      expect(latest!.uplink!.kind, 'direct_tls');
     });
 
     testWidgets('advanced single mode locks REALITY to H2 and unlocks TLS/CF', (
@@ -432,8 +490,7 @@ void main() {
         initial: MyPlanXhttpTransport.single(kind: 'direct_tls'),
         onChanged: (v) => latest = v,
       );
-      await tap(tester, find.byKey(const Key('xhttp_transport_connections')));
-      await tap(tester, find.text('同址双连接').last);
+      await tap(tester, find.byKey(const Key('xhttp_transport_same_address')));
       expect(find.byKey(const Key('xhttp_transport_downlink')), findsNothing);
       await tap(tester, find.byKey(const Key('xhttp_transport_alpn')));
       await tap(tester, find.text('HTTP/2').last);
@@ -453,11 +510,10 @@ void main() {
         isNotNull,
       );
       await tap(tester, find.byKey(const Key('xhttp_transport_channel')));
-      expect(find.text('直连 REALITY'), findsNothing);
+      expect(find.text('直连 REALITY'), findsOneWidget);
       await tap(tester, find.text('Cloudflare 优选').last);
       expect(latest!.sameAddress, isTrue);
-      await tap(tester, find.byKey(const Key('xhttp_transport_connections')));
-      await tap(tester, find.text('共享连接').last);
+      await tap(tester, find.byKey(const Key('xhttp_transport_same_address')));
       expect(
         latest!.toJson().keys,
         unorderedEquals(['preset', 'split', 'uplink']),
@@ -477,8 +533,13 @@ void main() {
         );
 
         await tap(tester, find.byKey(const Key('xhttp_transport_connections')));
-        await tap(tester, find.text('分别配置').last);
+        await tap(tester, find.text('分别选路').last);
         expect(latest?.split, isTrue);
+        expect(find.text('上传和下载分开连接'), findsNothing);
+        expect(latest?.uplink?.kind, 'direct_tls');
+        expect(latest?.uplink?.alpn, 'h3');
+        await tap(tester, find.byKey(const Key('xhttp_transport_uplink')));
+        await tap(tester, find.text('HK').last);
         expect(latest?.uplink?.kind, 'relay_node');
         expect(latest?.uplink?.relayNodeId, 'relay-1');
         expect(latest?.uplink?.alpn, 'h2');
@@ -544,6 +605,7 @@ void main() {
             'entry_kind': 'managed',
             'entry_id': 'edge-1',
             'exit_mode': 'direct',
+            'xhttp_transport': {'preset': 'relay'},
           },
         ],
       });
@@ -597,8 +659,22 @@ void main() {
 
       await tap(tester, find.byKey(const Key('xhttp_transport_preset')));
       await tap(tester, find.text('自定义'));
+      expect(find.text('Cloudflare 优选'), findsOneWidget);
+      expect(
+        tester
+            .widget<Switch>(
+              find.descendant(
+                of: find.byKey(const Key('xhttp_transport_same_address')),
+                matching: find.byType(Switch),
+              ),
+            )
+            .value,
+        isTrue,
+      );
       await tap(tester, find.byKey(const Key('xhttp_transport_connections')));
-      await tap(tester, find.text('分别配置').last);
+      await tap(tester, find.text('分别选路').last);
+      await tap(tester, find.byKey(const Key('xhttp_transport_uplink')));
+      await tap(tester, find.text('HK').last);
       await tap(tester, find.byKey(const Key('xhttp_transport_downlink')));
       await tap(tester, find.text('直连 TLS').last);
       await tap(tester, find.byKey(const Key('xhttp_transport_downlink_alpn')));

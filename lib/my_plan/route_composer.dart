@@ -10,7 +10,6 @@ class _RouteComposer extends ConsumerStatefulWidget {
     required this.nodes,
     required this.tree,
     required this.draft,
-    required this.advanced,
     required this.list,
     required this.onOpenWeb,
     required this.save,
@@ -20,7 +19,7 @@ class _RouteComposer extends ConsumerStatefulWidget {
   final Map<String, MyPlanNodeSummary> nodes;
   final MyPlanRoutingTree tree;
   final RouteDraft draft;
-  final bool advanced, list;
+  final bool list;
   final VoidCallback? onOpenWeb;
   bool get managed => onOpenWeb != null;
   bool get readOnly => managed && tree.devicePlanVersion == null;
@@ -35,7 +34,6 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
   MyPlanRoutingTree get tree => widget.tree;
   RoutePreferences get prefs => tree.preferences!;
   bool visible(String id) =>
-      (id != 'Final' || widget.advanced) &&
       (widget.managed ? prefs.resolved.containsKey(id) : prefs.editable(id));
   String get scene => visible(draft.scene)
       ? draft.scene
@@ -53,9 +51,28 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
       key == 'entry' && autoEntry && actualEntry != null ? '自动入口' : parts[key]!;
   bool saving = false;
   String? error;
-  bool sources = false;
-  bool selecting = false;
-  bool details = false;
+  final transports = <(String, String), MyPlanXhttpDraft>{};
+  MyPlanXhttpTransport? get currentTransport {
+    final raw = choice['access']?['xhttp_transport'];
+    return raw == null ? null : MyPlanXhttpTransport.fromJson(routeFields(raw));
+  }
+
+  MyPlanXhttpDraft get transportDraft => transports.putIfAbsent((
+    scene,
+    entry!.nodeId,
+  ), () => MyPlanXhttpDraft(isNew: currentTransport?.isCustom != true));
+
+  MyPlanNodeXhttpCapabilities filteredCapabilities(
+    MyPlanRoutingTreeNodeOption node,
+  ) {
+    final caps = node.xhttpCapabilities!;
+    return caps.copyWith(
+      availableRelayUplinks: caps.availableRelayUplinks
+          .where((option) => prefs.permits(scene, 'upload', option.nodeId))
+          .toList(),
+    );
+  }
+
   String title(String id) => id == 'Default'
       ? myPlanRoutingStrings(context).defaultOutboundTitle
       : formatMyPlanSceneLabel(id, isZh: myPlanRoutingStrings(context).isZh);
@@ -76,6 +93,10 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
 
   void change(RouteFields value) {
     setState(() {
+      if (value['action'] == 'direct' || value['action'] == 'reject') {
+        diagramPart = null;
+        showFallbacks = false;
+      }
       draft.replace(
         prefs,
         scene,
@@ -92,11 +113,51 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
     return next;
   }
 
+  String? diagramPart;
+
+  @override
+  void didUpdateWidget(_RouteComposer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.list != widget.list || oldWidget.draft != draft) {
+      diagramPart = null;
+      showFallbacks = false;
+    }
+  }
+
+  void openDiagramPart(String key, {bool backup = false}) {
+    setState(() {
+      draft.expanded = key;
+      diagramPart = backup || diagramPart == key ? null : key;
+      showFallbacks = backup && !showFallbacks;
+    });
+  }
+
+  void applyTransport(MyPlanXhttpTransport value) {
+    if (saving || readOnly || !customTransport('access')) return;
+    final problem = filteredCapabilities(
+      entry!,
+    ).validateXhttpTransport(value, zh: true);
+    if (problem != null) {
+      setState(() => error = problem);
+      return;
+    }
+    field('access', {'protocol': 'auto', 'xhttp_transport': value.toJson()});
+  }
+
   void field(String key, RouteFields? value) {
     final next = value == null ? withoutPart(key) : {...intent};
     if (value != null) {
       if (terminal) next['action'] = 'custom';
       next[key] = value;
+    }
+    if ((key == 'access' && value?['xhttp_transport'] == null ||
+            key == 'entry') &&
+        entry != null) {
+      transportDraft.remember(currentTransport);
+    }
+    if (key == 'entry' ||
+        key == 'exit' && value?['id'] != choice['exit']?['id']) {
+      showFallbacks = false;
     }
     if (key == 'entry' && entry != null) {
       final access = next['access'];
@@ -106,11 +167,13 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
           ? selected['id'] as String
           : null;
       if (newId != entry!.nodeId &&
+          (access?['xhttp_transport'] != null ||
+              access?['xhttp_directions'] != null)) {
+        next['access'] = {'protocol': 'auto'};
+      } else if (newId != entry!.nodeId &&
           plan != null &&
           plan.isNotEmpty &&
           !isEntryPlanIntent(plan) &&
-          access['xhttp_transport'] == null &&
-          access['xhttp_directions'] == null &&
           (newId == null || !prefs.permitsPlan(scene, newId, 'plans', plan))) {
         next['access'] = {'protocol': 'auto'};
       }
@@ -127,7 +190,6 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
     if (next['action'] == 'reject' || next['action'] == 'direct') {
       next.remove('action');
     }
-    sources = false;
     change(next);
   }
 
@@ -156,7 +218,7 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
     }
     if (value['xhttp_transport']?['same_address'] == true) {
       return myPlanRoutingStrings(context).isZh
-          ? 'XHTTP 同址双连接'
+          ? 'XHTTP · 分开连接'
           : 'XHTTP · Same address';
     }
     if (value['xhttp_transport'] != null || value['xhttp_directions'] != null) {
@@ -180,8 +242,6 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
     String label,
     VoidCallback? onTap, {
     bool selected = false,
-    String? detail,
-    bool dirty = false,
   }) {
     final colors = context.colorScheme;
     final fg = selected ? colors.onPrimaryContainer : colors.onSurface;
@@ -197,26 +257,13 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
         spacing: 6,
         children: [
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  style: AppTextStyle.subheadline
-                      .of(context, emphasized: true)
-                      .copyWith(color: fg),
-                ),
-                if (detail != null)
-                  Text(
-                    detail,
-                    style: AppTextStyle.footnote
-                        .of(context)
-                        .copyWith(color: fg),
-                  ),
-              ],
+            child: Text(
+              label,
+              style: AppTextStyle.subheadline
+                  .of(context, emphasized: true)
+                  .copyWith(color: fg),
             ),
           ),
-          if (dirty) GlyphIcon(AppGlyphs.edit, size: 14, color: fg),
           if (selected) GlyphIcon(AppGlyphs.check, size: 16, color: fg),
         ],
       ),
@@ -226,29 +273,14 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
   void selectScene(String id) {
     setState(() {
       draft.scene = id;
+      diagramPart = null;
       showFallbacks = false;
       draft.expanded = id == 'Default' ? 'entry' : 'exit';
-      selecting = false;
-      details = false;
-      sources = false;
       error = null;
     });
   }
 
-  Widget sceneItem(String id) => item(
-    'scene_$id',
-    title(id),
-    () => selectScene(id),
-    selected: scene == id,
-    dirty: draft.edits.containsKey(id),
-    detail: widget.list ? summary(id) : null,
-  );
-
-  bool get readOnly =>
-      widget.readOnly ||
-      !prefs.editable(scene) ||
-      !canProxy ||
-      (widget.managed && !widget.advanced && activePart != 'exit');
+  bool get readOnly => widget.readOnly || !prefs.editable(scene) || !canProxy;
   bool get canProxy => prefs.allowsAction(scene, 'custom');
 
   Future<void> showDns() async {
@@ -279,19 +311,6 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
     );
   }
 
-  Widget scenes() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (visible('Default')) sceneItem('Default'),
-        if (prefs.json['dns'] != null)
-          item('scene_DNS', 'DNS', showDns, selected: false),
-        for (final id in prefs.resolved.keys)
-          if (id != 'Default' && visible(id)) sceneItem(id),
-      ],
-    );
-  }
-
   Iterable<(String, RouteFields)> options(String key) sync* {
     if (key == 'access') {
       final node = entry;
@@ -311,10 +330,7 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
     if (!exit) {
       yield ('自动', {'kind': 'auto'});
     } else {
-      yield (
-        widget.advanced || widget.managed ? '入口直出' : '线路直出',
-        {'kind': 'direct', 'fallbacks': []},
-      );
+      yield ('入口直出', {'kind': 'direct', 'fallbacks': []});
       if (entry?.supportsWarp == true) {
         yield ('WARP', {'kind': 'warp', 'fallbacks': []});
       }
@@ -328,24 +344,21 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
       }
       if (exit && entry?.nodeId == node.nodeId) continue;
       yield (
-        node.name +
-            (widget.advanced && node.routeClass == 'cn2_gia' ? ' / GIA' : ''),
+        node.name + (node.routeClass == 'cn2_gia' ? ' / GIA' : ''),
         {'kind': 'managed', 'id': node.nodeId, if (exit) 'fallbacks': []},
       );
     }
-    if (widget.advanced) {
-      for (final node in tree.externalNodes) {
-        if (exit &&
-            (!node.canActAsEgress ||
-                (choice['entry']?['kind'] == 'external' &&
-                    choice['entry']?['id'] == node.id))) {
-          continue;
-        }
-        yield (
-          '${node.name} / 外部',
-          {'kind': 'external', 'id': node.id, if (exit) 'fallbacks': []},
-        );
+    for (final node in tree.externalNodes) {
+      if (exit &&
+          (!node.canActAsEgress ||
+              (choice['entry']?['kind'] == 'external' &&
+                  choice['entry']?['id'] == node.id))) {
+        continue;
       }
+      yield (
+        '${node.name} / 外部',
+        {'kind': 'external', 'id': node.id, if (exit) 'fallbacks': []},
+      );
     }
   }
 
@@ -357,111 +370,12 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
             active['xhttp_directions'] == null
       : value['kind'] == active['kind'] && value['id'] == active['id'];
 
-  Widget basicEditor(bool wide) {
-    final zh = myPlanRoutingStrings(context).isZh;
-    final segment = draft.expanded == 'entry' ? 'entry' : 'exit';
-    final active = routeFields(choice[segment]);
-    final values = options(segment).toList();
-    final editor = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 10,
-      children: [
-        Text(
-          '${title(scene)}  /  ${summary(scene)}',
-          style: AppTextStyle.headline.of(context),
-        ),
-        Wrap(
-          spacing: 8,
-          children: [
-            if (canProxy)
-              TextButton(
-                onPressed: () => setState(() => sources = !sources),
-                child: Text(zh ? '选择来源和去向' : 'Choose route'),
-              ),
-            if (canProxy && !terminal)
-              TextButton.icon(
-                key: const Key('route_details'),
-                onPressed: () => setState(() => details = !details),
-                icon: GlyphIcon(
-                  details ? AppGlyphs.chevronUp : AppGlyphs.chevronDown,
-                  size: 14,
-                ),
-                label: Text(zh ? '线路详情' : 'Route details'),
-              ),
-            if (intent.isNotEmpty)
-              TextButton(
-                key: const Key('route_reset'),
-                onPressed: saving ? null : () => change({}),
-                child: Text(zh ? '恢复此场景' : 'Reset scene'),
-              ),
-          ],
-        ),
-        if (sources || !canProxy) sourcePanel(),
-        if (details && canProxy && !terminal) ...[
-          if (options('entry').any((option) => option.$2['kind'] == 'managed'))
-            Align(
-              alignment: Alignment.centerLeft,
-              child: SegmentedControl<String>(
-                size: TonalButtonSize.compact,
-                segments: [
-                  ('entry', zh ? '入口' : 'Entry'),
-                  ('exit', zh ? '出口' : 'Exit'),
-                ],
-                value: segment,
-                onChanged: (part) => setState(() => draft.expanded = part),
-              ),
-            ),
-          if (intent[segment] != null)
-            item(
-              'clear_$segment',
-              zh ? '恢复跟随' : 'Follow route',
-              () => field(segment, null),
-            ),
-          if (!values.any((v) => matchesPart(segment, active, v.$2)))
-            Text(
-              zh
-                  ? '指定${parts[segment]}不可用，请重新选择'
-                  : 'Selected node unavailable. Choose another node.',
-            ),
-          comparison(segment),
-        ],
-      ],
-    );
-    if (wide) {
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: 28,
-        children: [
-          SizedBox(width: 218, child: scenes()),
-          Expanded(child: editor),
-        ],
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 10,
-      children: [
-        if (!widget.list)
-          TextButton(
-            onPressed: () => setState(() => selecting = !selecting),
-            child: Text(selecting ? '收起场景' : '切换场景'),
-          ),
-        if (selecting || widget.list) scenes(),
-        editor,
-      ],
-    );
-  }
-
   Future<void> editTransport(
     MyPlanRoutingTreeNodeOption node,
     RouteFields active,
   ) async {
-    final capabilities = node.xhttpCapabilities!;
-    final filtered = capabilities.copyWith(
-      availableRelayUplinks: capabilities.availableRelayUplinks
-          .where((option) => prefs.permits(scene, 'upload', option.nodeId))
-          .toList(),
-    );
+    final filtered = filteredCapabilities(node);
+    final editor = transportDraft.copy();
     final initial = active['xhttp_transport'];
     var transport = initial == null
         ? null
@@ -479,6 +393,7 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
             children: [
               OrthogonalXhttpTransportSection(
                 capabilities: filtered,
+                draft: editor,
                 advanced: true,
                 value: transport,
                 onChanged: (value) => update(() => transport = value),
@@ -506,7 +421,8 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
         readOnly) {
       return;
     }
-    field('access', {'protocol': 'auto', 'xhttp_transport': result.toJson()});
+    transports[(selected, node.nodeId)] = editor;
+    applyTransport(result);
   }
 
   Widget fallback(String label, RouteFields value, RouteFields active) {
@@ -557,7 +473,6 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
   }
 
   bool get canCopy =>
-      widget.advanced &&
       !terminal &&
       choice['entry']?['id'] != null &&
       prefs.deniedNode(scene, choice) == null;
@@ -596,16 +511,15 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
                 intent['source_id'] == rec['id'],
             () => source('recommendation', rec['id'] as String),
           ),
-      if (widget.advanced)
-        for (final ob in prefs.favorites)
-          if (tree.canSelectOutbound(ob) &&
-              prefs.deniedNode(scene, favoriteChoice(ob)) == null)
-            (
-              'favorite_${ob.id}',
-              ob.name,
-              intent['source'] == 'favorite' && intent['source_id'] == ob.id,
-              () => source('favorite', ob.id),
-            ),
+      for (final ob in prefs.favorites)
+        if (tree.canSelectOutbound(ob) &&
+            prefs.deniedNode(scene, favoriteChoice(ob)) == null)
+          (
+            'favorite_${ob.id}',
+            ob.name,
+            intent['source'] == 'favorite' && intent['source_id'] == ob.id,
+            () => source('favorite', ob.id),
+          ),
     ],
     ...terminalOptions,
   ];
@@ -626,15 +540,6 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
         () => change({'action': 'reject'}),
       ),
   ];
-
-  Widget sourcePanel() => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      if (hasParts) const Text('切换来源时保留单独指定的项目'),
-      for (final (id, label, selected, action) in sourceOptions)
-        item(id, label, action, selected: selected),
-    ],
-  );
 
   Widget scenePicker({BuildContext? sheet}) => _RouteScenes(
     sidebar: sheet == null,
@@ -672,17 +577,6 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
     final current = fixed && !terminal
         ? '已固定'
         : routes.where((r) => r.$3).firstOrNull?.$2 ?? '来源不可用';
-    final exit = routeFields(choice['exit']);
-    final alternatives = [
-      if (!terminal && ['external', 'managed'].contains(exit['kind']))
-        for (final option in options('exit'))
-          if (option.$2['id'] != null && !matchesPart('exit', exit, option.$2))
-            option,
-    ];
-    final backupNames = [
-      for (final value in exit['fallbacks'] as List? ?? const [])
-        routePartLabel(tree, routeFields(value)),
-    ];
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 28,
@@ -797,39 +691,19 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
                   guard: tree.anthropicGuard,
                   strings: myPlanRoutingStrings(context),
                 ),
-              if (canProxy)
+              if (canProxy && !terminal)
                 if (widget.list)
                   listParts()
                 else
                   LayoutBuilder(
                     builder: (context, box) => pathDiagram(box.maxWidth),
                   ),
-              if (canProxy &&
-                  !terminal &&
-                  (widget.list || draft.expanded == 'access'))
-                ?widget.cfShortcut,
+              if (canProxy && !terminal) ?widget.cfShortcut,
               Wrap(
                 alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  if (alternatives.isNotEmpty ||
-                      backupNames.isNotEmpty && !terminal)
-                    TextButton.icon(
-                      key: const Key('route_backups'),
-                      icon: GlyphIcon(
-                        showFallbacks
-                            ? AppGlyphs.chevronUp
-                            : AppGlyphs.chevronDown,
-                        size: 14,
-                      ),
-                      label: Text(
-                        '备用出口  ${backupNames.isEmpty ? "未设置" : backupNames.join(" → ")}',
-                      ),
-                      onPressed: saving
-                          ? null
-                          : () =>
-                                setState(() => showFallbacks = !showFallbacks),
-                    ),
+                  if (!terminal) backups(),
                   if (intent.isNotEmpty)
                     TextButton.icon(
                       key: const Key('route_reset'),
@@ -845,9 +719,6 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
                     ),
                 ],
               ),
-              if (showFallbacks)
-                for (final (label, value) in alternatives)
-                  fallback(label, value, exit),
             ],
           ),
         ),
@@ -858,7 +729,7 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
   static const parts = {'entry': '入口', 'access': '接入方式', 'exit': '出口'};
   bool customTransport(String key) =>
       key == 'access' &&
-      entry?.xhttpCapabilities != null &&
+      entry?.xhttpCapabilities?.hasAnyXhttpDoor == true &&
       entry!.fixedPlanId.isEmpty;
 
   String get activePart => parts.containsKey(draft.expanded)
@@ -994,191 +865,38 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
     );
   }
 
-  Widget pathDiagram(double width, {_DestinationMap? branches}) {
-    final cs = context.colorScheme;
-    final small = width < 550;
-    final large = width >= 800;
-    final key = activePart;
-    final spacing = width * (small ? .048 : .066);
-    final inset = width * (small ? .025 : .03);
-    final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(
-        small
-            ? 12
-            : large
-            ? 18
-            : 14,
-      ),
-    );
-
-    Widget stop(String part) {
-      final open = key == part;
-      final fg = open ? cs.onPrimary : cs.onSurface;
-      final muted = open ? fg : cs.onSurfaceVariant;
-      return PressSurface(
-        key: Key('part_$part'),
-        shape: shape,
-        fill: open ? cs.primary : SurfaceLevel.card.colorOf(cs),
-        side: BorderSide(color: open ? cs.primary : cs.outlineVariant),
-        selected: open,
-        padding: EdgeInsets.symmetric(
-          horizontal: small
-              ? 7
-              : large
-              ? 17
-              : 11,
-          vertical: 9,
-        ),
-        minimum: BoxConstraints(
-          minHeight: small
-              ? 63
-              : large
-              ? 79
-              : 72,
-        ),
-        onPressed: saving ? null : () => setState(() => draft.expanded = part),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: 6,
-          children: [
-            Row(
-              spacing: small ? 3 : 6,
-              children: [
-                if (width >= 320)
-                  GlyphIcon(
-                    partGlyph(part),
-                    size: small ? 12 : 15,
-                    color: muted,
-                  ),
-                Flexible(
-                  child: Text(
-                    partTitle(part),
-                    style:
-                        (small ? AppTextStyle.caption1 : AppTextStyle.footnote)
-                            .of(context)
-                            .copyWith(color: muted),
-                  ),
-                ),
-              ],
-            ),
-            Row(
-              spacing: 3,
-              children: [
-                Expanded(
-                  child: Text(
-                    terminal ? '—' : describe(part, routeFields(choice[part])),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style:
-                        (small
-                                ? AppTextStyle.footnote
-                                : AppTextStyle.subheadline)
-                            .of(context, emphasized: true)
-                            .copyWith(color: fg),
-                  ),
-                ),
-                if (!small)
-                  GlyphIcon(AppGlyphs.chevronDown, size: 14, color: fg),
-              ],
-            ),
-          ],
-        ),
-      );
+  Widget backups() {
+    if (readOnly) return const SizedBox.shrink();
+    final exit = routeFields(choice['exit']);
+    if (!['external', 'managed'].contains(exit['kind'])) {
+      return const SizedBox.shrink();
     }
-
-    final segment = (width - inset * 2 + spacing) / 3;
-    final center =
-        inset + segment * (parts.keys.toList().indexOf(key) + .5) - spacing / 2;
-    final restored = !readOnly && intent.containsKey(key)
-        ? draft.preview(prefs, scene, override: withoutPart(key))
-        : null;
+    final alternatives = [
+      for (final option in options('exit'))
+        if (option.$2['id'] != null && !matchesPart('exit', exit, option.$2))
+          option,
+    ];
+    if (alternatives.isEmpty) return const SizedBox.shrink();
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: small ? 12 : 15,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(small ? 19 : 25),
-          child: ColoredBox(
-            color: SurfaceLevel.card.colorOf(cs).withValues(alpha: .65),
-            child: CustomPaint(
-              painter: _RouteDots(cs.primary.withValues(alpha: .16)),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  ?branches,
-                  if (branches != null)
-                    Align(
-                      alignment: Alignment(1 / branches.options.length - 1, 0),
-                      child: Container(width: 2, height: 18, color: cs.primary),
-                    ),
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      inset,
-                      branches != null
-                          ? 0
-                          : small
-                          ? 15
-                          : large
-                          ? 26
-                          : 19,
-                      inset,
-                      0,
-                    ),
-                    child: IntrinsicHeight(
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          for (final part in parts.keys) ...[
-                            if (part != 'entry')
-                              SizedBox(
-                                width: spacing,
-                                child: CustomPaint(
-                                  painter: _RouteArrow(cs.primary),
-                                ),
-                              ),
-                            Expanded(child: stop(part)),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
-                  Padding(
-                    padding: EdgeInsets.only(left: center - 1),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Container(
-                        width: 2,
-                        height: small
-                            ? 22
-                            : large
-                            ? 33
-                            : 25,
-                        color: cs.primary,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+        TextButton.icon(
+          key: const Key('route_backups'),
+          icon: GlyphIcon(
+            showFallbacks ? AppGlyphs.chevronUp : AppGlyphs.chevronDown,
+            size: 14,
           ),
+          label: const Text('设置备用出口'),
+          onPressed: saving
+              ? null
+              : () => setState(() {
+                  diagramPart = null;
+                  showFallbacks = !showFallbacks;
+                }),
         ),
-        candidates(key),
-        if (restored != null)
-          Center(
-            child: TextButton.icon(
-              key: Key('clear_$key'),
-              onPressed: saving ? null : () => field(key, null),
-              icon: const GlyphIcon(AppGlyphs.undo, size: 14),
-              label: Text(
-                '恢复${parts[key]} / ${switch (restored['action']) {
-                  'reject' => '拦截',
-                  'direct' => '本机直连',
-                  _ => describe(key, routeFields(restored[key])),
-                }}',
-              ),
-            ),
-          ),
+        if (showFallbacks)
+          for (final (label, value) in alternatives)
+            fallback(label, value, exit),
       ],
     );
   }
@@ -1189,27 +907,28 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
         ? terminalOptions
         : const <(String, String, bool, VoidCallback)>[];
     final zh = myPlanRoutingStrings(context).isZh;
-    final branches = widget.list || actions.isEmpty
+    final destinations = [
+      if (canProxy && actions.isNotEmpty)
+        (
+          'route_proxy',
+          terminal ? '跟随默认' : '代理线路',
+          !terminal,
+          () {
+            if (terminal) {
+              source('default');
+            } else {
+              openDiagramPart('exit');
+            }
+          },
+        ),
+      ...actions,
+    ];
+    final branches = widget.list || destinations.isEmpty
         ? null
         : _DestinationMap(
             scene: title(scene),
             saving: saving,
-            options: [
-              if (canProxy)
-                (
-                  'route_proxy',
-                  terminal ? '跟随默认' : '代理线路',
-                  !terminal,
-                  () {
-                    if (terminal) {
-                      source('default');
-                    } else {
-                      setState(() => draft.expanded = 'exit');
-                    }
-                  },
-                ),
-              ...actions,
-            ],
+            options: destinations,
           );
     final nav = _ManagedScenes(
       wide: wide,
@@ -1290,7 +1009,7 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                for (final (id, label, selected, action) in actions)
+                for (final (id, label, selected, action) in destinations)
                   SizedBox(
                     width: 130,
                     child: item(id, label, action, selected: selected),
@@ -1299,7 +1018,7 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
             )
           else if (terminal)
             Text(summary(scene)),
-          if (!terminal || !readOnly)
+          if (!terminal)
             if (widget.list)
               listParts()
             else
@@ -1308,7 +1027,8 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
                     pathDiagram(box.maxWidth, branches: branches),
               ),
         ],
-        if (!terminal && activePart == 'access') ?widget.cfShortcut,
+        if (!terminal) Align(alignment: Alignment.centerLeft, child: backups()),
+        if (!terminal) ?widget.cfShortcut,
       ],
     );
     if (!wide) return stage;
@@ -1332,6 +1052,7 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
       tree.copyWith(preferencePatch: prefs.patch(submitted)),
     );
     if (ok) {
+      transports.clear();
       draft.edits.removeWhere((key, value) => identical(value, submitted[key]));
       if (draft.edits.isEmpty) draft.clear();
     }
@@ -1348,6 +1069,7 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
         ? null
         : () => setState(() {
             draft.clear();
+            transports.clear();
             error = null;
           }),
     child: const Text('撤销'),
@@ -1420,8 +1142,7 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
               .proxyName;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final wide =
-            constraints.maxWidth >= 840 && (widget.advanced || !widget.list);
+        final wide = constraints.maxWidth >= 840;
         if (widget.managed) return managedView(constraints.maxWidth);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1429,10 +1150,8 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
           children: [
             if (!visible(scene))
               const Text('暂无可编辑线路，请刷新策略')
-            else if (widget.advanced)
-              advancedEditor(wide)
             else
-              basicEditor(wide),
+              advancedEditor(wide),
             ...draftActions(),
           ],
         );

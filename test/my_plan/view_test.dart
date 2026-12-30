@@ -1231,7 +1231,7 @@ void main() {
   );
 
   testWidgets(
-    'renders mind-map by default without inline mode switcher and unlocks advanced mode from Settings AlertDialog',
+    'basic routing inherits administrator settings until advanced mode is enabled',
     (tester) async {
       final repository = _FakeRepository(
         nodes: const [
@@ -1257,17 +1257,13 @@ void main() {
         findsNothing,
       );
       expect(find.text('线路与分流'), findsNothing);
-      expect(find.byKey(const Key('routing_view_switch')), findsOneWidget);
+      expect(find.byKey(const Key('routing_view_switch')), findsNothing);
+      expect(find.byKey(const Key('routing_inherited')), findsOneWidget);
       expect(
         find.byKey(const Key('routing_manage_routes_button')),
         findsNothing,
       );
-      await tapVisible(tester, find.text('切换场景'));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('scene_AdBlock')), findsOneWidget);
-      expect(find.byKey(const Key('scene_YouTube')), findsOneWidget);
-      expect(find.byKey(const Key('scene_Media')), findsOneWidget);
-      expect(find.byKey(const Key('scene_AI-OpenAI')), findsNothing);
+      expect(find.byKey(const Key('route_choose_scene')), findsNothing);
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('my_plan_segmented_tabs')),
@@ -1336,6 +1332,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(repository.savedWorkspaceModes, ['advanced', 'basic']);
+      expect(find.byKey(const Key('routing_view_switch')), findsNothing);
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('my_plan_segmented_tabs')),
@@ -1465,14 +1462,8 @@ void main() {
       await pumpView(tester, container, locale: const Locale('zh'));
       await signIn(tester, 'https://proxy.example');
 
-      final tabs = tester.getCenter(
-        find.byKey(const Key('my_plan_segmented_tabs')),
-      );
-      final modes = tester.getCenter(
-        find.byKey(const Key('routing_view_switch')),
-      );
-      expect(modes.dy, closeTo(tabs.dy, 1));
-      expect(modes.dx, greaterThan(tabs.dx));
+      expect(find.byKey(const Key('routing_inherited')), findsOneWidget);
+      expect(find.byKey(const Key('routing_view_switch')), findsNothing);
       expect(find.byType(MyPlanSummaryHeader), findsOneWidget);
       expect(find.byType(MyPlanSegmentedTabBar), findsOneWidget);
       expect(
@@ -1504,9 +1495,8 @@ void main() {
         findsOneWidget,
       );
 
-      expect(find.byKey(const Key('scene_Default')), findsOneWidget);
-      expect(find.byKey(const Key('scene_YouTube')), findsOneWidget);
-      expect(find.byKey(const Key('routing_view_switch')), findsOneWidget);
+      expect(find.byKey(const Key('scene_Default')), findsNothing);
+      expect(find.byKey(const Key('scene_YouTube')), findsNothing);
 
       // Unlock Advanced mode -> segment editor & 4 segmented tabs appear.
       await openAccount(tester);
@@ -1517,6 +1507,14 @@ void main() {
       await tester.tap(find.text('确认开启'));
       await tester.pumpAndSettle();
 
+      final tabs = tester.getCenter(
+        find.byKey(const Key('my_plan_segmented_tabs')),
+      );
+      final modes = tester.getCenter(
+        find.byKey(const Key('routing_view_switch')),
+      );
+      expect(modes.dy, closeTo(tabs.dy, 1));
+      expect(modes.dx, greaterThan(tabs.dx));
       expect(find.byKey(const Key('part_entry')), findsOneWidget);
       expect(find.byKey(const Key('group_ai_overseas')), findsOneWidget);
       expect(find.byKey(const Key('scene_AI-OpenAI')), findsNothing);

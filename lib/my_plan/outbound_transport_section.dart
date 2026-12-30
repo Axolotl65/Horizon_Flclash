@@ -467,6 +467,7 @@ class OrthogonalXhttpTransportSection extends StatelessWidget {
   const OrthogonalXhttpTransportSection({
     super.key,
     required this.capabilities,
+    required this.draft,
     required this.advanced,
     required this.value,
     required this.onChanged,
@@ -474,63 +475,14 @@ class OrthogonalXhttpTransportSection extends StatelessWidget {
 
   final MyPlanNodeXhttpCapabilities capabilities;
   final bool advanced;
+  final MyPlanXhttpDraft draft;
   final MyPlanXhttpTransport? value;
   final ValueChanged<MyPlanXhttpTransport> onChanged;
-
-  String _simplePresetValue(List<String> options) {
-    final current = value;
-    if (current == null || current.preset == 'auto') return 'auto';
-    if (!current.isCustom) {
-      return options.contains(current.preset) ? current.preset : 'auto';
-    }
-    if (current.split || current.uplink?.kind == 'relay_node') {
-      return options.contains('relay') ? 'relay' : 'auto';
-    }
-    final kind = (current.downlink ?? current.uplink)?.kind ?? '';
-    if (kind == 'cf') {
-      return options.contains('relay') ? 'relay' : 'auto';
-    }
-    return options.contains('direct') ? 'direct' : 'auto';
-  }
 
   String _encodeUplink(MyPlanXhttpTransportEndpoint endpoint) =>
       endpoint.kind == 'relay_node'
       ? 'relay:${endpoint.relayNodeId}'
       : 'door:${endpoint.kind}';
-
-  MyPlanXhttpTransportEndpoint _decodeUplink(
-    String encoded,
-    MyPlanXhttpTransportEndpoint previous,
-  ) {
-    if (encoded.startsWith('relay:')) {
-      final relayId = encoded.substring(6);
-      return MyPlanXhttpTransportEndpoint(
-        kind: 'relay_node',
-        relayNodeId: relayId,
-        alpn: 'h2',
-      );
-    }
-    final kind = encoded.startsWith('door:')
-        ? encoded.substring(5)
-        : capabilities.defaultSingleEndpoint.kind;
-    return _switchDoor(kind, previous);
-  }
-
-  MyPlanXhttpTransportEndpoint _switchDoor(
-    String kind,
-    MyPlanXhttpTransportEndpoint previous,
-  ) {
-    final h3Unavailable =
-        kind == 'direct_tls' &&
-        capabilities.directTlsH3 == false &&
-        previous.effectiveAlpn == 'h3';
-    final nextAlpn = kind == 'direct_reality'
-        ? 'h2'
-        : (previous.locksToH2 || h3Unavailable
-              ? 'auto'
-              : previous.effectiveAlpn);
-    return MyPlanXhttpTransportEndpoint(kind: kind, alpn: nextAlpn);
-  }
 
   Widget _buildAlpnRow(
     BuildContext context, {
@@ -568,7 +520,7 @@ class OrthogonalXhttpTransportSection extends StatelessWidget {
     return ListItem<String>.options(
       key: Key(keyPrefix),
       title: Text(title),
-      options: h2Only ? const ['auto', 'h2'] : kMyPlanXhttpAlpns,
+      options: capabilities.alpnOptions(endpoint.kind),
       value: endpoint.effectiveAlpn,
       textBuilder: (alpn) => h2Only && alpn == 'auto'
           ? (zh ? '自动（H2）' : 'Auto (H2)')
@@ -587,27 +539,7 @@ class OrthogonalXhttpTransportSection extends StatelessWidget {
     final title = zh ? '连接方式' : 'Connection mode';
     final doors = capabilities.availableDownlinkKinds;
 
-    if (!advanced) {
-      final options = <String>[
-        'auto',
-        if (capabilities.hasDirectDoor) 'direct',
-        if (capabilities.hasRelayOption) 'relay',
-      ];
-      return generateSection(
-        items: [
-          ListItem<String>.options(
-            key: const Key('xhttp_transport_preset'),
-            title: Text(title),
-            options: options,
-            value: _simplePresetValue(options),
-            textBuilder: (preset) =>
-                formatMyPlanXhttpPresetLabel(preset, isZh: zh),
-            onChanged: (preset) =>
-                onChanged(MyPlanXhttpTransport.preset(preset)),
-          ),
-        ],
-      );
-    }
+    if (!advanced) return const SizedBox.shrink();
 
     final current = value ?? MyPlanXhttpTransport.preset('auto');
     final presetOptions = <String>[
@@ -621,17 +553,10 @@ class OrthogonalXhttpTransportSection extends StatelessWidget {
         : 'auto';
 
     final splitEnabled = current.isCustom && current.split;
-    final sameDoors = doors
-        .where((kind) => kind == 'direct_tls' || kind == 'cf')
-        .toList();
-    final sameAvailable = capabilities.sameAddress && sameDoors.isNotEmpty;
-    final same = current.isCustom && current.sameAddress;
     final singleEndpoint =
         current.downlink ??
         current.uplink ??
         capabilities.defaultSingleEndpoint;
-    final splitUplink =
-        current.uplink ?? capabilities.defaultSplitUplinkEndpoint;
     final splitDownlink =
         (current.downlink != null && current.downlink!.kind != 'relay_node')
         ? current.downlink!
@@ -639,8 +564,9 @@ class OrthogonalXhttpTransportSection extends StatelessWidget {
               ? current.uplink!
               : capabilities.defaultSingleEndpoint);
 
+    final splitUplink = current.uplink ?? splitDownlink;
     final doorOptions = <String>[
-      if (same) ...sameDoors else ...doors,
+      ...doors,
       if (!doors.contains(singleEndpoint.kind) &&
           singleEndpoint.kind != 'relay_node')
         singleEndpoint.kind,
@@ -686,64 +612,25 @@ class OrthogonalXhttpTransportSection extends StatelessWidget {
           textBuilder: (preset) =>
               formatMyPlanXhttpPresetLabel(preset, isZh: zh),
           onChanged: (preset) {
-            if (preset == 'custom') {
-              final base = capabilities.defaultSingleEndpoint;
-              onChanged(
-                MyPlanXhttpTransport.single(
-                  kind: base.kind,
-                  alpn: base.effectiveAlpn,
-                ),
-              );
-            } else {
-              onChanged(MyPlanXhttpTransport.preset(preset));
-            }
+            draft.remember(value);
+            onChanged(
+              preset == 'custom'
+                  ? draft.custom(capabilities, value)
+                  : MyPlanXhttpTransport.preset(preset),
+            );
           },
         ),
         if (current.isCustom) ...[
-          ListItem<String>.options(
+          ListItem<bool>.options(
             key: const Key('xhttp_transport_connections'),
-            title: Text(zh ? '上下行' : 'Connections'),
-            value: splitEnabled
-                ? 'split'
-                : same
-                ? 'same'
-                : 'shared',
-            options: ['shared', if (sameAvailable) 'same', 'split'],
-            textBuilder: (mode) => switch (mode) {
-              'split' => zh ? '分别配置' : 'Separate routes',
-              'same' =>
-                sameAvailable
-                    ? (zh ? '同址双连接' : 'Same address, two connections')
-                    : (zh ? '同址双连接不可用' : 'Unavailable'),
-              _ => zh ? '共享连接' : 'Shared',
-            },
-            onChanged: (mode) {
-              final base = capabilities.supportsDoorKind(singleEndpoint.kind)
-                  ? singleEndpoint
-                  : capabilities.defaultSingleEndpoint;
-              if (mode == 'split') {
-                if (splitEnabled) return;
-                onChanged(
-                  MyPlanXhttpTransport.split(
-                    uplink: same
-                        ? base
-                        : capabilities.defaultSplitUplinkEndpoint,
-                    downlink: base,
-                  ),
-                );
-                return;
-              }
-              final next = mode == 'same' && !sameDoors.contains(base.kind)
-                  ? MyPlanXhttpTransportEndpoint(kind: sameDoors.first)
-                  : base;
-              onChanged(
-                MyPlanXhttpTransport.single(
-                  kind: next.kind,
-                  alpn: next.effectiveAlpn,
-                  sameAddress: mode == 'same',
-                ),
-              );
-            },
+            title: Text(zh ? '上下行路径' : 'Upload and download'),
+            value: splitEnabled,
+            options: const [false, true],
+            textBuilder: (split) => split
+                ? (zh ? '分别选路' : 'Separate routes')
+                : (zh ? '同一路径' : 'Same route'),
+            onChanged: (split) =>
+                onChanged(draft.setSplit(capabilities, current, split)),
           ),
           if (!splitEnabled) ...[
             ListItem<String>.options(
@@ -754,16 +641,8 @@ class OrthogonalXhttpTransportSection extends StatelessWidget {
               textBuilder: (kind) => capabilities.supportsDoorKind(kind)
                   ? formatMyPlanXhttpDoorLabel(kind, isZh: zh)
                   : '${formatMyPlanXhttpDoorLabel(kind, isZh: zh)} (${zh ? '不可用' : 'Unavailable'})',
-              onChanged: (kind) {
-                final next = _switchDoor(kind, singleEndpoint);
-                onChanged(
-                  MyPlanXhttpTransport.single(
-                    sameAddress: same,
-                    kind: next.kind,
-                    alpn: next.effectiveAlpn,
-                  ),
-                );
-              },
+              onChanged: (kind) =>
+                  onChanged(draft.setDoor(capabilities, current, kind)),
             ),
             _buildAlpnRow(
               context,
@@ -772,14 +651,20 @@ class OrthogonalXhttpTransportSection extends StatelessWidget {
               title: zh ? '传输层' : 'Transport layer',
               endpoint: singleEndpoint,
               compactLabels: false,
-              onAlpnChanged: (alpn) => onChanged(
-                MyPlanXhttpTransport.single(
-                  sameAddress: same,
-                  kind: singleEndpoint.kind,
-                  alpn: alpn,
+              onAlpnChanged: (alpn) => onChanged(draft.setAlpn(current, alpn)),
+            ),
+            if (capabilities.supportsSameAddress(singleEndpoint.kind) ||
+                current.sameAddress)
+              ListItem.toggle(
+                key: const Key('xhttp_transport_same_address'),
+                title: Text(
+                  zh ? '上传和下载分开连接' : 'Separate upload and download connections',
+                ),
+                value: current.sameAddress,
+                onChanged: (enabled) => onChanged(
+                  draft.setSameAddress(capabilities, current, enabled),
                 ),
               ),
-            ),
           ] else ...[
             ListItem<String>.options(
               key: const Key('xhttp_transport_uplink'),
@@ -788,11 +673,13 @@ class OrthogonalXhttpTransportSection extends StatelessWidget {
               value: currentUplinkValue,
               textBuilder: uplinkLabel,
               onChanged: (encoded) {
-                final nextUp = _decodeUplink(encoded, splitUplink);
+                final relay = encoded.startsWith('relay:');
                 onChanged(
-                  MyPlanXhttpTransport.split(
-                    uplink: nextUp,
-                    downlink: splitDownlink,
+                  draft.setDoor(
+                    capabilities,
+                    current,
+                    relay ? 'relay_node' : encoded.substring(5),
+                    relayNodeId: relay ? encoded.substring(6) : '',
                   ),
                 );
               },
@@ -804,12 +691,7 @@ class OrthogonalXhttpTransportSection extends StatelessWidget {
               title: zh ? '上行传输层' : 'Uplink transport',
               endpoint: splitUplink,
               compactLabels: true,
-              onAlpnChanged: (alpn) => onChanged(
-                MyPlanXhttpTransport.split(
-                  uplink: splitUplink.copyWith(alpn: alpn),
-                  downlink: splitDownlink,
-                ),
-              ),
+              onAlpnChanged: (alpn) => onChanged(draft.setAlpn(current, alpn)),
             ),
             ListItem<String>.options(
               key: const Key('xhttp_transport_downlink'),
@@ -819,15 +701,9 @@ class OrthogonalXhttpTransportSection extends StatelessWidget {
               textBuilder: (kind) => capabilities.supportsDoorKind(kind)
                   ? formatMyPlanXhttpDoorLabel(kind, isZh: zh)
                   : '${formatMyPlanXhttpDoorLabel(kind, isZh: zh)} (${zh ? '不可用' : 'Unavailable'})',
-              onChanged: (kind) {
-                final nextDown = _switchDoor(kind, splitDownlink);
-                onChanged(
-                  MyPlanXhttpTransport.split(
-                    uplink: splitUplink,
-                    downlink: nextDown,
-                  ),
-                );
-              },
+              onChanged: (kind) => onChanged(
+                draft.setDoor(capabilities, current, kind, download: true),
+              ),
             ),
             _buildAlpnRow(
               context,
@@ -836,12 +712,8 @@ class OrthogonalXhttpTransportSection extends StatelessWidget {
               title: zh ? '下行传输层' : 'Downlink transport',
               endpoint: splitDownlink,
               compactLabels: true,
-              onAlpnChanged: (alpn) => onChanged(
-                MyPlanXhttpTransport.split(
-                  uplink: splitUplink,
-                  downlink: splitDownlink.copyWith(alpn: alpn),
-                ),
-              ),
+              onAlpnChanged: (alpn) =>
+                  onChanged(draft.setAlpn(current, alpn, download: true)),
             ),
           ],
         ],

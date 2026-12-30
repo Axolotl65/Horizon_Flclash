@@ -163,6 +163,17 @@ class MyPlanNodeXhttpCapabilities {
     _ => false,
   };
 
+  bool supportsSameAddress(String kind) =>
+      sameAddress &&
+      (kind == 'direct_tls' || kind == 'cf') &&
+      supportsDoorKind(kind);
+
+  List<String> alpnOptions(String kind) => switch (kind) {
+    'direct_reality' || 'relay_node' => const ['h2'],
+    'direct_tls' when directTlsH3 == false => const ['auto', 'h2'],
+    _ => kMyPlanXhttpAlpns,
+  };
+
   MyPlanRelayUplinkOption? relayUplinkById(String nodeId) {
     final target = nodeId.trim();
     if (target.isEmpty) return null;
@@ -175,23 +186,6 @@ class MyPlanNodeXhttpCapabilities {
   MyPlanXhttpTransportEndpoint get defaultSingleEndpoint {
     final kind = availableDownlinkKinds.firstOrNull ?? 'direct_tls';
     return MyPlanXhttpTransportEndpoint(kind: kind);
-  }
-
-  MyPlanXhttpTransportEndpoint get defaultSplitUplinkEndpoint {
-    final readyRelay = availableRelayUplinks
-        .where((item) => item.l4Ready && item.nodeId.isNotEmpty)
-        .firstOrNull;
-    final anyRelay = availableRelayUplinks
-        .where((item) => item.nodeId.isNotEmpty)
-        .firstOrNull;
-    final relay = readyRelay ?? anyRelay;
-    if (relay != null) {
-      return MyPlanXhttpTransportEndpoint(
-        kind: 'relay_node',
-        relayNodeId: relay.nodeId,
-      );
-    }
-    return defaultSingleEndpoint;
   }
 
   String? validateXhttpTransport(
@@ -217,12 +211,11 @@ class MyPlanNodeXhttpCapabilities {
                   : 'No relay or Cloudflare option available.');
       case 'custom':
         if (transport.sameAddress &&
-            (!sameAddress ||
-                transport.split ||
+            (transport.split ||
                 transport.downlink != null ||
-                !const ['cf', 'direct_tls'].contains(transport.uplink?.kind))) {
+                !supportsSameAddress(transport.uplink?.kind ?? ''))) {
           return zh
-              ? '当前通道不支持同址双连接'
+              ? '当前路径不支持上传和下载分开连接'
               : 'Same-address connections are unavailable.';
         }
         if (directTlsH3 == false &&
@@ -355,6 +348,142 @@ class MyPlanNodeXhttpCapabilities {
     directDomain,
     _relayUplinkListEq.hash(availableRelayUplinks),
   );
+}
+
+/// One editor session per entry. Only the active transport is serialized.
+class MyPlanXhttpDraft {
+  MyPlanXhttpDraft({required this.isNew});
+
+  final bool isNew;
+  MyPlanXhttpTransport? _single;
+  MyPlanXhttpTransport? _split;
+  bool _lastSplit = false;
+  bool? _sameAddress;
+
+  MyPlanXhttpDraft copy() => MyPlanXhttpDraft(isNew: isNew)
+    .._single = _single
+    .._split = _split
+    .._lastSplit = _lastSplit
+    .._sameAddress = _sameAddress;
+
+  void remember(MyPlanXhttpTransport? current) {
+    if (current == null || !current.isCustom) return;
+    _lastSplit = current.split;
+    if (current.split) {
+      _split = current;
+    } else {
+      _single = current;
+      if (current.uplink?.kind != 'direct_reality') {
+        _sameAddress = current.sameAddress;
+      }
+    }
+  }
+
+  MyPlanXhttpTransport custom(
+    MyPlanNodeXhttpCapabilities caps,
+    MyPlanXhttpTransport? current,
+  ) {
+    if (current != null && current.isCustom) return current;
+    final previous = _lastSplit ? _split : _single;
+    if (previous != null) return previous;
+    final kind = current?.preset == 'relay' && caps.hasCf
+        ? 'cf'
+        : isNew && caps.supportsSameAddress('direct_tls')
+        ? 'direct_tls'
+        : isNew && caps.supportsSameAddress('cf') && current?.preset != 'direct'
+        ? 'cf'
+        : caps.defaultSingleEndpoint.kind;
+    return MyPlanXhttpTransport.single(
+      kind: kind,
+      sameAddress: isNew && caps.supportsSameAddress(kind),
+    );
+  }
+
+  MyPlanXhttpTransport setSplit(
+    MyPlanNodeXhttpCapabilities caps,
+    MyPlanXhttpTransport? current,
+    bool split,
+  ) {
+    final value = custom(caps, current);
+    if (value.split == split) return value;
+    remember(value);
+    final base = value.downlink ?? value.uplink ?? caps.defaultSingleEndpoint;
+    if (split) {
+      return _split ?? MyPlanXhttpTransport.split(uplink: base, downlink: base);
+    }
+    return _single ??
+        MyPlanXhttpTransport.single(
+          kind: base.kind,
+          alpn: base.effectiveAlpn,
+          sameAddress: isNew && caps.supportsSameAddress(base.kind),
+        );
+  }
+
+  MyPlanXhttpTransport setSameAddress(
+    MyPlanNodeXhttpCapabilities caps,
+    MyPlanXhttpTransport? current,
+    bool enabled,
+  ) {
+    final value = custom(caps, current);
+    final endpoint = value.uplink ?? caps.defaultSingleEndpoint;
+    if (value.split || (enabled && !caps.supportsSameAddress(endpoint.kind))) {
+      return value;
+    }
+    return MyPlanXhttpTransport.single(
+      kind: endpoint.kind,
+      alpn: endpoint.effectiveAlpn,
+      sameAddress: enabled,
+    );
+  }
+
+  MyPlanXhttpTransport setDoor(
+    MyPlanNodeXhttpCapabilities caps,
+    MyPlanXhttpTransport? current,
+    String kind, {
+    bool download = false,
+    String relayNodeId = '',
+  }) {
+    final value = custom(caps, current);
+    remember(value);
+    final previous = value.split && download ? value.downlink : value.uplink;
+    final alpn =
+        previous == null ||
+            previous.locksToH2 ||
+            !caps.alpnOptions(kind).contains(previous.effectiveAlpn)
+        ? 'auto'
+        : previous.effectiveAlpn;
+    if (!value.split) {
+      return MyPlanXhttpTransport.single(
+        kind: kind,
+        alpn: alpn,
+        sameAddress: (_sameAddress ?? isNew) && caps.supportsSameAddress(kind),
+      );
+    }
+    final next = MyPlanXhttpTransportEndpoint(
+      kind: kind,
+      alpn: alpn,
+      relayNodeId: relayNodeId,
+    );
+    return value.copyWith(
+      uplink: download ? null : next,
+      downlink: download ? next : null,
+    );
+  }
+
+  MyPlanXhttpTransport setAlpn(
+    MyPlanXhttpTransport? current,
+    String alpn, {
+    bool download = false,
+  }) {
+    if (current == null || !current.isCustom) {
+      throw ArgumentError(
+        'Select a custom XHTTP endpoint before setting ALPN.',
+      );
+    }
+    return current.split && download
+        ? current.copyWith(downlink: current.downlink?.copyWith(alpn: alpn))
+        : current.copyWith(uplink: current.uplink?.copyWith(alpn: alpn));
+  }
 }
 
 class MyPlanXhttpTransportEndpoint {

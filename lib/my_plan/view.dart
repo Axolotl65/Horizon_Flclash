@@ -497,8 +497,8 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     final zh = myPlanRoutingStrings(context).isZh;
     final message = isAdvancedMode
         ? (zh
-              ? '已保存的线路会保留。部分分流将由管理员设置。'
-              : 'Saved routes stay. Some rules will be managed by your administrator.')
+              ? '普通模式的线路与分流跟随管理员设置。'
+              : 'In basic mode, routes follow your administrator’s settings.')
         : (zh
               ? '可设置${_isAndroid ? '应用分流' : '桌面进程规则'}、隐私和多跳线路。普通模式下的托管规则可能改变。'
               : 'Edit ${_isAndroid ? 'app routing' : 'process rules'}, privacy and multi-hop routes. Managed rules may change.');
@@ -677,6 +677,11 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     MyPlanRoutingTree? nextTree,
   ) async {
     if (_isSyncing || _isAddingProfile) return false;
+    if (nextTree != null &&
+        session.grant != null &&
+        !ref.read(horizonAdvancedProvider)) {
+      return false;
+    }
     if (nextTree != null && nextTree.preferencePatch == null) {
       nextTree = nextTree.copyWith(
         preferencePatch: nextTree.preferences!.patch(

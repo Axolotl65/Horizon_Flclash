@@ -374,25 +374,6 @@ class _RouteDots extends CustomPainter {
   bool shouldRepaint(_RouteDots oldDelegate) => color != oldDelegate.color;
 }
 
-class _RouteArrow extends CustomPainter {
-  const _RouteArrow(this.color);
-  final Color color;
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()..color = color;
-    final from = size.centerLeft(Offset.zero);
-    final to = size.centerRight(Offset.zero);
-
-    paint.strokeWidth = 1.2;
-    canvas.drawLine(from, to, paint);
-    canvas.drawLine(to - const Offset(4, 4), to, paint);
-    canvas.drawLine(to - const Offset(4, -4), to, paint);
-  }
-
-  @override
-  bool shouldRepaint(_RouteArrow oldDelegate) => color != oldDelegate.color;
-}
-
 class _ManagedScenes extends StatefulWidget {
   const _ManagedScenes({
     required this.wide,

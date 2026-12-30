@@ -187,6 +187,7 @@ class _MyPlanOutboundProfileSheetState
 
   bool get _isEditing => widget.initialProfile != null && !widget.asCopy;
   final _transports = <String, MyPlanOutboundTransport>{};
+  final _drafts = <String, MyPlanXhttpDraft>{};
   final _xhttpTransports = <String, MyPlanXhttpTransport?>{};
 
   MyPlanRoutingTreeNodeOption? get _entryOption => _entryKind == 'managed'
@@ -748,11 +749,15 @@ class _MyPlanOutboundProfileSheetState
             ],
           ),
         if (option?.xhttpCapabilities case final caps?
-            when caps.hasAnyXhttpDoor) ...[
+            when widget.advanced && caps.hasAnyXhttpDoor) ...[
           const SizedBox(height: 16),
           OrthogonalXhttpTransportSection(
             key: ValueKey('xhttp_caps_$_entryId'),
             capabilities: caps,
+            draft: _drafts.putIfAbsent(
+              _entryId,
+              () => MyPlanXhttpDraft(isNew: _xhttpTransport?.isCustom != true),
+            ),
             advanced: widget.advanced,
             value: _xhttpTransport,
             onChanged: (value) => setState(() {
@@ -760,7 +765,7 @@ class _MyPlanOutboundProfileSheetState
               _error = null;
             }),
           ),
-        ] else if (option != null && option.entryPlans != null) ...[
+        ] else if (widget.advanced && option != null && option.entryPlans != null) ...[
           const SizedBox(height: 16),
           OutboundTransportSection(
             key: ValueKey(_entryId),

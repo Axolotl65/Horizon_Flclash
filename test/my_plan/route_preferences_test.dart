@@ -176,6 +176,14 @@ Future<void> capture(WidgetTester tester, String name) async {
 }
 
 void main() {
+  Future<void> press(WidgetTester tester, String key) async {
+    final button = find.byKey(Key(key));
+    await Scrollable.ensureVisible(tester.element(button), alignment: .45);
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+  }
+
   test('scene, direction and policy revision determine eligibility', () {
     final prefs = tree.preferences!;
     expect(prefs.permits('Default', 'entry', 'reserve'), isTrue);
@@ -600,6 +608,19 @@ void main() {
         expect(find.text('纯出口节点'), findsOneWidget);
         await capture(tester, 'home-$width');
       }
+      Future<void> revealRoute(String key) async {
+        final target = find.byKey(Key(key));
+        await Scrollable.ensureVisible(tester.element(target), alignment: .45);
+        await tester.pump();
+      }
+
+      Future<void> tapRoute(String key) async {
+        await revealRoute(key);
+        await tester.tap(find.byKey(Key(key)));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+
       await tester.tap(find.byKey(const Key('dashboard_scene_Default')));
       expect(container.read(shownPageLabelProvider), PageLabel.myPlan);
       for (final width in [1320, 820, 390]) {
@@ -620,20 +641,15 @@ void main() {
           greaterThanOrEqualTo(12),
         );
         expect(find.byKey(const Key('my_plan_sync_action')), findsOneWidget);
-        await tester.tap(find.byKey(const Key('part_entry')));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
+        await tapRoute('part_entry');
         await capture(tester, 'entry-$width');
-        await tester.tap(find.byKey(const Key('part_exit')));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
+        await tapRoute('part_exit');
         await capture(tester, 'exit-$width');
         expect(find.byKey(const Key('pick_exit_managed_home')), findsOneWidget);
         expect(find.byKey(const Key('routing_save')), findsNothing);
-        await tester.tap(find.byKey(const Key('pick_exit_managed_ph')));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
+        await tapRoute('pick_exit_managed_ph');
         final save = find.byKey(const Key('routing_save'));
+        await revealRoute('routing_save');
         expect(save.hitTestable(), findsOneWidget);
         expect(
           tester.getTopLeft(find.byKey(const Key('part_exit'))).dy -
@@ -653,7 +669,8 @@ void main() {
         await capture(tester, 'footer-$width');
         scroll.jumpTo(0);
         await tester.pump();
-        await tester.tap(find.byKey(const Key('routing_undo')));
+        await tapRoute('routing_undo');
+        scroll.jumpTo(0);
         await tester.pump();
         expect(tester.takeException(), isNull);
       }
@@ -673,6 +690,8 @@ void main() {
             ?.scene,
         'Media',
       );
+      expect(find.byKey(const Key('pick_exit_managed_home')), findsNothing);
+      await tapRoute('part_exit');
       expect(find.byKey(const Key('pick_exit_managed_home')), findsOneWidget);
       await capture(tester, 'scene-390-dark');
       await render(const ConnectHome());
@@ -744,10 +763,15 @@ void main() {
               padding: const EdgeInsets.fromLTRB(16, 80, 16, 16),
               children: [
                 MyPlanRoutingTreeSection(
-                  tree: tree,
+                  tree: MyPlanRoutingTree(
+                    devicePlanVersion: 7,
+                    nodeOptions: tree.nodeOptions,
+                    preferences: tree.preferences,
+                  ),
+                  onOpenWeb: () {},
                   nodes: const [],
                   draft: draft,
-                  isAdvancedMode: false,
+                  isAdvancedMode: true,
                   onSaveTree: (_) async => true,
                   cfShortcut: const CfShortcut(
                     profile: profile,
@@ -765,23 +789,20 @@ void main() {
     expect(find.byKey(const Key('reject')), findsOneWidget);
     expect(find.byKey(const Key('direct')), findsOneWidget);
     expect(find.byKey(const Key('pick_entry_auto_')), findsNothing);
-    await tester.tap(find.text('切换场景'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('scene_DNS')));
+    await press(tester, 'scene_DNS');
     await tester.pumpAndSettle();
     expect(find.text('192.0.2.1'), findsOneWidget);
     Navigator.of(tester.element(find.text('192.0.2.1'))).pop();
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('scene_CN-Direct')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('选择来源和去向'));
+    await press(tester, 'scene_CN-Direct');
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('reject')), findsNothing);
-    expect(find.byKey(const Key('inherit_default')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('inherit_default')));
-    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('route_proxy')), findsOneWidget);
+    await press(tester, 'direct');
+    expect(draft.edits['CN-Direct']?['action'], 'direct');
+    await press(tester, 'route_proxy');
     expect(draft.edits['CN-Direct']?['source'], 'default');
-    expect(find.byKey(const Key('overview_cf')), findsNothing);
+
     await capture(tester, 'cf-390');
   });
 
@@ -865,8 +886,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       if (!advanced) {
-        await tester.tap(find.text('切换场景'));
-        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('routing_inherited')), findsOneWidget);
+        expect(find.byKey(const Key('routing_view_switch')), findsNothing);
         expect(find.byKey(const Key('scene_Final')), findsNothing);
         expect(find.text('漏网之鱼'), findsNothing);
         continue;
@@ -888,7 +909,8 @@ void main() {
         await tester.tap(find.byKey(const Key('route_reset')));
         await tester.pumpAndSettle();
         expect(draft.edits, isEmpty);
-        await tester.tap(find.byKey(const Key('pick_exit_managed_home')));
+        await press(tester, 'part_exit');
+        await press(tester, 'pick_exit_managed_home');
         await tester.pumpAndSettle();
         expect(draft.edits.keys, ['Final']);
         expect(draft.edits['Final']?['exit']['id'], 'home');
@@ -1003,9 +1025,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     final save = find.byKey(const Key('routing_save'));
-    final entry = find.byKey(const Key('pick_entry_managed_reserve'));
-    await tester.tap(entry);
-    await tester.pumpAndSettle();
+    await press(tester, 'part_entry');
+    await press(tester, 'pick_entry_managed_reserve');
     expect(draft.edits['Default']!['entry']['id'], 'reserve');
     expect(draft.edits['Default']!['access'], {'protocol': 'auto'});
     expect(draft.edits['Default']!['exit']['id'], 'home');
@@ -1030,7 +1051,7 @@ void main() {
     expect(editorHeight(), closeTo(start, 1));
     expect(tester.getBottomLeft(save).dy, lessThanOrEqualTo(680));
     expect(
-      tester.getTopLeft(entry).dy,
+      tester.getTopLeft(find.byKey(const Key('pick_entry_managed_reserve'))).dy,
       greaterThan(tester.getBottomLeft(find.text('Horizon').first).dy),
     );
     await capture(tester, 'horizon-scenes');
@@ -1145,6 +1166,7 @@ x-horizon-routes:
       );
       await tester.pumpAndSettle();
       expect(find.text('东京'), findsOneWidget);
+      await press(tester, 'part_exit');
       expect(find.text('自动入口'), findsOneWidget);
       expect(find.text('212 ms'), findsOneWidget);
       expect(find.text('复测'), findsOneWidget);
@@ -1314,6 +1336,7 @@ x-horizon-routes:
       }
 
       await render(7);
+      await tap('part_exit');
       await tap('pick_exit_managed_home');
       await tap('routing_save');
       expect(saved?.devicePlanVersion, 7);
@@ -1399,11 +1422,15 @@ x-horizon-routes:
       if (basic) {
         expect(find.byKey(const Key('part_entry')), findsNothing);
         expect(find.byKey(const Key('pick_exit_managed_home')), findsNothing);
-        expect(find.text('东京'), findsNothing);
-        await tester.tap(find.byKey(const Key('route_details')));
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('pick_exit_managed_home')));
-        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('routing_inherited')), findsOneWidget);
+        expect(find.byKey(const Key('route_details')), findsNothing);
+        expect(draft.edits, isEmpty);
+        await capture(tester, 'compose-basic');
+        continue;
+      }
+      if (width == 390) {
+        await press(tester, 'part_exit');
+        await press(tester, 'pick_exit_managed_home');
       }
       expect(find.text('应急'), findsNothing);
       expect(draft.edits.keys, ['Media']);
@@ -1417,8 +1444,7 @@ x-horizon-routes:
         await capture(tester, basic ? 'compose-basic' : 'fl-$width');
       }
       if (width == 390) {
-        await tester.tap(find.byKey(const Key('route_backups')));
-        await tester.pumpAndSettle();
+        await press(tester, 'route_backups');
         final fallback = find.byKey(const Key('fallback_managed_sg'));
         await tester.ensureVisible(fallback);
         await tester.pumpAndSettle();
@@ -1429,41 +1455,42 @@ x-horizon-routes:
         ]);
         await tester.tap(fallback);
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('route_backups')));
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('part_entry')));
-        await tester.pumpAndSettle();
+        await press(tester, 'route_backups');
+        await press(tester, 'part_entry');
         expect(find.byKey(const Key('pick_exit_managed_home')), findsNothing);
         expect(
           find.byKey(const Key('pick_entry_managed_entry')),
           findsOneWidget,
         );
-        await tester.tap(find.byKey(const Key('part_access')));
+        await press(tester, 'route_compare_access');
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('pick_access_auto_')), findsOneWidget);
-        await tester.tap(find.byKey(const Key('route_choose_scene')));
-        await tester.pumpAndSettle();
+        await press(tester, 'route_choose_scene');
         await tester.enterText(find.byType(EditableText), 'media');
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('scene_Default')), findsNothing);
         await tester.tap(find.byKey(const Key('scene_Media')));
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('route_search')), findsNothing);
+        await tester.ensureVisible(find.text('列表'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('列表'));
         await tester.pumpAndSettle();
         await capture(tester, 'fl-list-390');
-        await tester.tap(find.byKey(const Key('part_exit')));
-        await tester.pumpAndSettle();
+        await press(tester, 'part_exit');
         await tester.tap(find.text('新加坡').last);
         await tester.pumpAndSettle();
         expect(draft.edits['Media']!['exit']['id'], 'sg');
         await tester.tap(find.text('导图'));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('pick_exit_managed_home')));
+        await press(tester, 'part_exit');
+        await press(tester, 'pick_exit_managed_home');
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('pick_exit_managed_home')), findsOneWidget);
       }
     }
+    await tester.ensureVisible(find.text('列表'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('列表'));
     await tester.pumpAndSettle();
     await capture(tester, 'fl-list');
