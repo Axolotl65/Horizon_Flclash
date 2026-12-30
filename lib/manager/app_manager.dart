@@ -4,6 +4,8 @@ import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/system_dns.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/my_plan/account_menu.dart';
+import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/providers/mitm.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
@@ -160,10 +162,13 @@ class _Sidebar extends ConsumerWidget {
       appSettingProvider.select((state) => state.sidebarExpanded),
     );
     final version = ref.watch(versionProvider);
-    return NavigationSidebar(
+    final sidebar = NavigationSidebar(
       destinations: [
         for (final item in items)
-          SidebarDestination(glyph: item.glyph, label: item.label.label),
+          SidebarDestination(
+            glyph: item.glyph,
+            label: horizonPageTitle(context, ref, item.label),
+          ),
       ],
       selectedIndex: currentIndex,
       expanded: canExpand && sidebarExpanded,
@@ -182,6 +187,18 @@ class _Sidebar extends ConsumerWidget {
         isMacOS: system.isMacOS,
         version: version,
       ),
+    );
+    if (!ref.watch(horizonWorkspaceProvider)) return sidebar;
+    return Stack(
+      children: [
+        Padding(padding: const EdgeInsets.only(bottom: 64), child: sidebar),
+        const PositionedDirectional(
+          start: 0,
+          end: 0,
+          bottom: 10,
+          child: HorizonAccountButton(sidebar: true),
+        ),
+      ],
     );
   }
 }

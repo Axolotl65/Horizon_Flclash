@@ -17,6 +17,9 @@ extension PageLabelL10n on PageLabel {
       PageLabel.resources => appLocalizations.resources,
       PageLabel.dns => appLocalizations.dnsQueries,
       PageLabel.myPlan => 'Horizon',
+      PageLabel.horizonRoutes =>
+        appLocalizations.localeName.startsWith('zh') ? '线路与分流' : 'Routing',
+      PageLabel.horizonSettings => appLocalizations.settings,
     };
   }
 }

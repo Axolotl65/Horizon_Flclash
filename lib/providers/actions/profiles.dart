@@ -1,5 +1,18 @@
 part of '../action.dart';
 
+// Automatic recovery must never activate a hidden subscription.
+Profile? _ordinaryProfileFallback(Ref ref, List<Profile> profiles) {
+  final safeMode = ref.read(safeModeProvider);
+  for (final profile in profiles) {
+    if (safeMode ||
+        ref.read(horizonOwnershipProvider(profile)) ==
+            HorizonOwnership.ordinary) {
+      return profile;
+    }
+  }
+  return null;
+}
+
 @Riverpod(keepAlive: true)
 class ProfilesAction extends _$ProfilesAction {
   CoreController get _core => ref.read(coreHandlerProvider);
@@ -42,12 +55,12 @@ class ProfilesAction extends _$ProfilesAction {
     await clearEffect(id);
     final currentProfileId = ref.read(currentProfileIdProvider);
     if (currentProfileId == id) {
-      final profiles = ref.read(profilesProvider);
-      if (profiles.isNotEmpty) {
-        final updateId = profiles.first.id;
-        ref.read(currentProfileIdProvider.notifier).value = updateId;
-      } else {
-        ref.read(currentProfileIdProvider.notifier).value = null;
+      final fallback = _ordinaryProfileFallback(
+        ref,
+        ref.read(profilesProvider),
+      );
+      ref.read(currentProfileIdProvider.notifier).value = fallback?.id;
+      if (fallback == null) {
         unawaited(ref.read(setupActionProvider.notifier).setRunning(false));
       }
     }
@@ -226,7 +239,9 @@ class ProfilesAction extends _$ProfilesAction {
     if (platformFile == null) return;
     final bytes = await platformFile.readBytes();
     globalState.navigatorKey.currentState?.popUntil((route) => route.isFirst);
-    ref.read(currentPageLabelProvider.notifier).toProfiles();
+    if (!ref.read(horizonWorkspaceProvider)) {
+      ref.read(currentPageLabelProvider.notifier).toProfiles();
+    }
     final profile = await globalState.loadingRun(
       tag: LoadingTag.profiles,
       () => _withAgeSecretKey(

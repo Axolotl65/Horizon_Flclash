@@ -171,6 +171,30 @@ final class ConnectAccess {
     return response;
   }
 
+  Future<int> switchDeviceMode({
+    required String mode,
+    required int version,
+  }) async {
+    if ((mode != 'basic' && mode != 'advanced') || version <= 0) {
+      throw const ConnectException('invalid_request');
+    }
+    final sent = await _current();
+    try {
+      final next = await client.switchDeviceMode(
+        sent,
+        mode: mode,
+        version: version,
+      );
+      if (_closed) throw const ConnectException('revoked');
+      return next;
+    } on ConnectException catch (error) {
+      if (error.code == 'unauthorized' && identical(sent, _tokens)) {
+        await closeLocal();
+      }
+      rethrow;
+    }
+  }
+
   Future<bool> report(String status, String revision) async {
     if (!_tokens.capabilities.contains('receipts')) return false;
     ConnectTokens? sent;

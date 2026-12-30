@@ -6,7 +6,6 @@ import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/features/form/form.dart';
-import 'package:fl_clash/l10n/l10n.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
@@ -15,6 +14,10 @@ import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/widgets.dart';
 
+import 'package:fl_clash/views/tools.dart' show BasicSettings;
+import 'account_menu.dart';
+import 'connect_protocol.dart';
+import 'subscription_switch.dart';
 import 'api.dart';
 import 'cf_auto_selection.dart';
 import 'cf_optimizer.dart';
@@ -47,11 +50,20 @@ import 'subscription_sync.dart';
 import 'subscription_status.dart';
 import 'traffic_breakdown_sheet.dart';
 
+part 'workspace_sections.dart';
+part 'workspace_actions.dart';
+
 class MyPlanView extends ConsumerStatefulWidget {
+  final PageLabel? section;
   final bool? isDesktopOverride;
   final bool? isAndroidOverride;
 
-  const MyPlanView({super.key, this.isDesktopOverride, this.isAndroidOverride});
+  const MyPlanView({
+    super.key,
+    this.section,
+    this.isDesktopOverride,
+    this.isAndroidOverride,
+  });
 
   @override
   ConsumerState<MyPlanView> createState() => _MyPlanViewState();
@@ -75,21 +87,41 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
   @override
   void initState() {
     super.initState();
-    ref.listenManual(planRouteFocusProvider, (_, target) {
-      if (target == null) return;
-      setState(() {
-        _activeTab = MyPlanTab.routing;
-        _routingDraft
-          ..scene = target.scene
-          ..expanded =
-              target.part ?? (target.scene == 'Default' ? 'entry' : 'exit');
-      });
-    }, fireImmediately: true);
+    if (widget.section == PageLabel.horizonSettings) {
+      _activeTab = MyPlanTab.device;
+      return;
+    }
+    if (widget.section == PageLabel.horizonRoutes) {
+      _routingDraft = ref.read(workspaceDraftProvider);
+    }
+    if (widget.section != PageLabel.myPlan) {
+      ref.listenManual(planRouteFocusProvider, (_, target) {
+        if (target == null) return;
+        setState(() {
+          _activeTab = MyPlanTab.routing;
+          _routingDraft
+            ..scene = target.scene
+            ..expanded =
+                target.part ?? (target.scene == 'Default' ? 'entry' : 'exit');
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && ref.read(planRouteFocusProvider) == target) {
+            ref.read(planRouteFocusProvider.notifier).select(null);
+          }
+        });
+      }, fireImmediately: true);
+    }
     WidgetsBinding.instance.addObserver(this);
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (widget.section != null &&
+        ref.read(shownPageLabelProvider) != widget.section &&
+        !(widget.section == PageLabel.myPlan &&
+            ref.read(shownPageLabelProvider) != PageLabel.horizonRoutes)) {
+      return;
+    }
     if (state == AppLifecycleState.detached && mounted) {
       unawaited(
         wipeUntrustedMyPlanProfilesWithContainer(
@@ -282,6 +314,13 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
 
   bool _activeSession(MyPlanSession session) =>
       mounted && ref.read(myPlanSessionProvider) == session;
+
+  void _accountStatus({bool busy = false, String? error}) {
+    setState(() {
+      _isSyncing = busy;
+      _syncError = error;
+    });
+  }
 
   Future<void> _syncAll(MyPlanSession session, Uri? subscriptionUrl) async {
     if (_isSyncing || _isAddingProfile) return;
@@ -773,7 +812,9 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         _hydratedProfilesSessionKey = null;
         _activeTab = MyPlanTab.routing;
       }
-      if (next != null && next != previous) {
+      if (next != null &&
+          next != previous &&
+          (widget.section == null || widget.section == PageLabel.myPlan)) {
         unawaited(
           _exitPreviousTrial(ProviderScope.containerOf(context, listen: false)),
         );
@@ -799,7 +840,47 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         _isSyncing || (dashboard?.isLoading == true && !dashboard!.hasValue);
     final subscriptionUrl = dashboard?.value?.mihomoSubscriptionUrl;
     final background = SurfaceLevel.page.colorOf(context.colorScheme);
-    if (session != null &&
+    final section = widget.section;
+    final workspace = section != null && ref.watch(horizonWorkspaceProvider);
+    final advanced = workspace && ref.watch(horizonAdvancedProvider);
+    final allowOther =
+        workspace &&
+        section == PageLabel.myPlan &&
+        ref.watch(activeTrialProvider).value == null;
+    if (workspace && section == PageLabel.horizonRoutes) {
+      _routingDraft = ref.watch(workspaceDraftProvider);
+    }
+    if (workspace && section == PageLabel.myPlan && session != null) {
+      final action = ref.watch(accountCommandProvider);
+      if (action != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!_activeSession(session) ||
+              ref.read(accountCommandProvider) != action) {
+            return;
+          }
+          ref.read(accountCommandProvider.notifier).send(null);
+          unawaited(_performAccountAction(action, session));
+        });
+      }
+    }
+    if (workspace && section == PageLabel.horizonSettings && !advanced) {
+      return Scaffold(
+        title: localizations.settings,
+        body: Builder(
+          builder: (body) => ListView(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              body.contentTopPadding,
+              16,
+              80 + body.bottomInset,
+            ),
+            children: const [BasicSettings()],
+          ),
+        ),
+      );
+    }
+    if (section == null &&
+        session != null &&
         session.grant != null &&
         dashboard?.hasValue == true &&
         !dashboard!.hasError &&
@@ -828,8 +909,21 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     return Scaffold(
       backgroundColor: background,
       isLoading: isLoading,
-      title: myPlanL10n.myPlan,
-      iconActions: session == null
+      title: workspace
+          ? horizonPageTitle(context, ref, section)
+          : myPlanL10n.myPlan,
+      actions: workspace
+          ? [
+              if (advanced &&
+                  section == PageLabel.myPlan &&
+                  !ref.watch(isMobileViewProvider))
+                const HorizonAddSubscriptionButton(),
+              if (ref.watch(isMobileViewProvider) &&
+                  section == PageLabel.myPlan)
+                const HorizonAccountButton(),
+            ]
+          : null,
+      iconActions: session == null || workspace
           ? const []
           : [
               IconButtonData(
@@ -883,91 +977,34 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
                 ),
                 children: [_buildPlan(session, value)],
               ),
-              error: (_, _) => _buildLoadError(session, localizations),
+              error: (_, _) {
+                final error = MyPlanLoadErrorView(
+                  onRetry: () =>
+                      ref.invalidate(myPlanDashboardProvider(session)),
+                  onSignOut: _signOut,
+                );
+                if (!allowOther) return error;
+                return Column(
+                  children: [
+                    Expanded(child: error),
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        16,
+                        0,
+                        16,
+                        16 + bodyContext.bottomInset,
+                      ),
+                      child: const HorizonOtherSubscriptionsRow(),
+                    ),
+                  ],
+                );
+              },
               loading: () => const SizedBox.shrink(),
             );
           },
         ),
       ),
     );
-  }
-
-  Profile? _findMatchedProfileFrom(
-    List<Profile> profiles,
-    Uri? subscriptionUrl,
-  ) {
-    if (subscriptionUrl == null) return null;
-    final targetUrl = subscriptionUrl.toString();
-    for (final item in profiles) {
-      if (item.type == ProfileType.url && item.url == targetUrl) {
-        return item;
-      }
-    }
-    return null;
-  }
-
-  Profile? _findMatchedProfile(Uri? subscriptionUrl) {
-    return _findMatchedProfileFrom(
-      ref.watch(profilesProvider),
-      subscriptionUrl,
-    );
-  }
-
-  String _chainSubtitle(MyPlanClientChain chain, List<MyPlanNodePlans> nodes) {
-    String nameOf(String id) {
-      for (final node in nodes) {
-        if (node.nodeId == id) return node.nodeName;
-      }
-      return id;
-    }
-
-    return '${nameOf(chain.entryNodeId)} → ${nameOf(chain.exitNodeId)}';
-  }
-
-  void _hydrateAdvancedProfilesIfNeeded(
-    MyPlanProfileListResult result,
-    List<MyPlanNodeSummary> nodes,
-  ) {
-    final profiles = result.profiles;
-    if (profiles.isEmpty) {
-      return;
-    }
-    final activeSlug = ref
-        .read(myPlanPortSettingsProvider)
-        .localRouting
-        .activeProfileSlug;
-    MyPlanRoutingProfile? resolvedActive;
-    if (activeSlug != null) {
-      for (final profile in profiles) {
-        if (profile.slug == activeSlug) {
-          resolvedActive = profile;
-          break;
-        }
-      }
-    }
-    if (resolvedActive == null) {
-      for (final profile in profiles) {
-        if (profile.isDefault) {
-          resolvedActive = profile;
-          break;
-        }
-      }
-    }
-    resolvedActive ??= profiles.first;
-    final names = <String, String>{
-      for (final node in nodes)
-        node.nodeId: node.countryEmoji.isEmpty
-            ? node.name
-            : '${node.countryEmoji} ${node.name}',
-    };
-    ref.read(myPlanPortSettingsProvider.notifier).update((state) {
-      return state.copyWith(
-        localRouting: state.localRouting.withActiveProfile(
-          resolvedActive!,
-          nodeDisplayNames: names,
-        ),
-      );
-    });
   }
 
   MyPlanTab _visibleTab(bool advanced, bool connected) {
@@ -1025,7 +1062,12 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         privacyScheduleFor(session, smartRouting, applied: applied).notifier,
       );
     }
-    final effectiveTab = _visibleTab(isAdvancedMode, connected);
+    final section = connected ? widget.section : null;
+    final subscriptions = section == PageLabel.myPlan;
+    final effectiveTab =
+        section == PageLabel.horizonSettings && _activeTab != MyPlanTab.privacy
+        ? MyPlanTab.device
+        : _visibleTab(isAdvancedMode, connected);
     final chain = connected
         ? null
         : ref.watch(myPlanClientChainProvider(session)).value;
@@ -1099,73 +1141,95 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         if (node.role == 'edge' && node.canActAsEntry) node,
     ];
 
-    final tabs = _tabs(isAdvancedMode, connected);
+    final tabs = switch (section) {
+      PageLabel.horizonRoutes => const SizedBox.shrink(),
+      PageLabel.horizonSettings => Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: SizedBox(
+          width: 190,
+          child: SegmentedControl<MyPlanTab>(
+            segments: [
+              (MyPlanTab.device, routingStrings.isZh ? '本机' : 'Device'),
+              (MyPlanTab.privacy, routingStrings.isZh ? '隐私' : 'Privacy'),
+            ],
+            value: effectiveTab,
+            onChanged: (tab) => setState(() => _activeTab = tab),
+          ),
+        ),
+      ),
+      _ => _tabs(isAdvancedMode, connected),
+    };
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1120),
+        constraints: BoxConstraints(maxWidth: subscriptions ? 780 : 1120),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            MyPlanSummaryHeader(
-              key: ValueKey(session),
-              session: session,
-              dashboard: dashboard,
-              isAdvancedMode: isAdvancedMode,
-              isSyncing: _isSyncing,
-              isAddingProfile: _isAddingProfile,
-              hasMatchedProfile: matchedProfile != null,
-              subscriptionStatus:
-                  subscriptionUrl == null ||
-                      hasRecovery ||
-                      matchedProfile == null ||
-                      integrityReport?.hasIssue == true
-                  ? null
-                  : MyPlanSubscriptionStatus(
-                      inline: true,
-                      session: session,
-                      profile: matchedProfile,
-                      report: integrityReport,
-                      tree: routingTree,
-                      advanced: isAdvancedMode,
-                    ),
-              subscriptionUrl: hasRecovery || integrityReport?.hasIssue == true
-                  ? null
-                  : subscriptionUrl,
-              onOpenNodes: () => showFormSheet<void>(
-                context: context,
-                builder: (_) => MyPlanNodesSheet(nodes: dashboard.nodes),
-              ),
-              onOpenTrafficBreakdown: () => showFormSheet<void>(
-                context: context,
-                builder: (_) => MyPlanTrafficBreakdownSheet(
-                  session: session,
-                  usage: dashboard.usage,
-                  plan: session.plan,
-                  nodes: dashboard.nodes,
-                ),
-              ),
-              onToggleWorkspaceMode: trialActive || connected
-                  ? null
-                  : () => unawaited(
-                      _handleWorkspaceModeSettingTap(
+            if (section == null || subscriptions)
+              MyPlanSummaryHeader(
+                embedded: subscriptions,
+                key: ValueKey(session),
+                session: session,
+                dashboard: dashboard,
+                isAdvancedMode: isAdvancedMode,
+                isSyncing: _isSyncing,
+                isAddingProfile: _isAddingProfile,
+                hasMatchedProfile: matchedProfile != null,
+                subscriptionStatus:
+                    subscriptionUrl == null ||
+                        hasRecovery ||
+                        matchedProfile == null ||
+                        integrityReport?.hasIssue == true
+                    ? null
+                    : MyPlanSubscriptionStatus(
+                        inline: true,
                         session: session,
-                        isAdvancedMode: isAdvancedMode,
-                        matchedProfile: matchedProfile,
+                        profile: matchedProfile,
+                        report: integrityReport,
+                        tree: routingTree,
+                        advanced: isAdvancedMode,
                       ),
-                    ),
-              onAddOrSyncProfile: subscriptionUrl == null || busy
-                  ? null
-                  : () => unawaited(
-                      _addSubscriptionProfile(
-                        subscriptionUrl,
-                        remoteUpdatedAt: routingTree?.updatedAt,
+                subscriptionUrl:
+                    hasRecovery || integrityReport?.hasIssue == true
+                    ? null
+                    : subscriptionUrl,
+                onOpenNodes: () => showFormSheet<void>(
+                  context: context,
+                  builder: (_) => MyPlanNodesSheet(nodes: dashboard.nodes),
+                ),
+                onOpenTrafficBreakdown: () => showFormSheet<void>(
+                  context: context,
+                  builder: (_) => MyPlanTrafficBreakdownSheet(
+                    session: session,
+                    usage: dashboard.usage,
+                    plan: session.plan,
+                    nodes: dashboard.nodes,
+                  ),
+                ),
+                onToggleWorkspaceMode: trialActive || connected
+                    ? null
+                    : () => unawaited(
+                        _handleWorkspaceModeSettingTap(
+                          session: session,
+                          isAdvancedMode: isAdvancedMode,
+                          matchedProfile: matchedProfile,
+                        ),
                       ),
-                    ),
-              onRefresh: connected && !trialActive && !busy
-                  ? () => unawaited(_syncAll(session, subscriptionUrl))
-                  : null,
-              onSignOut: _signOut,
-            ),
+                onAddOrSyncProfile: subscriptionUrl == null || busy
+                    ? null
+                    : subscriptions && matchedProfile != null
+                    ? () => unawaited(_syncAll(session, subscriptionUrl))
+                    : () => unawaited(
+                        _addSubscriptionProfile(
+                          subscriptionUrl,
+                          remoteUpdatedAt: routingTree?.updatedAt,
+                        ),
+                      ),
+                onRefresh: connected && !trialActive && !busy
+                    ? () => unawaited(_syncAll(session, subscriptionUrl))
+                    : null,
+                onSignOut: _signOut,
+              ),
             ErrorBanner(message: _syncError),
             MyPlanVpnAccessConflictBanner(visible: accessControlEnabled),
             DeploymentTrialWidget(
@@ -1230,8 +1294,15 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
                 isZh: routingStrings.isZh,
               ),
             ],
-            if (!trialActive) ...[
+            if (!trialActive && subscriptions) ...[
               const SizedBox(height: 16),
+              _subscriptionLinks(session, isAdvancedMode, routingStrings.isZh),
+              HorizonOtherSubscriptionsRow(
+                showAdd: isAdvancedMode && ref.watch(isMobileViewProvider),
+              ),
+            ],
+            if (!trialActive && !subscriptions) ...[
+              if (section == null) const SizedBox(height: 16),
               if (effectiveTab != MyPlanTab.routing ||
                   needsCheck ||
                   routingTree == null) ...[
@@ -1320,518 +1391,6 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     );
   }
 
-  Widget _buildRoutingTab({
-    required Widget? cfShortcut,
-    required Widget tabs,
-    required MyPlanSession session,
-    required MyPlanDashboard dashboard,
-    required AsyncValue<MyPlanRoutingTree> routingTreeAsync,
-    required AsyncValue<List<MyPlanExternalNode>> externalNodesAsync,
-    required bool isAdvancedMode,
-    required Profile? matchedProfile,
-  }) {
-    final tree = routingTreeAsync.value;
-    Future<bool> saveRoutes(MyPlanRoutingTree nextTree) async {
-      final sync = _routingSync;
-      final ok = await _saveRoutingTree(session, nextTree);
-      return ok &&
-          sync.result != MyPlanRoutingResult.unknown &&
-          sync.result != MyPlanRoutingResult.different;
-    }
-
-    if (session.grant != null) {
-      final zh = myPlanRoutingStrings(context).isZh;
-      if (tree == null) {
-        return routingTreeAsync.hasError
-            ? DecorationListItem(
-                title: Text(zh ? '暂时无法加载线路' : 'Could not load routes'),
-                trailing: TonalButton(
-                  label: context.appLocalizations.retry,
-                  onPressed: () =>
-                      ref.invalidate(myPlanRoutingTreeProvider(session)),
-                ),
-              )
-            : const LinearProgressIndicator();
-      }
-      return MyPlanRoutingTreeSection(
-        key: ObjectKey(_routingDraft),
-        navigation: tabs,
-        cfShortcut: cfShortcut,
-        draft: _routingDraft,
-        tree: tree,
-        nodes: dashboard.nodes,
-        isAdvancedMode: isAdvancedMode,
-        onOpenWeb: () async {
-          final url = session.server.resolve('/app/workspace/routing/policies');
-          if (!await launchUrl(url, mode: LaunchMode.externalApplication)) {
-            dialogs.showBanner(
-              zh ? '无法打开网页' : 'Could not open browser',
-              level: BannerLevel.warning,
-            );
-          }
-        },
-        onSaveTree: saveRoutes,
-      );
-    }
-    if (tree != null) {
-      final fetchedExt = externalNodesAsync.value;
-      final resolvedExternalNodes =
-          (fetchedExt != null &&
-              (_externalNodesMutated || fetchedExt.isNotEmpty))
-          ? fetchedExt
-          : tree.externalNodes;
-      return MyPlanRoutingTreeSection(
-        key: ObjectKey(_routingDraft),
-        navigation: tabs,
-        cfShortcut: cfShortcut,
-        draft: _routingDraft,
-        tree: tree,
-        nodes: dashboard.nodes,
-        externalNodes: resolvedExternalNodes,
-        isAdvancedMode: isAdvancedMode,
-        onSaveTree: saveRoutes,
-        onCreateExternalNode: (input) => ref
-            .read(myPlanRepositoryProvider)
-            .createExternalNode(session, input),
-        onUpdateExternalNode: (id, input) => ref
-            .read(myPlanRepositoryProvider)
-            .updateExternalNode(session, id, input),
-        onDeleteExternalNode: (id) =>
-            ref.read(myPlanRepositoryProvider).deleteExternalNode(session, id),
-        onExternalNodesMutated: () {
-          _externalNodesMutated = true;
-          ref.invalidate(myPlanExternalNodesProvider(session));
-          ref.invalidate(myPlanRoutingTreeProvider(session));
-          unawaited(_syncMatchedProfile(session, matchedProfile));
-        },
-      );
-    }
-    return _centeredSingleColumn(
-      generateSection(
-        items: [
-          if (routingTreeAsync.isLoading)
-            DecorationListItem(
-              title: Text(
-                myPlanRoutingStrings(context).isZh
-                    ? '正在加载线路'
-                    : 'Loading routes',
-              ),
-              subtitle: const Padding(
-                padding: EdgeInsets.only(top: 8),
-                child: LinearProgressIndicator(),
-              ),
-            )
-          else
-            DecorationListItem(
-              leading: const GlyphIcon(AppGlyphs.info),
-              title: Text(
-                myPlanRoutingStrings(context).isZh
-                    ? '暂时无法加载线路'
-                    : 'Could not load routes',
-              ),
-              trailing: TonalButton(
-                size: TonalButtonSize.compact,
-                glyph: AppGlyphs.sync,
-                label: context.appLocalizations.retry,
-                onPressed: () =>
-                    ref.invalidate(myPlanRoutingTreeProvider(session)),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _centeredSingleColumn(Widget child) => Center(
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 760),
-      child: SizedBox(width: double.infinity, child: child),
-    ),
-  );
-
-  Widget _buildRulesTab({
-    required MyPlanSession session,
-    required MyPlanDashboard dashboard,
-    required AsyncValue<MyPlanRoutingTree> routingTreeAsync,
-    required Profile? matchedProfile,
-  }) {
-    final tree = routingTreeAsync.value;
-    return _centeredSingleColumn(
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (tree != null &&
-              _routingSync.result != MyPlanRoutingResult.unknown) ...[
-            MyPlanCloudRuleSetsSection(
-              tree: tree.copyWith(
-                outboundProfiles: tree.preferences!.favorites,
-              ),
-              nodes: dashboard.nodes,
-              onSaveTree: (nextTree) => _saveRoutingTree(session, nextTree),
-            ),
-            const SizedBox(height: 16),
-          ],
-          MyPlanProfileWorkbench(
-            session: session,
-            nodes: dashboard.nodes,
-            matchedProfile: matchedProfile,
-            isAndroidOverride: _isAndroid,
-            isDesktopOverride: _isDesktop,
-            onSyncMatchedProfile: () =>
-                _syncMatchedProfile(session, matchedProfile),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPrivacyTab({
-    required MyPlanSession session,
-    required MyPlanSmartRouting smartRouting,
-    required MyPlanPrivacyAuditReport? latestAudit,
-    required Profile? matchedProfile,
-  }) {
-    return _centeredSingleColumn(
-      MyPlanAdvancedPrivacySection(
-        key: ValueKey(session),
-        session: session,
-        routing: smartRouting,
-        latestAudit: latestAudit,
-        onSaveRouting: (nextRouting) =>
-            _saveSmartRoutingInline(session, nextRouting, matchedProfile),
-      ),
-    );
-  }
-
-  Widget _buildIntegrityBanner({
-    required BuildContext context,
-    required MyPlanSession session,
-    required Profile matchedProfile,
-    required Uri? subscriptionUrl,
-    required MyPlanProfileIntegrityReport report,
-    required String? remoteUpdatedAt,
-    required bool isZh,
-  }) {
-    final cs = context.colorScheme;
-    if (report.isModified) {
-      return generateSection(
-        items: [
-          DecorationListItem(
-            key: const ValueKey('my_plan_profile_modified_banner'),
-            leading: GlyphIcon(AppGlyphs.warning, color: cs.warning),
-            title: Text(isZh ? '本机配置已修改' : 'Local changes detected'),
-            subtitle: Text(
-              [
-                ...report.reasons,
-                isZh ? '恢复会覆盖本机修改' : 'Restoring overwrites local changes.',
-              ].join('\n'),
-            ),
-            trailing: TonalButton(
-              size: TonalButtonSize.compact,
-              glyph: AppGlyphs.sync,
-              label: isZh ? '从云端恢复' : 'Restore from cloud',
-              onPressed: (_isSyncing || _isAddingProfile)
-                  ? null
-                  : () => unawaited(
-                      _restoreHorizonProfile(
-                        matchedProfile,
-                        session,
-                        remoteUpdatedAt,
-                      ),
-                    ),
-            ),
-          ),
-        ],
-      );
-    }
-    return generateSection(
-      items: [
-        DecorationListItem(
-          key: const ValueKey('my_plan_profile_outdated_banner'),
-          leading: GlyphIcon(AppGlyphs.cloudSync, color: cs.primary),
-          title: Text(isZh ? '云端配置有更新' : 'Cloud update available'),
-          trailing: TonalButton(
-            size: TonalButtonSize.compact,
-            glyph: AppGlyphs.sync,
-            label: isZh ? '同步' : 'Sync',
-            onPressed: (_isSyncing || _isAddingProfile)
-                ? null
-                : () => unawaited(_syncAll(session, subscriptionUrl)),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildDeviceTab({
-    required MyPlanSession session,
-    required MyPlanDashboard dashboard,
-    required MyPlanL10n myPlanL10n,
-    required MyPlanRoutingStrings routingStrings,
-    required MyPlanClientChain? chain,
-    required List<MyPlanNodePlans> nodePlans,
-    required MyPlanWorkspacePreference? preference,
-    required List<MyPlanNodeSummary> edgeNodes,
-    required Profile? matchedProfile,
-    required MyPlanProfileIntegrityReport? integrityReport,
-    required MyPlanSmartRouting? smartRouting,
-    required int customGlobalAiCount,
-    required String effectiveCfMode,
-    List<String> customCfCidrs = const [],
-    required MyPlanPortSettings ports,
-    required MyPlanLocalRouting localRouting,
-    required int appDirectCount,
-    required int appGlobalCount,
-    required bool isAdvancedMode,
-  }) {
-    final connectionSection = generateSection(
-      title: routingStrings.isZh ? '连接策略' : 'Connection',
-      atTop: true,
-      items: [
-        if (isAdvancedMode && ref.watch(horizonAdvancedProvider))
-          ListItem<Mode>.options(
-            title: Text(context.appLocalizations.outboundMode),
-            options: Mode.values,
-            value: ref.watch(effectiveOutboundModeProvider),
-            textBuilder: (mode) => mode.label,
-            onChanged: (mode) =>
-                ref.read(setupActionProvider.notifier).changeMode(mode),
-          ),
-        if (session.grant == null) ...[
-          if (isAdvancedMode)
-            ListItem(
-              leading: const GlyphIcon(AppGlyphs.swap),
-              title: Text(myPlanL10n.clientChain),
-              subtitle: chain == null
-                  ? null
-                  : Text(
-                      chain.enabled
-                          ? _chainSubtitle(chain, nodePlans)
-                          : myPlanL10n.clientChainDisabled,
-                    ),
-              trailing: const GlyphIcon(AppGlyphs.chevronForward),
-              onTap: () => unawaited(
-                _openClientChainSheet(
-                  session,
-                  chain,
-                  nodePlans,
-                  isAdvancedMode,
-                  matchedProfile,
-                ),
-              ),
-            ),
-          ListItem.toggle(
-            leading: const GlyphIcon(AppGlyphs.dns),
-            title: Text(myPlanL10n.strictDns),
-            value: preference?.isStrictDns ?? false,
-            onChanged: (enabled) =>
-                unawaited(_toggleStrictDns(session, enabled, matchedProfile)),
-          ),
-          if (isAdvancedMode && edgeNodes.isNotEmpty)
-            ListItem(
-              leading: const GlyphIcon(AppGlyphs.split),
-              title: Text(myPlanL10n.serverRouter),
-              trailing: const GlyphIcon(AppGlyphs.chevronForward),
-              onTap: () => unawaited(
-                _openServerRouterSheet(session, edgeNodes, matchedProfile),
-              ),
-            ),
-        ] else if (preference != null)
-          DecorationListItem(
-            title: Text(myPlanL10n.strictDns),
-            subtitle: Text(
-              preference.isStrictDns
-                  ? (routingStrings.isZh ? '已开启' : 'On')
-                  : (routingStrings.isZh ? '已关闭' : 'Off'),
-            ),
-          ),
-        if (isAdvancedMode &&
-            effectiveCfMode != 'off' &&
-            matchedProfile != null)
-          ListItem(
-            key: const Key('my_plan_cf_optimizer_entry'),
-            leading: const GlyphIcon(AppGlyphs.bolt),
-            title: Text(
-              routingStrings.isZh
-                  ? 'Cloudflare IP 优选'
-                  : 'Cloudflare IP selection',
-            ),
-            trailing: const GlyphIcon(AppGlyphs.chevronForward),
-            onTap: () => unawaited(
-              openCfOptimizer(
-                context,
-                profile: matchedProfile,
-                advanced: isAdvancedMode,
-                customCidrs: customCfCidrs,
-              ),
-            ),
-          ),
-      ],
-    );
-
-    final listsAndLocalSection = generateSection(
-      title: routingStrings.localSectionTitle,
-      items: [
-        if (session.grant == null)
-          ListItem(
-            leading: const GlyphIcon(AppGlyphs.cloudSync),
-            title: Text(routingStrings.globalEntryTitle),
-            subtitle: Text(
-              smartRouting == null
-                  ? routingStrings.globalScopeFooter
-                  : routingStrings.globalSummary(
-                      sshPort22Direct: smartRouting.sshPort22Direct,
-                      directCount: smartRouting.directEntries.length,
-                      proxyCount: smartRouting.proxyEntries.length,
-                      customAiCount: customGlobalAiCount,
-                    ),
-              style: AppTextStyle.footnote.of(context).toTabular,
-            ),
-            trailing: const GlyphIcon(AppGlyphs.chevronForward),
-            onTap: () => unawaited(
-              _openGlobalSmartRoutingSheet(
-                session,
-                smartRouting,
-                dashboard.nodes,
-                matchedProfile,
-              ),
-            ),
-          ),
-        if (_isDesktop)
-          ListItem.toggle(
-            leading: const GlyphIcon(AppGlyphs.logs),
-            title: Text(routingStrings.sshProcessDirectTitle),
-            subtitle: Text(routingStrings.sshProcessDirectSubtitle),
-            value: localRouting.sshProcessDirect,
-            onChanged: _toggleSshProcessDirect,
-          ),
-      ],
-    );
-
-    final portsSection = !_isAndroid
-        ? MyPlanExclusivePortsSection(
-            ports: ports,
-            isAdvancedMode: isAdvancedMode,
-            onToggle: _toggleExclusivePort,
-          )
-        : null;
-
-    final androidAppsSection = _isAndroid
-        ? generateSection(
-            title: routingStrings.isZh ? '专属分流应用' : 'Exclusive App Routing',
-            footer: routingStrings.isZh
-                ? '所选应用跳过分流规则。全局走默认线路，直连走本地网络。'
-                : 'Selected apps bypass rules. Global uses the default route. Direct uses the local network.',
-            last: true,
-            items: [
-              ListItem(
-                key: const Key('android_forced_global_apps_entry'),
-                leading: const GlyphIcon(AppGlyphs.proxies),
-                title: Text(
-                  routingStrings.isZh ? '强制全局应用' : 'Forced Global Apps',
-                ),
-                subtitle: Text(
-                  routingStrings.isZh
-                      ? '$appGlobalCount 个应用'
-                      : '$appGlobalCount apps',
-                  style: AppTextStyle.footnote.of(context).toTabular,
-                ),
-                trailing: const GlyphIcon(AppGlyphs.chevronForward),
-                onTap: () => showSheet<void>(
-                  context: context,
-                  builder: (_) =>
-                      const MyPlanAppRoutingSheet(targetMode: 'global'),
-                ),
-              ),
-              ListItem(
-                key: const Key('android_forced_direct_apps_entry'),
-                leading: const GlyphIcon(AppGlyphs.send),
-                title: Text(
-                  routingStrings.isZh ? '强制直连应用' : 'Forced Direct Apps',
-                ),
-                subtitle: Text(
-                  routingStrings.isZh
-                      ? '$appDirectCount 个应用'
-                      : '$appDirectCount apps',
-                  style: AppTextStyle.footnote.of(context).toTabular,
-                ),
-                trailing: const GlyphIcon(AppGlyphs.chevronForward),
-                onTap: () => showSheet<void>(
-                  context: context,
-                  builder: (_) =>
-                      const MyPlanAppRoutingSheet(targetMode: 'direct'),
-                ),
-              ),
-            ],
-          )
-        : null;
-
-    final appLocalizations = context.appLocalizations;
-    final matchedProfileSubtitle = switch (integrityReport?.status) {
-      MyPlanProfileIntegrityStatus.synced =>
-        routingStrings.isZh ? '与下载内容一致' : 'Matches download',
-      MyPlanProfileIntegrityStatus.locallyModified =>
-        routingStrings.isZh ? '本机已修改' : 'Edited locally',
-      MyPlanProfileIntegrityStatus.remoteOutdated =>
-        routingStrings.isZh ? '云端有更新' : 'Update available',
-      MyPlanProfileIntegrityStatus.noBaseline ||
-      null => appLocalizations.runtimeConfig,
-    };
-
-    final matchedProfileSection = matchedProfile != null
-        ? generateSection(
-            title: appLocalizations.profiles,
-            items: [
-              ListItem.open(
-                leading: const GlyphIcon(AppGlyphs.profiles),
-                title: Text(matchedProfile.realLabel),
-                subtitle: Text(matchedProfileSubtitle),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 6,
-                  children: [
-                    LastUpdateTimeText(
-                      lastUpdateDate: matchedProfile.lastUpdateDate,
-                      style: AppTextStyle.footnote.of(context).toLighter,
-                      compact: true,
-                    ),
-                    const GlyphIcon(AppGlyphs.chevronForward),
-                  ],
-                ),
-                widget: PreviewProfileView(profile: matchedProfile),
-              ),
-            ],
-          )
-        : null;
-
-    return _centeredSingleColumn(
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          connectionSection,
-          if (isAdvancedMode &&
-              (session.grant == null ||
-                  matchedProfile != null &&
-                      ref.watch(currentProfileIdProvider) == matchedProfile.id))
-            MyPlanDeviceNodes(
-              key: ValueKey(session),
-              plans: nodePlans,
-              deviceProfileId: session.grant == null
-                  ? null
-                  : matchedProfile?.id,
-              edgeNodes: edgeNodes,
-              onSelectPlan: (nodeId, id) =>
-                  _saveConnectionPlan(session, nodeId, id, matchedProfile),
-            ),
-          if (session.grant == null || _isDesktop) listsAndLocalSection,
-          ?portsSection,
-          ?androidAppsSection,
-          ?matchedProfileSection,
-        ],
-      ),
-    );
-  }
-
   Future<void> _addSubscriptionProfile(
     Uri subscriptionUrl, {
     String? remoteUpdatedAt,
@@ -1888,15 +1447,5 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     } finally {
       if (_activeSession(session)) setState(() => _isAddingProfile = false);
     }
-  }
-
-  Widget _buildLoadError(
-    MyPlanSession session,
-    AppLocalizations localizations,
-  ) {
-    return MyPlanLoadErrorView(
-      onRetry: () => ref.invalidate(myPlanDashboardProvider(session)),
-      onSignOut: _signOut,
-    );
   }
 }

@@ -126,16 +126,34 @@ class SystemAction extends _$SystemAction {
     await windowPort?.toggle();
   }
 
-  void updateTun() {
+  void updateTun([bool? value]) {
+    final enabled = value ?? !ref.read(effectiveTunProvider);
+    if (ref.read(managedTakeoverProvider)) {
+      unawaited(
+        ref
+            .read(horizonTakeoverProvider.notifier)
+            .set(tun: true, value: enabled),
+      );
+      return;
+    }
     ref
         .read(patchClashConfigProvider.notifier)
-        .update((state) => state.copyWith.tun(enable: !state.tun.enable));
+        .update((state) => state.copyWith.tun(enable: enabled));
   }
 
-  void updateSystemProxy() {
+  void updateSystemProxy([bool? value]) {
+    final enabled = value ?? !ref.read(effectiveSystemProxyProvider);
+    if (ref.read(managedTakeoverProvider)) {
+      unawaited(
+        ref
+            .read(horizonTakeoverProvider.notifier)
+            .set(tun: false, value: enabled),
+      );
+      return;
+    }
     ref
         .read(networkSettingProvider.notifier)
-        .update((state) => state.copyWith(systemProxy: !state.systemProxy));
+        .update((state) => state.copyWith(systemProxy: enabled));
   }
 
   Future<void> copyProxyEnv() async {

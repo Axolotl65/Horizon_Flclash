@@ -19,7 +19,85 @@ class _ExpiredClient extends ConnectClient {
   }
 }
 
+class _ModeService extends TestConnectService {
+  int status = 200;
+  Object versionReply = 8;
+  String modeReply = 'advanced';
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    if (options.uri.path.endsWith('/token')) {
+      return super.fetch(options, requestStream, cancelFuture);
+    }
+    calls.add('device-mode');
+    expect(options.uri.toString(), '$issuer/api/v1/connect/device-mode');
+    expect(options.followRedirects, isFalse);
+    expect(options.method, 'POST');
+    expect(options.headers['Authorization'], 'Bearer fcs_example');
+    expect(jsonDecode(await utf8.decoder.bind(requestStream!).join()), {
+      'mode': 'advanced',
+      'version': 7,
+    });
+    return ResponseBody.fromString(
+      jsonEncode({'mode': modeReply, 'version': versionReply}),
+      status,
+      headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
+  }
+}
+
 void main() {
+  test(
+    'device mode checks versions and never replays a failed write',
+    () async {
+      final service = _ModeService();
+      final access = ConnectAccess(
+        ConnectClient(adapter: service),
+        ConnectTokens.restore(
+          jsonEncode({
+            'issuer': issuer,
+            'capabilities': ['profile'],
+            'refresh_token': 'fcr_initial',
+            'device_id': 'd',
+            'username': 'example',
+            'account_id': 'a',
+          }),
+        ),
+        adapter: service,
+      );
+      addTearDown(access.closeLocal);
+      Future<int> send() =>
+          access.switchDeviceMode(mode: 'advanced', version: 7);
+      Matcher fails(String code) =>
+          throwsA(isA<ConnectException>().having((e) => e.code, 'code', code));
+      await expectLater(
+        access.switchDeviceMode(mode: 'basic', version: 0),
+        fails('invalid_request'),
+      );
+      expect(service.calls, isEmpty);
+      expect(await send(), 8);
+      service.versionReply = 7;
+      expect(await send(), 7);
+      service.versionReply = 9;
+      await expectLater(send(), fails('invalid_response'));
+      service.versionReply = 8;
+      service.modeReply = 'basic';
+      await expectLater(send(), fails('invalid_response'));
+      service.status = 409;
+      await expectLater(send(), fails('version_conflict'));
+      service.status = 404;
+      await expectLater(send(), fails('unsupported'));
+      expect(service.calls, ['token', ...List.filled(6, 'device-mode')]);
+      expect(access.closed, isFalse);
+    },
+  );
+
   test(
     'web launch waits for original tab without reopening the browser',
     () async {

@@ -131,6 +131,13 @@ final myPlanManagedActiveProvider = Provider<bool>((ref) {
       };
 });
 
+final horizonWorkspaceProvider = Provider<bool>((ref) {
+  if (!ref.watch(myPlanManagedActiveProvider)) return false;
+  final profile = ref.watch(currentProfileProvider)!;
+  return ref.watch(myPlanSessionProvider)?.grant?.profileUrl == profile.url &&
+      ref.watch(horizonOwnershipProvider(profile)) == HorizonOwnership.current;
+});
+
 final horizonAdvancedProvider = Provider<bool>((ref) {
   if (!ref.watch(myPlanManagedActiveProvider)) return false;
   final session = ref.watch(myPlanSessionProvider);

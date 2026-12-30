@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:fl_clash/common/system.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/profile.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -9,6 +10,7 @@ import 'cf_auto_selection.dart';
 import 'cf_optimizer.dart';
 import 'cf_selection.dart';
 import 'device_trust.dart';
+import 'horizon_takeover.dart';
 import 'managed_surface.dart';
 import 'port_state.dart';
 import 'ports.dart';
@@ -26,6 +28,9 @@ Future<void> myPlanBootstrap(ProviderContainer container) async {
   );
 
   if (!container.read(safeModeProvider)) {
+    if (system.isDesktop) {
+      await container.read(horizonTakeoverProvider.notifier).restore();
+    }
     final login = container.read(myPlanSessionProvider.notifier);
     await login.restoreConnectedSession(MyPlanDeviceTrustStore.instance);
   }

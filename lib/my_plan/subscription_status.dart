@@ -110,7 +110,8 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
       if (advanced &&
           version.isNotEmpty &&
           !active &&
-          baseline!.appliedVersion.length == 64)
+          baseline!.appliedVersion.length == 64 &&
+          baseline.appliedVersion != version)
         '${zh ? '上次' : 'Prev'} #${baseline.appliedVersion.substring(0, 8)}',
     ];
     final detail = [...metaParts];

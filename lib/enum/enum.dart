@@ -559,6 +559,8 @@ enum PageLabel {
   resources,
   dns,
   myPlan,
+  horizonRoutes,
+  horizonSettings,
 }
 
 enum RuleAction {

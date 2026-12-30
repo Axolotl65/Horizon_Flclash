@@ -20,7 +20,9 @@ import 'traffic_breakdown_sheet.dart';
 import 'cf_selection.dart';
 import 'connect_entry.dart';
 import 'managed_surface.dart';
-import 'forms.dart';
+import 'dashboard_nodes.dart';
+import 'dashboard_fallback.dart';
+import 'horizon_takeover.dart';
 import 'profile_integrity.dart';
 import 'routing_strings.dart';
 import 'routing_tree_models.dart';
@@ -134,6 +136,7 @@ class ManagedSubscriptionCard extends ConsumerWidget {
     final quota =
         usage?.periodQuotaBillableBytes ?? session?.plan?.periodQuotaBytes;
     final used = usage?.periodUsedBillableBytes;
+    final end = usage?.periodEnd.toLocal();
     final integrity = session == null
         ? null
         : ref.watch(
@@ -179,7 +182,7 @@ class ManagedSubscriptionCard extends ConsumerWidget {
         ? (used / quota).clamp(0.0, 1.0)
         : 0.0;
     final amount = used == null
-        ? title
+        ? '—'
         : limited
         ? '${zh ? "剩余" : "Remaining"} ${dashboardTraffic((quota - used).clamp(0, quota))}'
         : '${zh ? "已用" : "Used"} ${dashboardTraffic(used)}';
@@ -188,11 +191,11 @@ class ManagedSubscriptionCard extends ConsumerWidget {
         : limited
         ? '${zh ? "已用" : "Used"} ${dashboardTraffic(used)} / ${dashboardTraffic(quota)}'
         : quota == null
-        ? (zh ? '未配置额度' : 'Quota unknown')
+        ? (zh ? '额度未知' : 'Quota unknown')
         : (zh ? '不限量' : 'Unlimited');
     final caption = DashboardText.label(context);
     return DashboardCard(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       semanticLabel: title,
       onTap: session == null
           ? () => openSubscriptionService(context, ref)
@@ -212,27 +215,33 @@ class ManagedSubscriptionCard extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 6,
         children: [
-          Row(
-            spacing: 5,
-            children: [
-              const GlyphIcon(AppGlyphs.dataUsage, size: 16),
-              Expanded(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(amount, style: DashboardText.rowTitle(context)),
-                ),
-              ),
-              if (detail != null)
-                Expanded(
-                  child: FittedBox(
-                    alignment: Alignment.centerRight,
-                    fit: BoxFit.scaleDown,
-                    child: Text(detail, style: caption),
+          DashboardCardHeader(
+            glyph: AppGlyphs.dataUsage,
+            title: title,
+            chevron: true,
+            trailing: [
+              if (session?.plan case final plan?)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 110),
+                  child: Text(
+                    plan.label,
+                    style: caption,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
-              const GlyphIcon(AppGlyphs.chevronForward, size: 14),
             ],
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                amount,
+                style: DashboardText.figure(context, AppTextStyle.title1),
+              ),
+            ),
           ),
           if (limited && used != null)
             ClipRRect(
@@ -245,6 +254,20 @@ class ManagedSubscriptionCard extends ConsumerWidget {
                   context.colorScheme,
                 ),
               ),
+            ),
+          if (end != null && detail != null)
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 6,
+              children: [
+                Text(detail, style: caption.toTabular),
+                Text(
+                  zh
+                      ? '本期至 ${end.month} 月 ${end.day} 日'
+                      : 'Ends ${end.month}/${end.day}',
+                  style: caption.toTabular,
+                ),
+              ],
             ),
           if (label != null)
             Text(
@@ -290,10 +313,16 @@ class ManagedDashboard extends ConsumerWidget {
         ? null
         : ref.watch(routePathsProvider);
     final paths = mapping == null || mapping.isLoading ? null : mapping.value;
-    final proxy = paths == null || paths.isEmpty
-        ? null
-        : ref.watch(realSelectedProxyStateProvider('PROXY')).proxyName;
-    final path = paths?[proxy];
+    final active = session == null || mode != Mode.rule
+        ? const <String, RoutePath>{}
+        : ref.watch(dashboardActivePathsProvider);
+    final groups = active.isEmpty ? null : ref.watch(groupsProvider);
+    final proxy = groups == null ? null : dashboardLeaf(groups, 'Default');
+    final path = active['Default'];
+    bool timedOut(String? name) =>
+        name != null &&
+        ref.watch(delayTestPhaseProvider(proxyName: name)) == null &&
+        (ref.watch(delayProvider(proxyName: name)) ?? 0) < 0;
     final delay = proxy == null || path == null
         ? null
         : ref.watch(delayProvider(proxyName: proxy));
@@ -312,11 +341,25 @@ class ManagedDashboard extends ConsumerWidget {
             ? (entry: entryId!, exit: node.nodeId)
             : (entry: node.nodeId, exit: null);
         final name = matchedRouteProxy(paths, target, proxy);
-        if (name != null &&
-            ref.watch(delayTestPhaseProvider(proxyName: name)) == null &&
-            (ref.watch(delayProvider(proxyName: name)) ?? 0) < 0) {
+        if (timedOut(name)) {
           timeouts.add(node.nodeId);
         }
+      }
+    }
+    final impacts = dashboard == null || account!.hasError
+        ? const <NodeImpact>[]
+        : affectedRoutes(dashboard.nodes, active, {
+            if (groups != null)
+              for (final scene in active.keys)
+                if (timedOut(dashboardLeaf(groups, scene))) scene,
+          });
+    ({String scene, VoidCallback apply})? fallback;
+    if (account?.isLoading == false) {
+      for (final impact in impacts) {
+        final apply = ref.watch(dashboardFallbackProvider(impact.scene));
+        if (apply == null) continue;
+        fallback = (scene: impact.scene, apply: () => apply(context));
+        break;
       }
     }
     final advanced = session != null && ref.watch(horizonAdvancedProvider);
@@ -372,131 +415,49 @@ class ManagedDashboard extends ConsumerWidget {
           mode: mode,
           missing: unavailable(routes?.hasError == true),
           authorized: session != null,
+          advanced: advanced,
         );
         final speeds = pair(
           forSpeed(TrafficDirection.upload, wide, large),
           forSpeed(TrafficDirection.download, wide, large),
         );
-        final controls =
-            DashboardWidget.networkTakeover.platforms.contains(platform)
-            ? pair(
+        final desktop = DashboardWidget.networkTakeover.platforms.contains(
+          platform,
+        );
+        final basicChoice = desktop && ref.watch(managedTakeoverProvider);
+        final controls = !desktop
+            ? const VpnTile()
+            : pair(
                 const NetworkTakeoverTile(TakeoverSwitch.systemProxy),
                 const NetworkTakeoverTile(TakeoverSwitch.tun),
-              )
-            : const VpnTile();
+              );
+        final nodes = DashboardNodes(
+          dashboard: account?.hasError == true ? null : dashboard,
+          defaultPath: active['Default'],
+          impact: impacts.firstOrNull,
+          switchRoute: fallback,
+          advanced: advanced,
+          timeouts: timeouts,
+          missing: unavailable(account?.hasError == true),
+          refresh: session == null || account?.isLoading == true
+              ? null
+              : () => ref.invalidate(myPlanDashboardProvider(session)),
+        );
         final usage = ConstrainedBox(
-          constraints: BoxConstraints(minHeight: 76 * scale),
+          constraints: BoxConstraints(minHeight: 170 * scale),
           child: const ManagedSubscriptionCard(),
         );
-        Widget group(bool entry) {
-          final nodes =
-              (entry ? dashboard?.entries : dashboard?.exits)?.toList() ?? [];
-          final title = entry
-              ? (zh ? '入口节点' : 'Entry nodes')
-              : (zh ? '纯出口节点' : 'Exit only');
-          return DashboardCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _heading(
-                  context,
-                  title,
-                  dashboard == null
-                      ? '—'
-                      : '${nodes.where((n) => n.isHealthy).length}/${nodes.length} ${zh ? "在线" : "online"}',
-                  !advanced
-                      ? null
-                      : () =>
-                            openPlanRoute(ref, part: entry ? 'entry' : 'exit'),
-                ),
-                const SizedBox(height: 8),
-                if (nodes.isEmpty)
-                  Text(
-                    dashboard == null
-                        ? unavailable(account?.hasError == true)
-                        : zh
-                        ? '暂无节点'
-                        : 'No nodes',
-                    style: DashboardText.label(context),
-                  ),
-                for (int i = 0; i < nodes.length; i += wide && entry ? 2 : 1)
-                  Row(
-                    spacing: 16,
-                    children: [
-                      for (int j = i; j < i + (wide && entry ? 2 : 1); j++)
-                        Expanded(
-                          child: j >= nodes.length
-                              ? const SizedBox.shrink()
-                              : _NodeLine(
-                                  node: nodes[j],
-                                  large: large || !wide,
-                                  timeout: timeouts.contains(nodes[j].nodeId),
-                                ),
-                        ),
-                    ],
-                  ),
-              ],
-            ),
-          );
-        }
-
-        final prefs = tree?.preferences;
-        final scenes =
-            {'AI-OpenAI', 'YouTube', 'Media', ...?prefs?.resolved.keys}
-                .where(
-                  (id) =>
-                      id != 'Default' &&
-                      (advanced || id != 'Final') &&
-                      prefs?.resolved.containsKey(id) == true,
-                )
-                .take(3);
-        final sceneCard = DashboardCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _heading(
-                context,
-                zh ? '场景分流' : 'Routing',
-                advanced
-                    ? (zh ? '设置分流' : 'Edit routes')
-                    : (zh ? '管理员设置' : 'Managed'),
-                advanced ? () => openPlanRoute(ref) : null,
-              ),
-              const SizedBox(height: 8),
-              if (mode != Mode.rule)
-                _line(
-                  context,
-                  mode == Mode.global
-                      ? (zh ? '全局（保留保护规则）' : 'Protected global')
-                      : context.appLocalizations.direct,
-                  zh ? '恢复分流' : 'Restore routing',
-                  () => ref
-                      .read(setupActionProvider.notifier)
-                      .changeMode(Mode.rule),
-                )
-              else if (tree == null || scenes.isEmpty)
-                Text(
-                  tree == null
-                      ? unavailable(routes?.hasError == true)
-                      : zh
-                      ? '暂无场景'
-                      : 'No scenes',
-                  style: DashboardText.label(context),
-                )
-              else
-                for (final id in scenes)
-                  _line(
-                    context,
-                    formatMyPlanSceneLabel(id, isZh: zh),
-                    _sceneValue(tree, id, zh, advanced),
-                    advanced
-                        ? () => openPlanRoute(ref, scene: id, part: 'exit')
-                        : null,
-                    key: Key('dashboard_scene_$id'),
-                  ),
-              if (advanced &&
-                  (activity != null || (meta != null && meta.mode != 'off')))
-                _line(
+        const services = ServiceStatusCard(listRows: 3);
+        final plan = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: gap,
+          children: [
+            usage,
+            services,
+            if (advanced &&
+                (activity != null || (meta != null && meta.mode != 'off')))
+              DashboardCard(
+                child: _line(
                   context,
                   zh ? '最近优选' : 'Latest selection',
                   activity?.message ?? (zh ? '暂无记录' : 'No history'),
@@ -510,8 +471,8 @@ class ManagedDashboard extends ConsumerWidget {
                           quick: true,
                         ),
                 ),
-            ],
-          ),
+              ),
+          ],
         );
         return SingleChildScrollView(
           controller: controller,
@@ -534,22 +495,47 @@ class ManagedDashboard extends ConsumerWidget {
                     SizedBox(height: height, child: hero),
                     SizedBox(height: 118 * scale, child: speeds),
                   ],
-                  if (wide)
-                    Row(
-                      spacing: gap,
-                      children: [
-                        Expanded(child: usage),
-                        Expanded(
-                          child: SizedBox(height: 76 * scale, child: controls),
-                        ),
-                      ],
-                    )
-                  else ...[
-                    usage,
-                    SizedBox(height: 62 * scale, child: controls),
+                  if (mode != Mode.rule && session != null)
+                    DashboardCard(
+                      child: _line(
+                        context,
+                        mode == Mode.global
+                            ? (zh ? '全局（保留保护规则）' : 'Protected global')
+                            : context.appLocalizations.direct,
+                        zh ? '恢复分流' : 'Restore routing',
+                        () => ref
+                            .read(setupActionProvider.notifier)
+                            .changeMode(Mode.rule),
+                      ),
+                    ),
+                  if (advanced) ...[
+                    section(
+                      SizedBox(height: 88 * scale, child: controls),
+                      SizedBox(
+                        height: 88 * scale,
+                        child: const ConnectionStatsCard(),
+                      ),
+                    ),
+                    if (wide) section(plan, nodes) else ...[nodes, plan],
+                  ] else ...[
+                    if (basicChoice && wide)
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        spacing: gap,
+                        children: [
+                          const Expanded(child: HorizonTakeoverCard()),
+                          Expanded(child: nodes),
+                        ],
+                      )
+                    else ...[
+                      if (basicChoice)
+                        const HorizonTakeoverCard()
+                      else
+                        SizedBox(height: 80 * scale, child: controls),
+                      nodes,
+                    ],
+                    section(usage, services),
                   ],
-                  section(group(true), group(false)),
-                  section(sceneCard, const ServiceStatusCard(listRows: 3)),
                 ],
               ),
             ),
@@ -562,57 +548,6 @@ class ManagedDashboard extends ConsumerWidget {
   Widget forSpeed(TrafficDirection direction, bool wide, bool large) =>
       SpeedCard(direction: direction, small: !wide, hidePeak: !large);
 }
-
-String _sceneValue(MyPlanRoutingTree tree, String id, bool zh, bool advanced) {
-  final choice = tree.preferences!.resolved[id]!;
-  final entry = routeFields(choice['entry']);
-  final exit = routeFields(choice['exit']);
-  if (choice['action'] == 'custom' && entry['kind'] == 'managed') {
-    final name = routePartLabel(tree, entry, zh: zh);
-    if (exit['kind'] == 'direct') return name;
-    if (exit['kind'] == 'managed' || exit['kind'] == 'external') {
-      return '$name → ${routePartLabel(tree, exit, zh: zh)}';
-    }
-  }
-  return routeSummary(tree, id, zh: zh, advanced: advanced);
-}
-
-Widget _heading(
-  BuildContext context,
-  String title,
-  String action,
-  VoidCallback? tap,
-) => PressRegion(
-  onTap: tap,
-  child: Row(
-    spacing: 8,
-    children: [
-      Expanded(
-        child: Text(
-          title,
-          style: AppTextStyle.body.of(context, emphasized: true),
-        ),
-      ),
-      if (tap != null) ...[
-        Expanded(
-          child: Text(
-            action,
-            textAlign: TextAlign.end,
-            style: AppTextStyle.footnote
-                .of(context)
-                .toTabular
-                .copyWith(color: context.colorScheme.primary),
-          ),
-        ),
-        GlyphIcon(
-          AppGlyphs.chevronForward,
-          size: 14,
-          color: context.colorScheme.primary,
-        ),
-      ],
-    ],
-  ),
-);
 
 Widget _line(
   BuildContext context,
@@ -656,62 +591,6 @@ Widget _line(
   ),
 );
 
-class _NodeLine extends StatelessWidget {
-  const _NodeLine({
-    required this.node,
-    required this.large,
-    required this.timeout,
-  });
-  final MyPlanNodeSummary node;
-  final bool large, timeout;
-  @override
-  Widget build(BuildContext context) {
-    final zh = myPlanRoutingStrings(context).isZh;
-    final cs = context.colorScheme;
-    final health = node.healthLabel(zh);
-    final warning = timeout && node.isHealthy;
-    final color = node.isUnavailable
-        ? cs.error
-        : warning || !node.isHealthy
-        ? cs.warning
-        : cs.success;
-    return PressRegion(
-      onTap: () => showFormSheet<void>(
-        context: context,
-        builder: (_) => MyPlanNodesSheet(nodes: [node]),
-      ),
-      child: SizedBox(
-        height:
-            (DashboardDensityScope.of(context).isDesktop ? 44 : 39) *
-            DashboardDensityScope.scaleOf(context),
-        child: Row(
-          spacing: 6,
-          children: [
-            if (large) NodeCountryBadge(node: node, size: 28),
-            Expanded(
-              child: Text(
-                node.name,
-                style: AppTextStyle.footnote.of(context, emphasized: true),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            Expanded(
-              child: Text(
-                '• $health${warning ? (zh ? " · 本机超时" : " · Local timeout") : ""}',
-                textAlign: TextAlign.end,
-                style: DashboardText.label(context, color: color),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _DefaultRoute extends ConsumerWidget {
   const _DefaultRoute({
     required this.tree,
@@ -720,13 +599,14 @@ class _DefaultRoute extends ConsumerWidget {
     required this.mode,
     required this.missing,
     required this.authorized,
+    required this.advanced,
   });
   final MyPlanRoutingTree? tree;
   final RoutePath? path;
   final int? delay;
   final Mode mode;
   final String missing;
-  final bool authorized;
+  final bool authorized, advanced;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final zh = myPlanRoutingStrings(context).isZh;
@@ -766,6 +646,10 @@ class _DefaultRoute extends ConsumerWidget {
     final via =
         data == null || mode != Mode.rule || choice?['action'] != 'custom'
         ? ''
+        : !advanced
+        ? choice?['entry']?['kind'] == 'auto'
+              ? (zh ? '智能选择' : 'Auto')
+              : (zh ? '管理员指定' : 'Managed')
         : direct
         ? '${choice?['entry']?['kind'] == 'auto' ? (zh ? '智能选择' : 'Auto') : (zh ? '手动指定' : 'Manual')} · ${zh ? '入口直出' : 'Direct from entry'}'
         : zh
@@ -836,9 +720,11 @@ class _DefaultRoute extends ConsumerWidget {
                           Flexible(
                             child: PressRegion(
                               key: const Key('dashboard_scene_Default'),
-                              onTap: authorized
+                              onTap: !authorized
+                                  ? () => openSubscriptionService(context, ref)
+                                  : advanced
                                   ? () => openPlanRoute(ref, part: 'entry')
-                                  : () => openSubscriptionService(context, ref),
+                                  : null,
                               child: FittedBox(
                                 fit: BoxFit.scaleDown,
                                 alignment: Alignment.centerLeft,
@@ -859,10 +745,11 @@ class _DefaultRoute extends ConsumerWidget {
                                                     emphasized: true,
                                                   ),
                                         ),
-                                        const GlyphIcon(
-                                          AppGlyphs.chevronForward,
-                                          size: 18,
-                                        ),
+                                        if (advanced)
+                                          const GlyphIcon(
+                                            AppGlyphs.chevronForward,
+                                            size: 18,
+                                          ),
                                       ],
                                     ),
                                     if (via.isNotEmpty)

@@ -27,20 +27,18 @@ double get _profileItemHeight {
   );
 }
 
-String _displayProfileTitle(Profile profile, HorizonOwnership ownership) {
-  if (ownership != HorizonOwnership.current) return profile.realLabel;
-  final host = Uri.tryParse(profile.url)?.host;
-  if (host != null && host.isNotEmpty && profile.label == 'Horizon · $host') {
-    return host;
-  }
-  return profile.realLabel;
-}
-
 class ProfilesView extends ConsumerStatefulWidget {
-  const ProfilesView({super.key, this.picker = false});
+  const ProfilesView({
+    super.key,
+    this.picker = false,
+    this.recovery = false,
+    this.otherSubscriptions = false,
+  });
 
   /// Clears the bar and opens at the top, for switching profiles from a sheet.
   final bool picker;
+  final bool recovery;
+  final bool otherSubscriptions;
 
   @override
   ConsumerState<ProfilesView> createState() => _ProfilesViewState();
@@ -112,13 +110,86 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
         final appLocalizations = context.appLocalizations;
         final isLoading = ref.watch(loadingProvider(LoadingTag.profiles));
         final state = ref.watch(profilesStateProvider);
+        final safeMode = ref.watch(safeModeProvider);
+        final profiles = [
+          for (final profile in state.profiles)
+            if (safeMode ||
+                (switch (ref.watch(horizonOwnershipProvider(profile))) {
+                  HorizonOwnership.ordinary => !widget.recovery,
+                  HorizonOwnership.bound ||
+                  HorizonOwnership.unverified => widget.recovery,
+                  HorizonOwnership.current => false,
+                }))
+              profile,
+        ];
+        if (widget.otherSubscriptions) {
+          return Scaffold(
+            title: '选择其他订阅',
+            body: Builder(
+              builder: (context) => ListView(
+                padding: context.listInsets.page(
+                  top: context.contentTopPadding,
+                  bottom: 16 + context.bottomInset,
+                ),
+                children: [
+                  generateSection(
+                    atTop: true,
+                    items: [
+                      for (final profile in profiles)
+                        ListItem(
+                          leading: GlyphIcon(
+                            profile.type == ProfileType.url
+                                ? AppGlyphs.cloudDownload
+                                : AppGlyphs.profiles,
+                          ),
+                          title: Text(
+                            profile.realLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            [
+                              switch (profile.type) {
+                                ProfileType.url => appLocalizations.remote,
+                                ProfileType.file => appLocalizations.local,
+                                ProfileType.custom => appLocalizations.custom,
+                              },
+                              if (profile.lastUpdateDate case final date?)
+                                date.getLastUpdateTimeDesc(
+                                  context,
+                                  compact: true,
+                                ),
+                            ].join(' · '),
+                          ),
+                          trailing: const GlyphIcon(AppGlyphs.chevronForward),
+                          onTap: () => Navigator.of(context).pop(profile),
+                        ),
+                      AddProfileMenu(
+                        builder: (open) => ListItem(
+                          leading: const GlyphIcon(AppGlyphs.addCircle),
+                          title: Text(
+                            '添加订阅',
+                            style: TextStyle(
+                              color: context.colorScheme.primary,
+                            ),
+                          ),
+                          onTap: open,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
         final spacing = cardSpacingOf(context, ref.watch(viewModeProvider));
-        final picker = widget.picker;
+        final picker = widget.picker || widget.recovery;
         return Scaffold(
           isLoading: isLoading,
-          title: appLocalizations.profiles,
-          iconActions: picker ? const [] : _buildActions(state.profiles),
-          actions: state.profiles.isEmpty || picker
+          title: widget.recovery ? '本地副本' : appLocalizations.profiles,
+          iconActions: picker ? const [] : _buildActions(profiles),
+          actions: profiles.isEmpty || picker
               ? null
               : [
                   AddProfileMenu(
@@ -130,7 +201,7 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
                   ),
                 ],
           body: NullStatusSwitcher(
-            isEmpty: state.profiles.isEmpty,
+            isEmpty: profiles.isEmpty,
             nullStatus: NullStatus(
               label: appLocalizations.nullTip(appLocalizations.profiles),
               description: appLocalizations.nullProfileDesc,
@@ -145,12 +216,7 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
               ),
             ),
             child: _ProfilesGrid(
-              profiles: state.profiles,
-              managed: {
-                if (!ref.watch(safeModeProvider))
-                  for (final profile in state.profiles)
-                    profile.id: ref.watch(horizonOwnershipProvider(profile)),
-              },
+              profiles: profiles,
               currentProfileId: state.currentProfileId,
               spacing: spacing,
               revealsSelected: !picker,
@@ -168,14 +234,12 @@ class _ProfilesGrid extends ConsumerStatefulWidget {
     required this.currentProfileId,
     required this.spacing,
     required this.revealsSelected,
-    required this.managed,
   });
 
   final List<Profile> profiles;
   final int? currentProfileId;
   final double spacing;
   final bool revealsSelected;
-  final Map<int, HorizonOwnership> managed;
 
   @override
   ConsumerState<_ProfilesGrid> createState() => _ProfilesGridState();
@@ -209,7 +273,7 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
     left: _horizontalPadding,
     right: _horizontalPadding,
     top: context.contentTopPadding,
-    bottom: 16 + context.bottomInset,
+    bottom: 76 + context.bottomInset,
   );
 
   int _columnsFor(double width) => getProfilesColumns(
@@ -218,46 +282,19 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
     minItemWidth: profileItemMinWidth.ap(context),
   );
 
-  static const _headerHeight = 48.0;
-
-  Iterable<(String, List<Profile>)> get _groups sync* {
-    final groups = <String, List<Profile>>{
-      'Horizon': [],
-      '来源待核实': [],
-      '其他配置': [],
-      '未授权的本地副本': [],
-    };
-    for (final profile in widget.profiles) {
-      final group = switch (widget.managed[profile.id]) {
-        HorizonOwnership.current => 'Horizon',
-        HorizonOwnership.unverified => '来源待核实',
-        HorizonOwnership.bound => '未授权的本地副本',
-        _ => '其他配置',
-      };
-      groups[group]!.add(profile);
-    }
-    for (final group in groups.entries) {
-      if (group.value.isNotEmpty) yield (group.key, group.value);
-    }
-  }
-
   ({double height, double? selected}) _measure(double width) {
     final columns = _columnsFor(width);
-    double height = 0;
-    double? selected;
-    for (final (_, profiles) in _groups) {
-      height += _headerHeight;
-      final index = profiles.indexWhere((p) => p.id == widget.currentProfileId);
-      if (index >= 0) {
-        selected =
-            height + (index ~/ columns) * (_profileItemHeight + widget.spacing);
-      }
-      height +=
-          (profiles.length / columns).ceil() *
-              (_profileItemHeight + widget.spacing) -
-          widget.spacing;
-    }
-    return (height: height + _padding.vertical, selected: selected);
+    final index = widget.profiles.indexWhere(
+      (p) => p.id == widget.currentProfileId,
+    );
+    final stride = _profileItemHeight + widget.spacing;
+    return (
+      height:
+          (widget.profiles.length / columns).ceil() * stride -
+          widget.spacing +
+          _padding.vertical,
+      selected: index < 0 ? null : (index ~/ columns) * stride,
+    );
   }
 
   double? _revealOffset({
@@ -315,47 +352,25 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
           controller: _controller,
           slivers: [
             SliverPadding(padding: EdgeInsets.only(top: _padding.top)),
-            for (final (title, profiles) in _groups) ...[
-              SliverToBoxAdapter(
-                child: SizedBox(
-                  height: _headerHeight,
-                  child: Padding(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: _horizontalPadding,
-                    ),
-                    child: Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: Text(
-                        title,
-                        style: AppTextStyle.subheadline.of(
-                          context,
-                          emphasized: true,
-                        ),
-                      ),
-                    ),
-                  ),
+            SliverPadding(
+              padding: EdgeInsets.symmetric(horizontal: _horizontalPadding),
+              sliver: SliverGrid.builder(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: _columnsFor(constraints.maxWidth),
+                  mainAxisSpacing: widget.spacing,
+                  crossAxisSpacing: widget.spacing,
+                  mainAxisExtent: _profileItemHeight,
+                ),
+                itemCount: widget.profiles.length,
+                itemBuilder: (context, index) => ProfileItem(
+                  key: ValueKey(widget.profiles[index].id),
+                  profile: widget.profiles[index],
+                  groupValue: widget.currentProfileId,
+                  onChanged: (id) =>
+                      ref.read(currentProfileIdProvider.notifier).value = id,
                 ),
               ),
-              SliverPadding(
-                padding: EdgeInsets.symmetric(horizontal: _horizontalPadding),
-                sliver: SliverGrid.builder(
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: _columnsFor(constraints.maxWidth),
-                    mainAxisSpacing: widget.spacing,
-                    crossAxisSpacing: widget.spacing,
-                    mainAxisExtent: _profileItemHeight,
-                  ),
-                  itemCount: profiles.length,
-                  itemBuilder: (context, index) => ProfileItem(
-                    key: ValueKey(profiles[index].id),
-                    profile: profiles[index],
-                    groupValue: widget.currentProfileId,
-                    onChanged: (id) =>
-                        ref.read(currentProfileIdProvider.notifier).value = id,
-                  ),
-                ),
-              ),
-            ],
+            ),
             SliverPadding(padding: EdgeInsets.only(bottom: _padding.bottom)),
           ],
         );
@@ -611,7 +626,10 @@ class ProfileItem extends ConsumerWidget {
         radius: AppCorner.xl,
         isSelected: isSelected,
         onPressed: () async {
-          if (!isSelected && ownership == HorizonOwnership.bound) {
+          if (!isSelected &&
+              (ownership == HorizonOwnership.bound ||
+                  (ownership == HorizonOwnership.unverified &&
+                      !ref.read(safeModeProvider)))) {
             dialogs.showBanner('请从服务网页重新授权此设备');
             return;
           }
@@ -645,7 +663,7 @@ class ProfileItem extends ConsumerWidget {
             ],
           ),
           title: ChipTitle(
-            title: _displayProfileTitle(profile, ownership),
+            title: profile.realLabel,
             expire: subscriptionInfo?.expireDate,
             style: AppTextStyle.headline.of(context),
           ),
@@ -731,11 +749,15 @@ class _ReorderableProfilesSheetState
   void _handleSave() {
     Navigator.of(context).pop();
     final latest = ref.read(profilesProvider);
-    final ids = {for (final profile in profiles) profile.id};
-    ref.read(profilesProvider.notifier).reorder([
+    // Only move the rows the user could see, keeping hidden profiles in place.
+    final visible = [
       for (final profile in profiles) ?latest.getProfile(profile.id),
+    ];
+    final ids = {for (final profile in visible) profile.id};
+    var index = 0;
+    ref.read(profilesProvider.notifier).reorder([
       for (final profile in latest)
-        if (!ids.contains(profile.id)) profile,
+        ids.contains(profile.id) ? visible[index++] : profile,
     ]);
   }
 

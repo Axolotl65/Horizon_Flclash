@@ -2,6 +2,8 @@ import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/manager/app_manager.dart';
 import 'package:fl_clash/models/common.dart';
+import 'package:fl_clash/my_plan/account_menu.dart';
+import 'package:fl_clash/my_plan/subscription_switch.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/widgets/widgets.dart';
@@ -88,6 +90,15 @@ class _HomeShell extends ConsumerWidget {
                   ),
                 ),
                 PositionedDirectional(
+                  end: 16,
+                  bottom:
+                      16 +
+                      (isMobile && floating
+                          ? NavigationDock.insetOf(context)
+                          : 0),
+                  child: const SafeArea(child: HorizonReturnButton()),
+                ),
+                PositionedDirectional(
                   start: 0,
                   end: 0,
                   bottom: 0,
@@ -100,7 +111,11 @@ class _HomeShell extends ConsumerWidget {
                             for (final item in navigationItems)
                               NavigationDockDestination(
                                 glyph: item.glyph,
-                                label: item.label.label,
+                                label: horizonPageTitle(
+                                  context,
+                                  ref,
+                                  item.label,
+                                ),
                               ),
                           ],
                           selectedIndex: state.currentIndex,
@@ -126,7 +141,7 @@ class _HomeShell extends ConsumerWidget {
                         glyph: item.glyph,
                         filled: index == state.currentIndex,
                       ),
-                      label: item.label.label,
+                      label: horizonPageTitle(context, ref, item.label),
                     ),
                 ],
                 selectedIndex: state.currentIndex,

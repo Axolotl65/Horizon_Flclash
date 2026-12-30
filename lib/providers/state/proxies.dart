@@ -28,10 +28,12 @@ bool _hasSelection(Proxy proxy) => proxy.now?.isNotEmpty ?? false;
 ProxyState proxyState(Ref ref) {
   final suspend = ref.watch(suspendProvider);
   final isStart = ref.watch(runTimeProvider.select((state) => state != null));
+  final systemProxy =
+      !ref.watch(safeModeProvider) && ref.watch(effectiveSystemProxyProvider);
   final systemProxySelector = ref.watch(
     networkSettingProvider.select(
       (state) => SystemProxySelectorState(
-        systemProxy: state.systemProxy,
+        systemProxy: systemProxy,
         bypassDomain: state.bypassDomain,
         pacScript: state.pacMode ? state.pacScript : null,
       ),

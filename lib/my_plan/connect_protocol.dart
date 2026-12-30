@@ -292,7 +292,7 @@ class ConnectClient {
   Future<Map<String, dynamic>> _call(
     String issuer,
     String action, {
-    Map<String, String>? body,
+    Map<String, Object>? body,
     String? bearer,
   }) async {
     try {
@@ -301,6 +301,7 @@ class ConnectClient {
         data: body,
         options: Options(
           validateStatus: (status) => status == 200,
+          receiveDataWhenStatusError: action != 'device-mode',
           method: body == null ? 'GET' : 'POST',
           contentType: action == 'token'
               ? Headers.formUrlEncodedContentType
@@ -314,6 +315,10 @@ class ConnectClient {
       final status = error.response?.statusCode;
       if (status == 401 || status == 403) {
         throw const ConnectException('unauthorized');
+      }
+      if (action == 'device-mode') {
+        if (status == 409) throw const ConnectException('version_conflict');
+        if (status == 404) throw const ConnectException('unsupported');
       }
       if (status == 400) throw const ConnectException('invalid_grant');
       throw const ConnectException('request_failed');
@@ -566,6 +571,27 @@ class ConnectClient {
       bearer: tokens.accessToken,
     );
     if (result['status'] != 'revoked') throw _invalid;
+  }
+
+  Future<int> switchDeviceMode(
+    ConnectTokens tokens, {
+    required String mode,
+    required int version,
+  }) async {
+    final result = await _call(
+      tokens.issuer,
+      'device-mode',
+      body: {'mode': mode, 'version': version},
+      bearer: tokens.accessToken,
+    );
+    final next = result['version'];
+    if (result['mode'] != mode ||
+        next is! int ||
+        next <= 0 ||
+        (next != version && next != version + 1)) {
+      throw _invalid;
+    }
+    return next;
   }
 
   Future<void> receipt(

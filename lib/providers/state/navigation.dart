@@ -3,6 +3,8 @@ part of '../state.dart';
 @riverpod
 NavigationItemsState navigationItemsState(Ref ref) {
   final managed = ref.watch(myPlanManagedActiveProvider);
+  final workspace = ref.watch(horizonWorkspaceProvider);
+  final advanced = workspace && ref.watch(horizonAdvancedProvider);
   final openLogs = ref.watch(appSettingProvider).openLogs;
   final hasProfiles = ref.watch(
     profilesProvider.select((state) => state.isNotEmpty),
@@ -24,7 +26,16 @@ NavigationItemsState navigationItemsState(Ref ref) {
               hasProxies: !managed && (!isInit ? hasProfiles : hasProxies),
               capturing: capturing,
             )
-            .where((item) => managed || item.label != PageLabel.myPlan)
+            .where(
+              (item) => switch (item.label) {
+                PageLabel.dashboard => true,
+                PageLabel.myPlan => managed,
+                PageLabel.horizonRoutes => advanced,
+                PageLabel.horizonSettings => workspace,
+                PageLabel.profiles || PageLabel.proxies => !workspace,
+                _ => !workspace || advanced,
+              },
+            )
             .toList() ??
         const [],
   );

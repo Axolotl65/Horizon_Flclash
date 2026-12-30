@@ -1,4 +1,5 @@
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/my_plan/horizon_takeover.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
@@ -66,10 +67,8 @@ class _TakeoverRow extends ConsumerWidget {
     final systemProxy = kind == TakeoverSwitch.systemProxy;
     final title = _titleOf(context, kind);
     final value = systemProxy
-        ? ref.watch(networkSettingProvider.select((state) => state.systemProxy))
-        : ref.watch(
-            patchClashConfigProvider.select((state) => state.tun.enable),
-          );
+        ? ref.watch(effectiveSystemProxyProvider)
+        : ref.watch(effectiveTunProvider);
     final on = systemProxy
         ? appLocalizations.portValue(
             ref.watch(
@@ -78,12 +77,8 @@ class _TakeoverRow extends ConsumerWidget {
           )
         : appLocalizations.enabled;
     void change(bool value) => systemProxy
-        ? ref
-              .read(networkSettingProvider.notifier)
-              .update((state) => state.copyWith(systemProxy: value))
-        : ref
-              .read(patchClashConfigProvider.notifier)
-              .update((state) => state.copyWith.tun(enable: value));
+        ? ref.read(systemActionProvider.notifier).updateSystemProxy(value)
+        : ref.read(systemActionProvider.notifier).updateTun(value);
     return DashboardSwitchRow(
       glyph: systemProxy ? AppGlyphs.shuffle : AppGlyphs.vpn,
       title: title,

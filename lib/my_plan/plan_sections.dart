@@ -28,6 +28,7 @@ class MyPlanSummaryHeader extends StatelessWidget {
   final bool isSyncing;
   final bool isAddingProfile;
   final bool hasMatchedProfile;
+  final bool embedded;
   final Widget? subscriptionStatus;
   final Uri? subscriptionUrl;
   final VoidCallback onOpenNodes;
@@ -45,6 +46,7 @@ class MyPlanSummaryHeader extends StatelessWidget {
     required this.isSyncing,
     required this.isAddingProfile,
     required this.hasMatchedProfile,
+    this.embedded = false,
     this.subscriptionStatus,
     required this.subscriptionUrl,
     required this.onOpenNodes,
@@ -191,20 +193,21 @@ class MyPlanSummaryHeader extends StatelessWidget {
           amount,
           style: AppTextStyle.headline.of(context, emphasized: true).toTabular,
         ),
-        for (final (label, group) in [
-          (isZh ? '入口' : 'Entry', dashboard.entries),
-          (isZh ? '纯出口' : 'Exit only', dashboard.exits),
-        ])
-          if (group.isNotEmpty)
-            TonalChip(
-              label:
-                  '$label ${myPlanL10n.nodeStatusSummary(group.where((n) => n.isHealthy).length, group.length)}',
-              color: cs.surfaceContainerHighest,
-              foregroundColor: group.every((n) => n.isHealthy)
-                  ? cs.success
-                  : cs.warning,
-              onPressed: onOpenNodes,
-            ),
+        if (!embedded)
+          for (final (label, group) in [
+            (isZh ? '入口' : 'Entry', dashboard.entries),
+            (isZh ? '纯出口' : 'Exit only', dashboard.exits),
+          ])
+            if (group.isNotEmpty)
+              TonalChip(
+                label:
+                    '$label ${myPlanL10n.nodeStatusSummary(group.where((n) => n.isHealthy).length, group.length)}',
+                color: cs.surfaceContainerHighest,
+                foregroundColor: group.every((n) => n.isHealthy)
+                    ? cs.success
+                    : cs.warning,
+                onPressed: onOpenNodes,
+              ),
       ],
     );
     return LayoutBuilder(
@@ -239,12 +242,13 @@ class MyPlanSummaryHeader extends StatelessWidget {
                       ? null
                       : onAddOrSyncProfile,
                 ),
-            IconButton(
-              key: const ValueKey('my_plan_account_menu'),
-              tooltip: localizations.account,
-              icon: const GlyphIcon(AppGlyphs.more),
-              onPressed: () => _openAccount(context),
-            ),
+            if (!embedded)
+              IconButton(
+                key: const ValueKey('my_plan_account_menu'),
+                tooltip: localizations.account,
+                icon: const GlyphIcon(AppGlyphs.more),
+                onPressed: () => _openAccount(context),
+              ),
           ],
         );
         final traffic = PressSurface(

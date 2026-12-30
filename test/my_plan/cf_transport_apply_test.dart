@@ -6,6 +6,7 @@ import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/my_plan/cf_optimizer.dart';
 import 'package:fl_clash/my_plan/managed_surface.dart';
+import 'package:fl_clash/my_plan/horizon_takeover.dart';
 import 'package:fl_clash/my_plan/port_state.dart';
 import 'package:fl_clash/my_plan/ports.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -68,6 +69,7 @@ void main() {
           profilesProvider.overrideWith(() => TestProfiles([profile])),
           currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
           myPlanManagedActiveProvider.overrideWithValue(true),
+          effectiveTunProvider.overrideWithValue(false),
           horizonAdvancedProvider.overrideWith((_) => advanced),
           coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
           setupStateProvider.overrideWith(

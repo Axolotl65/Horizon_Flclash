@@ -4,6 +4,7 @@ import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/features/form/form.dart';
 import 'package:fl_clash/my_plan/connect_entry.dart';
 import 'package:fl_clash/my_plan/connect_home.dart';
+import 'package:fl_clash/my_plan/state.dart';
 import 'package:fl_clash/plugins/app.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
@@ -115,12 +116,14 @@ class AddProfileMenu extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final appLocalizations = context.appLocalizations;
-    final safeMode = ref.watch(safeModeProvider);
+    final showGuide =
+        !ref.watch(safeModeProvider) &&
+        ref.watch(myPlanSessionProvider) == null;
     return PopupAnchor(
       targetBuilder: builder,
       popupBuilder: (_) => PopupMenu(
         items: [
-          if (!safeMode)
+          if (showGuide)
             PopupMenuItem(
               glyph: AppGlyphs.link,
               label: Localizations.localeOf(context).languageCode == 'zh'

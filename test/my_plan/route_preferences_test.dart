@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:crypto/crypto.dart';
 import 'package:fl_clash/my_plan/route_measurements.dart';
 import 'package:fl_clash/my_plan/view.dart';
+import 'package:fl_clash/pages/home.dart';
 import 'package:fl_clash/common/app_ports.dart';
 import 'package:fl_clash/common/service_probe.dart' show routedOutbound;
 import 'package:fl_clash/providers/ip_quality.dart';
@@ -73,9 +74,37 @@ final other = profile.copyWith(
   url: 'https://other.example.test/b',
   label: 'Local',
 );
+
+class _DeviceClient extends ConnectClient {
+  final switches = <(String, int)>[];
+  @override
+  Future<ConnectTokens> refresh(ConnectTokens tokens) async => tokens;
+  @override
+  Future<int> switchDeviceMode(
+    ConnectTokens tokens, {
+    required String mode,
+    required int version,
+  }) async {
+    switches.add((mode, version));
+    return version + 1;
+  }
+}
+
+class _DeviceDownload extends ProfilesAction {
+  _DeviceDownload(this.save);
+  final Future<void> Function() save;
+  @override
+  Future<void> updateProfile(
+    Profile profile, {
+    bool showLoading = false,
+    bool restore = false,
+  }) => save();
+}
+
+final deviceClient = _DeviceClient();
 final session = MyPlanSession(
   grant: ConnectAccess(
-    ConnectClient(),
+    deviceClient,
     ConnectTokens.restore(
       '{"issuer":"https://panel.example.test","capabilities":["profile"],"refresh_token":"fcr_test","device_id":"test","username":"demo","account_id":"demo"}',
     ),
@@ -381,7 +410,9 @@ void main() {
         url: profile.url,
         label: profile.label,
         accountKey: myPlanAccountKey(session),
-        yamlSha256: '',
+        yamlSha256: sha256.convert([1]).toString(),
+        downloadedVersion: sha256.convert([1]).toString(),
+        appliedVersion: sha256.convert([1]).toString(),
         metaDigest: computeProfileMetaDigest(profile),
         syncedAtIso: '',
       );
@@ -442,8 +473,8 @@ void main() {
         ],
         mihomoSubscriptionUrl: Uri.parse(profile.url),
       );
-      final managedTree = MyPlanRoutingTree.fromJson({
-        'device_plan_version': 4,
+      MyPlanRoutingTree managedTree() => MyPlanRoutingTree.fromJson({
+        'device_plan_version': 4 + deviceClient.switches.length,
         'node_options': [
           for (final node in dashboard.nodes)
             {
@@ -487,6 +518,7 @@ void main() {
           groupsProvider.overrideWithValue(const [
             Group(
               name: 'PROXY',
+              now: 'Tokyo',
               type: GroupType.Selector,
               all: [
                 Proxy(name: 'Tokyo', type: 'ss'),
@@ -524,11 +556,18 @@ void main() {
           profilesProvider.overrideWith(() => TestProfiles(profiles)),
           currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
           myPlanProfileIntegrityStoreProvider.overrideWithValue(store),
-          myPlanProfileBytesReaderProvider.overrideWithValue((_) async => null),
+          myPlanProfileBytesReaderProvider.overrideWithValue(
+            (_) async => Uint8List.fromList([1]),
+          ),
+          profilesActionProvider.overrideWith(
+            () => _DeviceDownload(
+              () => store.save(baseline(deviceClient.switches.last.$1)),
+            ),
+          ),
           myPlanDashboardProvider(session).overrideWith((_) async => dashboard),
           myPlanRoutingTreeProvider(
             session,
-          ).overrideWithBuild((_, _) async => managedTree),
+          ).overrideWithBuild((_, _) async => managedTree()),
         ],
       );
       addTearDown(container.dispose);
@@ -584,6 +623,58 @@ void main() {
       container
           .read(cfActivityProvider.notifier)
           .record('东京  42 ms', at: DateTime(2026, 12, 12, 14, 36));
+      tester.view.physicalSize = const Size(1220, 845);
+      container
+          .read(appSettingProvider.notifier)
+          .update((s) => s.copyWith(sidebarExpanded: true));
+      await render(const HomePage());
+      await capture(tester, 'advanced');
+      expect(find.byKey(const Key('horizon_account')), findsOneWidget);
+      expect(find.text('线路与分流'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('horizon_account')));
+      await tester.pumpAndSettle();
+      expect(find.text('普通模式'), findsOneWidget);
+      await tester.tap(find.text('普通模式'));
+      await tester.pumpAndSettle();
+      expect(find.text('切换到普通模式？'), findsOneWidget);
+      expect(deviceClient.switches, isEmpty);
+      await tester.tap(find.text('切换'));
+      await tester.pumpAndSettle();
+      expect(deviceClient.switches, [('basic', 4)]);
+      expect(container.read(horizonAdvancedProvider), isFalse);
+      expect(find.text('使用其他订阅'), findsOneWidget);
+      expect(find.text('添加订阅'), findsNothing);
+      container
+          .read(currentPageLabelProvider.notifier)
+          .toPage(PageLabel.dashboard);
+      await tester.pumpAndSettle();
+      expect(find.text('线路与分流'), findsNothing);
+      expect(find.text('首页'), findsWidgets);
+      await capture(tester, 'basic');
+      container
+          .read(currentPageLabelProvider.notifier)
+          .toPage(PageLabel.horizonSettings);
+      await tester.pumpAndSettle();
+      expect(find.byType(BasicSettings), findsOneWidget);
+      await tester.tap(find.byKey(const Key('horizon_account')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('进阶模式'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('切换'));
+      await tester.pumpAndSettle();
+      expect(deviceClient.switches, [('basic', 4), ('advanced', 5)]);
+      expect(find.text('添加订阅'), findsOneWidget);
+      await capture(tester, 'subscriptions');
+      tester.view.physicalSize = const Size(390, 844);
+      await render(const HomePage(), dark: true);
+      await tester.pumpAndSettle();
+      expect(find.text('添加订阅'), findsOneWidget);
+      await capture(tester, 'subscriptions-mobile');
+      expect(tester.takeException(), isNull);
+      container
+          .read(currentPageLabelProvider.notifier)
+          .toPage(PageLabel.dashboard);
+      await tester.pumpAndSettle();
       for (final width in [1320, 820, 390]) {
         tester.view.physicalSize = Size(
           width.toDouble(),
@@ -604,8 +695,8 @@ void main() {
         expect(find.byType(OutboundModeCard), findsNothing);
         expect(find.textContaining('42 ms'), findsOneWidget);
         expect(tester.takeException(), isNull);
-        expect(find.text('入口节点'), findsOneWidget);
-        expect(find.text('纯出口节点'), findsOneWidget);
+        expect(find.text('入口'), findsOneWidget);
+        expect(find.text('出口'), findsOneWidget);
         await capture(tester, 'home-$width');
       }
       Future<void> revealRoute(String key) async {
@@ -622,7 +713,7 @@ void main() {
       }
 
       await tester.tap(find.byKey(const Key('dashboard_scene_Default')));
-      expect(container.read(shownPageLabelProvider), PageLabel.myPlan);
+      expect(container.read(shownPageLabelProvider), PageLabel.horizonRoutes);
       for (final width in [1320, 820, 390]) {
         tester.view.physicalSize = Size(
           width.toDouble(),
@@ -630,17 +721,14 @@ void main() {
         );
         final dockInset = width == 390 ? 84.0 : 0.0;
         await render(
-          BottomInsetScope(inset: dockInset, child: const MyPlanView()),
+          BottomInsetScope(
+            inset: dockInset,
+            child: const MyPlanView(section: PageLabel.horizonRoutes),
+          ),
         );
         await tester.pump(const Duration(milliseconds: 500));
-        final tabs = find.byKey(const Key('my_plan_segmented_tabs'));
-        final header = find.byKey(const Key('my_plan_summary_header'));
-        expect(tester.getTopLeft(header).dy, lessThanOrEqualTo(24));
-        expect(
-          tester.getTopLeft(tabs).dy - tester.getBottomLeft(header).dy,
-          greaterThanOrEqualTo(12),
-        );
-        expect(find.byKey(const Key('my_plan_sync_action')), findsOneWidget);
+        expect(find.byKey(const Key('my_plan_summary_header')), findsNothing);
+        expect(find.byKey(const Key('my_plan_segmented_tabs')), findsNothing);
         await tapRoute('part_entry');
         await capture(tester, 'entry-$width');
         await tapRoute('part_exit');
@@ -675,24 +763,14 @@ void main() {
         expect(tester.takeException(), isNull);
       }
       await render(const ConnectHome());
-      final media = find.byKey(const Key('dashboard_scene_Media'));
-      await tester.ensureVisible(media);
-      await tester.pump();
-      await tester.tap(media);
-      await render(const MyPlanView(), dark: true);
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(
-        tester
-            .widget<MyPlanRoutingTreeSection>(
-              find.byType(MyPlanRoutingTreeSection),
-            )
-            .draft
-            ?.scene,
-        'Media',
+      expect(find.byKey(const Key('dashboard_scene_Media')), findsNothing);
+      await render(
+        const MyPlanView(section: PageLabel.horizonRoutes),
+        dark: true,
       );
-      expect(find.byKey(const Key('pick_exit_managed_home')), findsNothing);
-      await tapRoute('part_exit');
-      expect(find.byKey(const Key('pick_exit_managed_home')), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(MyPlanRoutingTreeSection), findsOneWidget);
+      expect(find.byKey(const Key('my_plan_segmented_tabs')), findsNothing);
       await capture(tester, 'scene-390-dark');
       await render(const ConnectHome());
       container.read(currentProfileIdProvider.notifier).value = other.id;
@@ -710,9 +788,8 @@ void main() {
       await tester.pump();
       expect(find.byType(ManagedSubscriptionCard), findsOneWidget);
       await render(const ProfilesView());
-      expect(find.text('其他配置'), findsOneWidget);
-      expect(find.text('panel.example.test'), findsOneWidget);
-      expect(find.text('来源待核实'), findsOneWidget);
+      expect(find.text('旧订阅'), findsNothing);
+      expect(find.text('panel.example.test'), findsNothing);
       expect(find.text('Local'), findsOneWidget);
       await capture(tester, 'profiles-signed-in');
       await render(const ConnectHome());
@@ -723,10 +800,10 @@ void main() {
       expect(find.text('我的订阅'), findsNothing);
       expect(find.textContaining('42 ms'), findsNothing);
       await capture(tester, 'restricted-390');
-      await render(const ProfilesView(picker: true));
-      expect(find.text('其他配置'), findsOneWidget);
+      await render(const ProfilesView(recovery: true));
+      expect(find.text('本地副本'), findsOneWidget);
       expect(container.read(profilesProvider), profiles);
-      expect(find.text('未授权的本地副本'), findsOneWidget);
+      expect(find.text('已停止同步 · 请从网页重新授权'), findsOneWidget);
       await capture(tester, 'profiles-390');
       await render(const ProfilesView());
       await tester.tap(find.byTooltip('添加配置'));

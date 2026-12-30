@@ -405,7 +405,9 @@ class SetupAction extends _$SetupAction {
   Future<void> updateConfig() async {
     await globalState.safeRun(() async {
       final patchConfig = ref.read(patchClashConfigProvider);
-      final shouldContinueSetup = await requestAdmin(patchConfig.tun.enable);
+      final shouldContinueSetup = await requestAdmin(
+        ref.read(effectiveTunProvider),
+      );
       if (!shouldContinueSetup) {
         await _restartCoreAfterAuthorization();
         return;
@@ -576,7 +578,7 @@ class SetupAction extends _$SetupAction {
   /// the apply inside the restart must not hand off to the restart it runs in.
   /// Returns whether it was granted now.
   Future<bool> _authorizeTunBeforeRestart() async {
-    return !await requestAdmin(ref.read(patchClashConfigProvider).tun.enable);
+    return !await requestAdmin(ref.read(effectiveTunProvider));
   }
 
   void _forgetTunAuthorization() {
@@ -796,7 +798,7 @@ class SetupAction extends _$SetupAction {
     return patchConfig.copyWith(
       mode: ref.read(effectiveOutboundModeProvider),
       tun: patchConfig.tun.copyWith(
-        enable: patchConfig.tun.enable && authorized,
+        enable: ref.read(effectiveTunProvider) && authorized,
       ),
       externalController: patchConfig.secret.isEmpty
           ? ExternalControllerStatus.close
@@ -824,6 +826,8 @@ class SetupAction extends _$SetupAction {
     );
     authorizationNotifier.value = TunAuthorizationState.unauthorized;
 
+    final managed = ref.read(managedTakeoverProvider);
+    final advanced = managed && ref.read(horizonAdvancedProvider);
     final code = await authorizeCore();
 
     switch (code) {
@@ -835,9 +839,13 @@ class SetupAction extends _$SetupAction {
         return true;
       case AuthorizeCode.error:
         authorizationNotifier.value = TunAuthorizationState.none;
-        ref
-            .read(patchClashConfigProvider.notifier)
-            .update((state) => state.copyWith.tun(enable: false));
+        if (managed) {
+          ref.read(horizonTakeoverProvider.notifier).denied(advanced);
+        } else {
+          ref
+              .read(patchClashConfigProvider.notifier)
+              .update((state) => state.copyWith.tun(enable: false));
+        }
         dialogs.showBanner(
           currentAppLocalizations.tunAuthorizationFailed,
           level: BannerLevel.error,
@@ -854,7 +862,11 @@ class SetupAction extends _$SetupAction {
     if (profileId == null) return null;
     final profiles = ref.read(profilesProvider);
     if (profiles.isEmpty) return null;
-    final fallback = profiles.first;
+    final fallback = _ordinaryProfileFallback(ref, profiles);
+    if (fallback == null) {
+      ref.read(currentProfileIdProvider.notifier).value = null;
+      return null;
+    }
     commonPrint.log(
       'profile $profileId is missing, falling back to ${fallback.id}',
       logLevel: LogLevel.warning,
@@ -890,7 +902,9 @@ class SetupAction extends _$SetupAction {
     }
     commonPrint.log('setup ===> ${profile?.realLabel}');
     final patchConfig = ref.read(patchClashConfigProvider);
-    final shouldContinueSetup = await requestAdmin(patchConfig.tun.enable);
+    final shouldContinueSetup = await requestAdmin(
+      ref.read(effectiveTunProvider),
+    );
     if (!shouldContinueSetup) {
       return _SetupTaskResult.handoffToCoreRestart;
     }

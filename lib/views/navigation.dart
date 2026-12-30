@@ -5,7 +5,6 @@ import 'package:fl_clash/my_plan/connect_home.dart';
 import 'package:fl_clash/my_plan/view.dart';
 import 'package:fl_clash/ui/icons/app_glyphs.dart';
 import 'package:fl_clash/views/views.dart';
-import 'package:flutter/widgets.dart';
 
 class Navigation implements NavigationPort {
   static Navigation? _instance;
@@ -23,10 +22,14 @@ class Navigation implements NavigationPort {
         builder: (_) => const ConnectHome(),
       ),
       NavigationItem(
-        glyph: AppGlyphs.account,
+        glyph: AppGlyphs.profiles,
         label: PageLabel.myPlan,
-        builder: (_) =>
-            const MyPlanView(key: GlobalObjectKey(PageLabel.myPlan)),
+        builder: (_) => const MyPlanView(section: PageLabel.myPlan),
+      ),
+      NavigationItem(
+        glyph: AppGlyphs.split,
+        label: PageLabel.horizonRoutes,
+        builder: (_) => const MyPlanView(section: PageLabel.horizonRoutes),
       ),
       NavigationItem(
         glyph: AppGlyphs.proxies,
@@ -66,6 +69,11 @@ class Navigation implements NavigationPort {
         label: PageLabel.tools,
         builder: (_) => const ToolsView(),
         modes: [NavigationItemMode.desktop, NavigationItemMode.mobile],
+      ),
+      NavigationItem(
+        glyph: AppGlyphs.settings,
+        label: PageLabel.horizonSettings,
+        builder: (_) => const MyPlanView(section: PageLabel.horizonSettings),
       ),
     ];
   }

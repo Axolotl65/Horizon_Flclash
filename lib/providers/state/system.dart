@@ -7,10 +7,14 @@ UpdateParams updateParams(Ref ref) {
   );
   final options = ref.watch(coreOptionsProvider);
   final mode = ref.watch(effectiveOutboundModeProvider);
+  final tun = ref.watch(effectiveTunProvider);
   return ref.watch(
     patchClashConfigProvider.select(
       (state) => state
-          .copyWith(mode: mode)
+          .copyWith(
+            mode: mode,
+            tun: state.tun.copyWith(enable: tun),
+          )
           .toUpdateParams(
             authentication: authentication.credentials,
             options: options,
@@ -64,13 +68,8 @@ setupPatch(Ref ref) {
 @riverpod
 TrayState trayState(Ref ref) {
   final isStart = ref.watch(runTimeProvider.select((state) => state != null));
-  final systemProxy = ref.watch(
-    networkSettingProvider.select((state) => state.systemProxy),
-  );
-  final clashConfig = ref.watch(
-    patchClashConfigProvider.select(
-      (state) => (mixedPort: state.mixedPort, tunEnable: state.tun.enable),
-    ),
+  final mixedPort = ref.watch(
+    patchClashConfigProvider.select((state) => state.mixedPort),
   );
   final appSetting = ref.watch(
     appSettingProvider.select(
@@ -89,10 +88,10 @@ TrayState trayState(Ref ref) {
 
   return TrayState(
     mode: ref.watch(effectiveOutboundModeProvider),
-    port: clashConfig.mixedPort,
+    port: mixedPort,
     autoLaunch: appSetting.autoLaunch,
-    systemProxy: systemProxy,
-    tunEnable: clashConfig.tunEnable,
+    systemProxy: ref.watch(effectiveSystemProxyProvider),
+    tunEnable: ref.watch(effectiveTunProvider),
     isStart: isStart,
     suspended: isStart && suspended,
     groups: groups,

@@ -124,6 +124,19 @@ class _ToolViewState extends ConsumerState<ToolsView> {
   }
 }
 
+class BasicSettings extends StatelessWidget {
+  const BasicSettings({super.key});
+  @override
+  Widget build(BuildContext context) => generateSection(
+    items: [
+      const _LocaleItem(),
+      const _ThemeItem(),
+      if (system.isAndroid) const _AccessItem(),
+      const _InfoItem(),
+    ],
+  );
+}
+
 class _LocaleItem extends ConsumerWidget {
   const _LocaleItem();
 

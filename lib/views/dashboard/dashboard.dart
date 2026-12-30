@@ -11,6 +11,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 import 'package:fl_clash/my_plan/managed_dashboard.dart';
+import 'package:fl_clash/my_plan/account_menu.dart';
+import 'package:fl_clash/my_plan/managed_surface.dart';
 
 import 'edit.dart';
 import 'layout.dart';
@@ -78,8 +80,14 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
       backgroundColor: DashboardColors.of(context).page,
       title: editing
           ? appLocalizations.editDashboard
+          : widget.managed
+          ? horizonPageTitle(context, ref, PageLabel.dashboard)
           : appLocalizations.dashboard,
       actions: [
+        if (widget.managed &&
+            ref.watch(isMobileViewProvider) &&
+            ref.watch(horizonWorkspaceProvider))
+          const HorizonAccountButton(),
         if (!editing) const LiveStatusButton(),
         if (editable && !editing)
           AppBarActionButton(
