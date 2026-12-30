@@ -114,7 +114,9 @@ class _ServiceView {
 }
 
 class ServiceStatusCard extends ConsumerStatefulWidget {
-  const ServiceStatusCard({super.key, this.columns = 2});
+  const ServiceStatusCard({super.key, this.columns = 2, this.listRows});
+
+  final int? listRows;
 
   final int columns;
 
@@ -170,7 +172,7 @@ class _ServiceStatusCardState extends ConsumerState<ServiceStatusCard> {
     final mobile = !density.isDesktop;
     final appLocalizations = context.appLocalizations;
     // At most four: what the Core checks at once (serviceCheckConcurrency).
-    final shownCount = (mobile ? 1 : 2) * widget.columns;
+    final shownCount = widget.listRows ?? (mobile ? 1 : 2) * widget.columns;
     final stacked = widget.columns == 1;
     final shown = ref
         .watch(enabledServiceTargetsProvider)
@@ -195,6 +197,58 @@ class _ServiceStatusCardState extends ConsumerState<ServiceStatusCard> {
         : null;
     Future<void> openSheet() => showServiceStatusSheet(context);
     final scale = DashboardDensityScope.scaleOf(context);
+    if (widget.listRows != null) {
+      return DashboardCard(
+        onTap: openSheet,
+        semanticLabel: appLocalizations.serviceStatus,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              appLocalizations.serviceStatus,
+              style: AppTextStyle.body.of(context, emphasized: true),
+            ),
+            const SizedBox(height: 8),
+            if (services.isEmpty)
+              Text('—', style: DashboardText.label(context)),
+            for (final service in services)
+              Builder(
+                builder: (context) {
+                  final (label, color) = service.statusOf(context);
+                  return SizedBox(
+                    height: (mobile ? 38 : 34) * scale,
+                    child: Row(
+                      spacing: 8,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            service.target.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTextStyle.footnote.of(context),
+                          ),
+                        ),
+                        Expanded(
+                          child: Text(
+                            label,
+                            textAlign: TextAlign.end,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTextStyle.footnote
+                                .of(context)
+                                .toTabular
+                                .copyWith(color: color),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+      );
+    }
     final grid = _ServiceGrid(
       services: services,
       columns: widget.columns,

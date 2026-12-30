@@ -205,7 +205,7 @@ class _CurrentOutboundCardState extends ConsumerState<CurrentOutboundCard> {
                 SizedBox(
                   width: metrics.buttonSlot,
                   child: Center(
-                    child: _StartToggle(
+                    child: DashboardStartToggle(
                       size: metrics.buttonSize,
                       enabled: hasProfile,
                       running: isStart,
@@ -706,8 +706,9 @@ double _morphTurn(double progress) => progress * 2 * math.pi / 9;
 
 /// A circle with a play glyph while stopped that grows the cookie-9 of a
 /// running tunnel, the way the M3 Expressive loader morphs between shapes.
-class _StartToggle extends ConsumerStatefulWidget {
-  const _StartToggle({
+class DashboardStartToggle extends ConsumerStatefulWidget {
+  const DashboardStartToggle({
+    super.key,
     required this.size,
     required this.enabled,
     required this.running,
@@ -720,10 +721,11 @@ class _StartToggle extends ConsumerStatefulWidget {
   final bool suspended;
 
   @override
-  ConsumerState<_StartToggle> createState() => _StartToggleState();
+  ConsumerState<DashboardStartToggle> createState() =>
+      _DashboardStartToggleState();
 }
 
-class _StartToggleState extends ConsumerState<_StartToggle>
+class _DashboardStartToggleState extends ConsumerState<DashboardStartToggle>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
@@ -750,7 +752,7 @@ class _StartToggleState extends ConsumerState<_StartToggle>
       : 0;
 
   @override
-  void didUpdateWidget(_StartToggle oldWidget) {
+  void didUpdateWidget(DashboardStartToggle oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.running != widget.running) {
       widget.running ? _controller.forward() : _controller.reverse();

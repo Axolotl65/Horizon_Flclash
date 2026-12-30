@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/models/models.dart' show TrafficShowExt;
+import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/features/form/form.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
@@ -12,6 +15,7 @@ import 'package:shared_preferences_platform_interface/method_channel_shared_pref
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import 'managed_dashboard.dart';
+import 'route_measurements.dart';
 import 'models.dart';
 import 'outbound_transport.dart';
 import 'outbound_transport_section.dart';
@@ -24,6 +28,7 @@ import 'routing_tree_models.dart';
 
 part 'route_composer.dart';
 part 'route_map.dart';
+part 'route_comparison.dart';
 
 const myPlanRoutingExpandedGroupsPrefKey = 'my_plan_routing_expanded_groups_v1';
 
@@ -161,10 +166,29 @@ final myPlanRoutingExpandedGroupsProvider =
       MyPlanRoutingExpandedGroupsNotifier.new,
     );
 
+Widget _routeSwitch(BuildContext context, SegmentedControl<bool> control) {
+  final cs = context.colorScheme;
+  return SurfaceScope(
+    level: SurfaceLevel.card,
+    child: Theme(
+      data: Theme.of(context).copyWith(
+        colorScheme: cs.copyWith(
+          primary: cs.brightness == Brightness.dark
+              ? cs.surfaceBright
+              : cs.surface,
+          onPrimary: cs.onSurface,
+        ),
+      ),
+      child: control,
+    ),
+  );
+}
+
 class MyPlanRoutingTreeSection extends ConsumerStatefulWidget {
   final MyPlanRoutingTree tree;
   final RouteDraft? draft;
   final Widget? navigation, cfShortcut;
+  final VoidCallback? onOpenWeb;
   final List<MyPlanNodeSummary> nodes;
   final List<MyPlanExternalNode>? externalNodes;
   final bool isAdvancedMode;
@@ -184,6 +208,7 @@ class MyPlanRoutingTreeSection extends ConsumerStatefulWidget {
     required this.tree,
     this.draft,
     this.navigation,
+    this.onOpenWeb,
     this.cfShortcut,
     required this.nodes,
     this.externalNodes,
@@ -413,17 +438,20 @@ class _MyPlanRoutingTreeSectionState
       alignment: isDesktop ? WrapAlignment.end : WrapAlignment.spaceBetween,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        SegmentedControl<bool>(
-          key: const Key('routing_view_switch'),
-          size: TonalButtonSize.compact,
-          segments: [
-            (false, strings.isZh ? '导图' : 'Map'),
-            (true, strings.isZh ? '列表' : 'List'),
-          ],
-          value: _list,
-          onChanged: (list) => setState(() => _list = list),
+        _routeSwitch(
+          context,
+          SegmentedControl<bool>(
+            key: const Key('routing_view_switch'),
+            size: TonalButtonSize.compact,
+            segments: [
+              (false, strings.isZh ? '导图' : 'Map'),
+              (true, strings.isZh ? '列表' : 'List'),
+            ],
+            value: _list,
+            onChanged: (list) => setState(() => _list = list),
+          ),
         ),
-        if (widget.isAdvancedMode)
+        if (widget.onOpenWeb == null && widget.isAdvancedMode)
           TextButton.icon(
             key: const Key('routing_manage_routes_button'),
             icon: const GlyphIcon(AppGlyphs.sliders, size: 16),
@@ -432,12 +460,12 @@ class _MyPlanRoutingTreeSectionState
           ),
       ],
     );
-    if (isDesktop) {
+    if (isDesktop || widget.onOpenWeb != null) {
       return Row(
         spacing: 12,
         children: [
           Expanded(child: title),
-          Expanded(child: actions),
+          if (widget.onOpenWeb != null) actions else Expanded(child: actions),
         ],
       );
     }
@@ -575,7 +603,7 @@ class _MyPlanRoutingTreeSectionState
         final isDesktop = constraints.maxWidth >= 840;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 14,
+          spacing: widget.onOpenWeb == null ? 14 : 8,
           children: [
             _buildToolbar(context, strings, isDesktop: isDesktop),
             if (_error != null) ErrorBanner(message: _error),
@@ -587,10 +615,12 @@ class _MyPlanRoutingTreeSectionState
               ),
             _RouteComposer(
               cfShortcut: widget.cfShortcut,
+              nodes: {for (final node in widget.nodes) node.nodeId: node},
               tree: _saved,
               draft: _draft,
               advanced: widget.isAdvancedMode,
               list: _list,
+              onOpenWeb: widget.onOpenWeb,
               save: widget.onSaveTree,
               saveFavorite: (route) =>
                   _openOutboundSheet(existing: route, asCopy: true),

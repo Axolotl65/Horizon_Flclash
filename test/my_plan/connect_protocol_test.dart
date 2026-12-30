@@ -21,6 +21,41 @@ class _ExpiredClient extends ConnectClient {
 
 void main() {
   test(
+    'web launch waits for original tab without reopening the browser',
+    () async {
+      final service = TestConnectService();
+      final client = ConnectClient(
+        adapter: service,
+        openBrowser: (_) async => fail('second browser launch'),
+      );
+      final pending = client.authorize(
+        ConnectIntent.parse(
+          Uri(
+            scheme: 'flclash-sub',
+            host: 'connect',
+            queryParameters: {'issuer': issuer, 'request': 'tab_example'},
+          ),
+        ),
+      );
+      await service.ready.future;
+      final http = HttpClient()..findProxy = (_) => 'DIRECT';
+      addTearDown(() => http.close(force: true));
+      final uri = Uri.parse(service.prepared['redirect_uri']!).replace(
+        queryParameters: {
+          'iss': issuer,
+          'state': service.prepared['state']!,
+          'code': 'valid',
+        },
+      );
+      final response = await (await http.getUrl(uri)).close();
+      await response.drain<void>();
+      expect(response.statusCode, 200);
+      expect((await pending).deviceId, 'd');
+      expect(service.calls, ['metadata', 'prepare', 'token']);
+    },
+  );
+
+  test(
     'retry starts a fresh transaction only after explicit confirmation',
     () async {
       final client = _ExpiredClient();
@@ -266,9 +301,17 @@ void main() {
   );
 
   test('managed YAML rejects additional control, file, and listening surfaces', () {
-    const base = 'mode: rule\nproxies: []\nproxy-groups: []\nrules: [MATCH]\n';
+    const base =
+        'mode: rule\nproxies: [{type: ss}]\nproxy-groups: []\nrules: [MATCH]\n';
     void check(String yaml) =>
         validateConnectedProfile((utf8.encode(yaml), issuer));
+    expect(
+      () => check(base.replaceFirst('[{type: ss}]', '[]')),
+      throwsA(
+        isA<ConnectException>().having((e) => e.code, 'code', 'nodes_pending'),
+      ),
+    );
+    check('${base}x-horizon-routes: [{name: example, entry: a, exit: b}]');
     check('${base}listeners: [{type: mixed, listen: 127.0.0.1, port: 8888}]');
     for (final extra in [
       'external-controller: 0.0.0.0:9090',
@@ -285,7 +328,7 @@ void main() {
     expect(
       () => check(
         base.replaceFirst(
-          'proxies: []',
+          'proxies: [{type: ss}]',
           'proxies: [{type: ss, plugin: script}]',
         ),
       ),

@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yaml/yaml.dart';
 
 import 'connect_access.dart';
+import 'connect_protocol.dart';
 import 'cf_optimizer.dart';
 import 'port_state.dart';
 import 'models.dart';
@@ -156,6 +157,7 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
     Profile profile, {
     required ValidateConfig validate,
     MyPlanSession? connecting,
+    void Function()? onPending,
     bool importing = false,
     bool restore = false,
   }) async {
@@ -238,7 +240,7 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
       var version = '';
       var digest = '';
       var renames = const <String, String>{};
-      final updated = await profile.update(
+      Future<Profile> fetch() async => profile.update(
         downloaded: await grant?.download(profile.url),
         validate: validate,
         beforeWrite: (headers, bytes) async {
@@ -283,6 +285,24 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
           checkCurrent();
         },
       );
+      late Profile updated;
+      final wait = Stopwatch()..start();
+      for (var attempt = 0; ; attempt++) {
+        checkCurrent();
+        try {
+          updated = await fetch();
+          break;
+        } on ConnectException catch (error) {
+          if (grant == null ||
+              error.code != 'nodes_pending' ||
+              attempt >= 10 ||
+              wait.elapsed >= const Duration(seconds: 40)) {
+            rethrow;
+          }
+          if (attempt == 0) onPending?.call();
+          await Future<void>.delayed(const Duration(seconds: 4));
+        }
+      }
       checkCurrent();
       final same =
           !restore &&

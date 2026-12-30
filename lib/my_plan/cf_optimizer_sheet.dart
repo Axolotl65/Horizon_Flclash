@@ -54,6 +54,8 @@ class MyPlanCfOptimizerSheet extends StatefulWidget {
   final bool independentAuto;
   final String? Function() issue;
   final CfCandidateHistory? history;
+  final CfCandidateHistory Function()? beginProbe;
+  final CfPreference? Function()? currentPreference;
   final List<String> customCidrs;
   final MyPlanCfProbeRunner? probeRunner;
   final MyPlanCfTwoStageProbeRunner? twoStageProbeRunner;
@@ -67,6 +69,8 @@ class MyPlanCfOptimizerSheet extends StatefulWidget {
     this.advanced = false,
     this.independentAuto = false,
     this.history,
+    this.beginProbe,
+    this.currentPreference,
     this.customCidrs = const [],
     this.probeRunner,
     this.twoStageProbeRunner,
@@ -97,6 +101,7 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
   bool _ipv6 = false;
   int _sampleCount = defaultCloudflareSampleCount;
   bool _enableDownloadTest = false;
+  bool _advanced = false;
   bool _probing = false;
   MyPlanCfProbeStage? _probeStage;
   int _progressCompleted = 0;
@@ -158,11 +163,16 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
 
   Future<void> _runProbe() async {
     if (_probing) return;
+    final history = widget.beginProbe?.call() ?? widget.history;
     if (widget.issue() case final message?) {
-      setState(() => _probeError = message);
+      setState(() {
+        _interrupted = true;
+        _probeError = message;
+      });
       return;
     }
     setState(() {
+      _advanced = false;
       _probing = true;
       _completed.clear();
       _results = const [];
@@ -199,7 +209,7 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
         results = await widget.probeRunner!(sniHost: sni);
       } else {
         results = await runCloudflareTwoStageProbe(
-          candidates: (widget.history ?? CfCandidateHistory()).sample(
+          candidates: (history ?? CfCandidateHistory()).sample(
             plan: widget.plan,
             direction: direction,
             ipv6: _ipv6,
@@ -221,7 +231,7 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
         _completed[(direction, result.ip)] = result;
       }
       if (!current()) throw const FormatException('测速已停止');
-      widget.history?.remember(widget.plan, direction, _ipv6, results);
+      history?.remember(widget.plan, direction, _ipv6, results);
       // A responsive edge can still be unusable through the tunnel. The
       // current address is a control in the following proxy comparison.
       if (_mode == CfMode.auto && existing != null) {
@@ -236,11 +246,14 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
     try {
       final pair = await chooseAutomaticCfPair(
         plan: widget.plan,
-        previous: widget.previous,
+        previous: widget.currentPreference == null
+            ? widget.previous
+            : widget.currentPreference!(),
         independent: _mode == CfMode.auto && _independentAuto,
         pick: pick,
       );
       if (!mounted) return;
+      if (!current()) throw const FormatException('测速已停止');
       if (_mode == CfMode.auto && pair != null) {
         Navigator.of(context).pop<MyPlanCfSelectionResult>((
           mode: CfMode.auto,
@@ -361,36 +374,47 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
             ),
             children: [
               generateSection(
-                title: plan.name,
-                footer: (_zh
+                atTop: true,
+                footer: _zh
                     ? '切换地址可能中断现有连接。'
-                    : 'Changing addresses may interrupt active connections.'),
+                    : 'Changing addresses may interrupt active connections.',
                 items: [
                   ListItem(
-                    title: Text(cfDirectionLabel(plan, _zh)),
-                    subtitle: Text(
-                      current ?? (_zh ? '使用订阅域名' : 'Using subscription domain'),
-                      style: AppTextStyle.footnote.of(context).toTabular,
+                    title: Text(_zh ? '优选线路' : 'Route'),
+                    trailing: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: MediaQuery.sizeOf(context).width * .5,
+                      ),
+                      child: Text(
+                        plan.name,
+                        style: AppTextStyle.subheadline.of(context),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
+                    subtitle: current == null
+                        ? null
+                        : Text(
+                            current,
+                            style: AppTextStyle.footnote.of(context).toTabular,
+                          ),
                   ),
                   if (widget.defaultRoute case final route?
                       when route != plan.name)
                     ListItem(
-                      title: Text(
-                        _zh ? '默认线路仍为 $route' : 'Default route remains $route',
-                      ),
-                      subtitle: Text(
-                        _zh ? '固定地址只影响本线路' : 'Pinning affects this route only',
-                      ),
-                    ),
-                  if (widget.advanced)
-                    for (final target in {?plan.upload, ?plan.download})
-                      ListItem(
-                        title: Text(
-                          '${target.host}:${target.port}',
-                          style: AppTextStyle.body.of(context).toTabular,
+                      title: Text(_zh ? '当前使用' : 'In use'),
+                      trailing: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: MediaQuery.sizeOf(context).width * .5,
+                        ),
+                        child: Text(
+                          route,
+                          style: AppTextStyle.subheadline.of(context),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
+                    ),
                 ],
               ),
               ListHeader(title: (_zh ? '优选方式' : 'Selection mode')),
@@ -418,83 +442,102 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
                   onPressed: _probing ? null : _resetSelection,
                 ),
               if (_mode != CfMode.domain) ...[
-                ListHeader(title: (_zh ? 'IP 版本' : 'IP version')),
-                SegmentedControl<bool>(
-                  key: const Key('cf_ip_stack_segment'),
-                  segments: const [(false, 'IPv4'), (true, 'IPv6')],
-                  value: _ipv6,
-                  onChanged: (value) {
-                    if (_probing) {
-                      return;
-                    }
-                    setState(() => _ipv6 = value);
-                  },
-                ),
-                const SizedBox(height: 12),
                 generateSection(
+                  atTop: true,
                   last: true,
                   footer: _enableDownloadTest
                       ? (_zh
                             ? '仅测试前三名，最多下载 3 MiB。'
                             : 'Tests the top three only. Downloads up to 3 MiB total.')
-                      : _mode == CfMode.auto
-                      ? (_zh
-                            ? '连接持续不佳时按设定间隔复测（默认 1 小时），手动测速不限。'
-                            : 'Poor connections trigger retests at the set interval (default 1 hour). Manual tests are unrestricted.')
-                      : (_zh
-                            ? '选择结果即可固定地址。'
-                            : 'Select a result to set a fixed address.'),
+                      : null,
                   items: [
-                    if (_mode == CfMode.auto &&
-                        _canSplit &&
-                        (widget.advanced || _independentAuto))
-                      ListItem.toggle(
-                        title: Text(
-                          (_zh
-                              ? '上下行分别测速'
-                              : 'Test upload and download separately'),
-                        ),
-                        value: _independentAuto,
-                        onChanged: _probing
-                            ? null
-                            : (value) =>
-                                  setState(() => _independentAuto = value),
+                    ListItem(
+                      title: Text(_zh ? '高级选项' : 'Advanced options'),
+                      trailing: GlyphIcon(
+                        _advanced ? AppGlyphs.chevronUp : AppGlyphs.chevronDown,
                       ),
-                    ListItem<int>.options(
-                      key: const Key('cf_sample_count_selector'),
-                      title: Text((_zh ? '测速范围' : 'Sample size')),
-                      value: _sampleCount,
-                      options: _probing
-                          ? [_sampleCount]
-                          : cloudflareSampleCountOptions,
-                      textBuilder: (val) => switch (val) {
-                        24 => (_zh ? '快速（24 个）' : 'Quick (24)'),
-                        48 => (_zh ? '标准（48 个）' : 'Standard (48)'),
-                        96 => (_zh ? '深度（96 个）' : 'Deep (96)'),
-                        _ => (_zh ? '$val 个' : '$val'),
-                      },
-                      onChanged: (val) {
-                        if (_probing) {
-                          return;
-                        }
-                        setState(() => _sampleCount = val);
-                      },
-                    ),
-                    ListItem.toggle(
-                      key: const Key('cf_download_test_switch'),
-                      title: Text((_zh ? '下载测速' : 'Download test')),
-                      subtitle: Text(
-                        _zh
-                            ? '仅测到边缘，不经过代理主机'
-                            : 'Edge only, excluding the proxy server',
-                      ),
-                      value: _enableDownloadTest,
-                      onChanged: _probing
-                          ? null
-                          : (val) => setState(() => _enableDownloadTest = val),
+                      onTap: () => setState(() => _advanced = !_advanced),
                     ),
                   ],
                 ),
+                if (_advanced) ...[
+                  ListHeader(title: (_zh ? 'IP 版本' : 'IP version')),
+                  SegmentedControl<bool>(
+                    key: const Key('cf_ip_stack_segment'),
+                    segments: const [(false, 'IPv4'), (true, 'IPv6')],
+                    value: _ipv6,
+                    onChanged: (value) {
+                      if (_probing) {
+                        return;
+                      }
+                      setState(() => _ipv6 = value);
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  generateSection(
+                    last: true,
+                    items: [
+                      ListItem(title: Text(cfDirectionLabel(plan, _zh))),
+                      if (widget.advanced)
+                        for (final target in {?plan.upload, ?plan.download})
+                          ListItem(
+                            title: Text(
+                              '${target.host}:${target.port}',
+                              style: AppTextStyle.body.of(context).toTabular,
+                            ),
+                          ),
+                      if (_mode == CfMode.auto &&
+                          _canSplit &&
+                          (widget.advanced || _independentAuto))
+                        ListItem.toggle(
+                          title: Text(
+                            (_zh
+                                ? '上下行分别测速'
+                                : 'Test upload and download separately'),
+                          ),
+                          value: _independentAuto,
+                          onChanged: _probing
+                              ? null
+                              : (value) =>
+                                    setState(() => _independentAuto = value),
+                        ),
+                      ListItem<int>.options(
+                        key: const Key('cf_sample_count_selector'),
+                        title: Text((_zh ? '测速范围' : 'Sample size')),
+                        value: _sampleCount,
+                        options: _probing
+                            ? [_sampleCount]
+                            : cloudflareSampleCountOptions,
+                        textBuilder: (val) => switch (val) {
+                          24 => (_zh ? '快速（24 个）' : 'Quick (24)'),
+                          48 => (_zh ? '标准（48 个）' : 'Standard (48)'),
+                          96 => (_zh ? '深度（96 个）' : 'Deep (96)'),
+                          _ => (_zh ? '$val 个' : '$val'),
+                        },
+                        onChanged: (val) {
+                          if (_probing) {
+                            return;
+                          }
+                          setState(() => _sampleCount = val);
+                        },
+                      ),
+                      ListItem.toggle(
+                        key: const Key('cf_download_test_switch'),
+                        title: Text((_zh ? '下载测速' : 'Download test')),
+                        subtitle: Text(
+                          _zh
+                              ? '仅测到边缘，不经过代理主机'
+                              : 'Edge only, excluding the proxy server',
+                        ),
+                        value: _enableDownloadTest,
+                        onChanged: _probing
+                            ? null
+                            : (val) =>
+                                  setState(() => _enableDownloadTest = val),
+                      ),
+                    ],
+                  ),
+                ],
               ],
               const SizedBox(height: 12),
               TonalButton(
@@ -503,7 +546,9 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
                 glyph: AppGlyphs.bolt,
                 label: _probing
                     ? (_zh ? '正在测速…' : 'Testing…')
-                    : (_zh ? '立即测速' : 'Test now'),
+                    : _mode == CfMode.auto
+                    ? (_zh ? '测速并优选' : 'Test and select')
+                    : (_zh ? '开始测速' : 'Start test'),
                 onPressed: _probing ? null : _runProbe,
               ),
               if (_probing) ...[

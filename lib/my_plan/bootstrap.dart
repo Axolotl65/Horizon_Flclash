@@ -169,7 +169,7 @@ Future<void> _handleProfileResponseHeaders(
       url: url,
       metadata: MyPlanCfSubscriptionMetadata(
         mode: MyPlanCfSubscriptionMetadata.normalizeMode(cfModeRaw),
-        proxies: MyPlanCfSubscriptionMetadata.parseProxyHeader(cfProxiesRaw),
+        proxies: MyPlanCfSubscriptionMetadata.proxyNamesFromHeaders(cfProxiesRaw),
         customCidrs: MyPlanCfSubscriptionMetadata.parseProxyHeader(
           headerAll(myPlanCfCidrsHeader),
         ),

@@ -9,6 +9,8 @@ import 'package:fl_clash/ui/ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/widgets.dart';
 
+import '../helpers/connect_service.dart' show openTestDevice;
+
 class _Adapter implements HttpClientAdapter {
   _Adapter(this.response);
 
@@ -83,6 +85,9 @@ void main() {
           {
             'node_id': 'node_jp',
             'name': 'JP Edge',
+            'display_name': '  Tokyo  ',
+            'period_raw_bytes': 256,
+            'period_billable_bytes': 512,
             'role': 'edge',
             'country_emoji': '🇯🇵',
             'health_summary': 'good',
@@ -138,6 +143,10 @@ void main() {
 
     final jp = dashboard.nodes[0];
     expect(jp.nodeId, 'node_jp');
+    expect(jp.name, 'Tokyo');
+    expect(jp.periodRawBytes, 256);
+    expect(jp.periodBillableBytes, 512);
+    expect(jp.copyWith(bandwidthQuotaBytes: 0).effectiveTrafficPercent, isNull);
     expect(jp.isHealthy, isTrue);
     expect(jp.recentPingMs, 42.4);
     expect(jp.bandwidthUsedBytes, 1073741824);
@@ -486,6 +495,38 @@ void main() {
     expect(adapter.requests.single.method, 'PATCH');
     expect(adapter.requests.single.data, patch);
     expect(saved.preferences!.confirms(patch), isTrue);
+  });
+
+  test('managed routing uses the version returned for this device only', () async {
+    final grant = await openTestDevice();
+    addTearDown(grant.closeLocal);
+    final session = MyPlanSession(
+      server: Uri.parse(grant.issuer),
+      username: grant.username,
+      plan: null,
+      grant: grant,
+    );
+    final adapter = _Adapter((request) => _jsonResponse({
+      'device_plan_version': request.method == 'GET' ? 4 : 5,
+      'preferences': {'revision': 3, 'template_revision': 1, 'resolved': {}},
+    }));
+    grant.dio.httpClientAdapter = adapter;
+    final api = MyPlanApi(grant.dio);
+    final tree = await api.routingTree(session);
+    final next = tree.copyWith(preferencePatch: tree.preferences!.patch({
+      'Default': {'entry': {'kind': 'auto'}},
+    }));
+    final saved = await api.saveRoutingTree(session, next);
+    expect(adapter.requests.last.method, 'PATCH');
+    expect(adapter.requests.last.headers['X-Horizon-Device-Version'], '4');
+    expect(saved.devicePlanVersion, 5);
+    for (final path in ['routing-tree?plan=other', 'preferences']) {
+      await expectLater(grant.dio.patch<Object>(
+        '${grant.issuer}/api/v1/user/$path',
+        options: myPlanAuthOptions(session)..headers!['X-Horizon-Device-Version'] = '4',
+      ), throwsA(isA<DioException>()));
+    }
+    expect(adapter.requests, hasLength(2));
   });
 
   test('old routing responses and unversioned writes cannot replace routes', () async {

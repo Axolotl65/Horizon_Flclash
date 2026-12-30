@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -26,6 +27,7 @@ var profileBaseSections = []string{"proxies", "proxy-groups"}
 var errProtectedRules = errors.New("受管订阅缺少有效的保护规则，请刷新订阅后重试")
 
 const cfProxyServerOverridesKey = "cf-proxy-server-overrides"
+const cfTransportOverrideKey = "cf-transport-override"
 
 var antiLoopPrivateCidrs = map[string]struct{}{
 	"10.0.0.0/8":     {},
@@ -226,6 +228,8 @@ func mergeProfileBase(base *SetupBase) (*yaml.Node, error) {
 	}
 	removeMappingKey(root, cfPlanHintsKey)
 	removeMappingKey(root, cfCandidatesKey)
+	transport := resolveAlias(mappingValue(root, cfTransportOverrideKey))
+	removeMappingKey(root, cfTransportOverrideKey)
 	cfOverrides := mappingValue(root, cfProxyServerOverridesKey)
 	removeMappingKey(root, cfProxyServerOverridesKey)
 	if cfOverrides != nil {
@@ -241,13 +245,20 @@ func mergeProfileBase(base *SetupBase) (*yaml.Node, error) {
 	protected := 0
 	// Only the host knows which profile is managed. Read the count from the
 	// original file so a local overlay cannot shorten the protected prefix.
-	if mappingValue(root, "x-my-plan-managed") != nil {
+	if managed := resolveAlias(mappingValue(root, "x-my-plan-managed")); managed != nil {
 		removeMappingKey(root, "x-my-plan-managed")
 		marker := mappingValue(profile, "x-horizon-protected-rule-count")
 		original := mappingValue(profile, "rules")
 		if marker == nil || marker.ShortTag() != "!!int" || marker.Decode(&protected) != nil || protected < 1 ||
 			original == nil || original.Kind != yaml.SequenceNode || protected > len(original.Content) {
 			return nil, errProtectedRules
+		}
+		var enabled bool
+		if transport != nil && transport.ShortTag() == "!!str" && (transport.Value == "h3" || transport.Value == "h2") &&
+			managed.ShortTag() == "!!bool" && managed.Decode(&enabled) == nil && enabled {
+			if err := applyCfTransportOverride(mappingValue(root, "proxies"), transport.Value); err != nil {
+				return nil, err
+			}
 		}
 		setMappingValue(root, "mode", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "rule"})
 		// Mixed listeners with a named sub-rule do not consult the main rule list.
@@ -273,6 +284,79 @@ func mergeProfileBase(base *SetupBase) (*yaml.Node, error) {
 		retagShortIDs(root)
 	}
 	return &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{root}}, nil
+}
+
+func applyCfTransportOverride(node *yaml.Node, protocol string) error {
+	proxies := resolveAlias(node)
+	if proxies == nil || proxies.Kind != yaml.SequenceNode {
+		return nil
+	}
+	names := make(map[string]int)
+	for _, item := range proxies.Content {
+		if name := resolveAlias(mappingValue(resolveAlias(item), "name")); name != nil {
+			names[name.Value]++
+		}
+	}
+	for i, item := range proxies.Content {
+		proxy := resolveAlias(item)
+		if mappingValue(proxy, "x-horizon-cf") == nil {
+			continue
+		}
+		retagShortIDs(proxy)
+		var raw map[string]any
+		if err := proxy.Decode(&raw); err != nil {
+			return err
+		}
+		name, _ := raw["name"].(string)
+		if names[name] != 1 {
+			continue
+		}
+		if rendered := cfTransportProxy(raw, protocol); rendered != nil {
+			var next yaml.Node
+			if err := next.Encode(rendered); err != nil {
+				return err
+			}
+			proxies.Content[i] = &next
+		}
+	}
+	return nil
+}
+
+// Mirror cfTransportProxy in Dart. A nil result means that this proxy does
+// not advertise an automatic transport on its managed CF endpoints.
+func cfTransportProxy(raw map[string]any, protocol string) map[string]any {
+	legs := cfEndpoints(raw)
+	if len(legs) == 0 || !legs[0].auto && !legs[len(legs)-1].auto ||
+		cfText(raw, "name") == "" || cfText(raw, "server") == "" {
+		return nil
+	}
+	opts := raw["xhttp-opts"].(map[string]any)
+	down, split := opts["download-settings"]
+	dl, _ := down.(map[string]any)
+	if split && cfText(dl, "server") == "" {
+		return nil
+	}
+	m := maps.Clone(raw)
+	meta := maps.Clone(raw["x-horizon-cf"].(map[string]any))
+	delete(meta, "transport")
+	m["x-horizon-cf"] = meta
+	if legs[0].auto {
+		m["alpn"] = []any{protocol}
+	}
+	if split {
+		_, explicit := dl["alpn"]
+		if legs[1].auto || protocol == "h3" && !explicit {
+			opts, dl = maps.Clone(opts), maps.Clone(dl)
+			// Preserve the inherited protocol of a non-CF download.
+			dl["alpn"] = raw["alpn"]
+			if legs[1].auto {
+				dl["alpn"] = []any{protocol}
+			}
+			opts["download-settings"] = dl
+			m["xhttp-opts"] = opts
+		}
+	}
+	return m
 }
 
 func documentMapping(document *yaml.Node) (*yaml.Node, error) {

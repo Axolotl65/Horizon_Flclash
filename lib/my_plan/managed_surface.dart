@@ -8,10 +8,13 @@ import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:rust_api/tray.dart';
 
 import 'cf_optimizer.dart';
+import 'connect_access.dart';
+import 'connect_protocol.dart';
 import 'device_trust.dart';
 import 'state.dart';
 import 'subscription_sync.dart';
@@ -97,6 +100,23 @@ final horizonOwnershipProvider = Provider.autoDispose
         ),
       );
     });
+
+// 旧版本可能已缓存零节点的设备订阅。切换前仍保留当前可用配置。
+Future<String?> deviceSelectionError(WidgetRef ref, Profile profile) async {
+  final grant = ref.read(myPlanSessionProvider)?.grant;
+  if (grant == null || grant.profileUrl != profile.url) return null;
+  final bytes = await ref.read(myPlanProfileBytesReaderProvider)(profile);
+  if (bytes == null) return '未找到设备配置，请先同步';
+  try {
+    await compute(validateConnectedProfile, (bytes, grant.issuer));
+  } on ConnectException catch (error) {
+    if (error.code != 'nodes_pending') rethrow;
+    return '设备配置没有可用节点，请先同步';
+  } on FormatException {
+    return '设备配置无效，请先同步';
+  }
+  return null;
+}
 
 final myPlanManagedActiveProvider = Provider<bool>((ref) {
   if (ref.watch(safeModeProvider) ||

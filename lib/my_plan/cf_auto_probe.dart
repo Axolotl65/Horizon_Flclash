@@ -3,6 +3,12 @@ import 'dart:io';
 import 'cf_download_history.dart';
 import 'cf_optimizer.dart';
 
+typedef CfManualRound = ({
+  int epoch,
+  CfCandidateHistory history,
+  String? Function() issue,
+});
+
 typedef CfCnameLookupFn =
     Future<List<InternetAddress>> Function(
       String domain, {

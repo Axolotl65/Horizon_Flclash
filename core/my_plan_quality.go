@@ -125,6 +125,9 @@ func handleCFQuality(p qualityParams) (map[string]bool, error) {
 		return result, nil
 	}
 	for _, name := range p.Names {
+		if r := runningCF(name); r != nil && r.degraded(now) {
+			result["qos:"+name] = true
+		}
 		if w := cfDials.routes[name]; w != nil && w.degraded(now) {
 			result[name] = true
 		}

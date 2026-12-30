@@ -36,7 +36,7 @@ abstract class CoreHandlerInterface {
       onStart: () {
         commonPrint.log(
           'Invoke method ${method.wireName} ${DateTime.now()} '
-          '${method == CoreMethod.cfQuality || method == CoreMethod.cfProbe || method == CoreMethod.cfSweep || method == CoreMethod.cfCandidate ? '' : arguments}',
+          '${method == CoreMethod.cfQuality || method == CoreMethod.cfProbe || method == CoreMethod.cfSweep || method == CoreMethod.cfReview || method == CoreMethod.cfTransportStatus || method == CoreMethod.cfCandidate ? '' : arguments}',
         );
       },
       function: () => invokeMethod(
@@ -288,6 +288,29 @@ abstract class CoreHandlerInterface {
     },
     timeout: const Duration(seconds: 55),
   );
+
+  Future<Map<String, dynamic>> reviewCfTransport({
+    required String name,
+    required String plan,
+    required int revision,
+    int? bodyBudget,
+    int? confirm,
+  }) => _query(
+    CoreMethod.cfReview,
+    _json,
+    arguments: {
+      'name': name,
+      'plan': plan,
+      'revision': revision,
+      'timeout': 30000,
+      'bodyBudget': ?bodyBudget,
+      'confirm': ?confirm,
+    },
+    timeout: const Duration(seconds: 33),
+  );
+
+  Future<Map<String, dynamic>> getCfTransportStatus(String name) =>
+      _query(CoreMethod.cfTransportStatus, _json, arguments: {'name': name});
 
   Future<Map<String, dynamic>> checkCfCandidate({
     required int profileId,

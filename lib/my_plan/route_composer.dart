@@ -4,39 +4,53 @@ const _routeShape = RoundedRectangleBorder(
   borderRadius: BorderRadius.all(Radius.circular(10)),
 );
 
-class _RouteComposer extends StatefulWidget {
+class _RouteComposer extends ConsumerStatefulWidget {
   const _RouteComposer({
     this.cfShortcut,
+    required this.nodes,
     required this.tree,
     required this.draft,
     required this.advanced,
     required this.list,
+    required this.onOpenWeb,
     required this.save,
     required this.saveFavorite,
   });
   final Widget? cfShortcut;
+  final Map<String, MyPlanNodeSummary> nodes;
   final MyPlanRoutingTree tree;
   final RouteDraft draft;
   final bool advanced, list;
+  final VoidCallback? onOpenWeb;
+  bool get managed => onOpenWeb != null;
+  bool get readOnly => managed && tree.devicePlanVersion == null;
   final Future<bool> Function(MyPlanRoutingTree) save;
   final ValueChanged<MyPlanOutboundProfile> saveFavorite;
   @override
-  State<_RouteComposer> createState() => _RouteComposerState();
+  ConsumerState<_RouteComposer> createState() => _RouteComposerState();
 }
 
-class _RouteComposerState extends State<_RouteComposer> {
+class _RouteComposerState extends ConsumerState<_RouteComposer> {
   RouteDraft get draft => widget.draft;
   MyPlanRoutingTree get tree => widget.tree;
   RoutePreferences get prefs => tree.preferences!;
-  bool editable(String id) =>
-      (id != 'Final' || widget.advanced) && prefs.editable(id);
-  String get scene => editable(draft.scene)
+  bool visible(String id) =>
+      (id != 'Final' || widget.advanced) &&
+      (widget.managed ? prefs.resolved.containsKey(id) : prefs.editable(id));
+  String get scene => visible(draft.scene)
       ? draft.scene
-      : prefs.editable('Default')
+      : visible('Default')
       ? 'Default'
-      : prefs.resolved.keys.where(editable).firstOrNull ?? 'Default';
+      : prefs.resolved.keys.where(visible).firstOrNull ?? 'Default';
   RouteFields get choice => draft.preview(prefs, scene);
   RouteFields get intent => draft.intent(prefs, scene);
+  Map<String, RoutePath> paths = {};
+  String? activeProxy;
+  String? get actualEntry =>
+      draft.edits.isEmpty ? paths[activeProxy]?.entry : null;
+  bool get autoEntry => choice['entry']?['kind'] == 'auto';
+  String partTitle(String key) =>
+      key == 'entry' && autoEntry && actualEntry != null ? '自动入口' : parts[key]!;
   bool saving = false;
   String? error;
   bool sources = false;
@@ -62,7 +76,12 @@ class _RouteComposerState extends State<_RouteComposer> {
 
   void change(RouteFields value) {
     setState(() {
-      draft.replace(prefs, scene, value);
+      draft.replace(
+        prefs,
+        scene,
+        value,
+        devicePlanVersion: tree.devicePlanVersion,
+      );
       error = null;
     });
   }
@@ -113,6 +132,10 @@ class _RouteComposerState extends State<_RouteComposer> {
   }
 
   String describe(String key, RouteFields value) {
+    if (key == 'entry' && value['kind'] == 'auto' && actualEntry != null) {
+      return widget.nodes[actualEntry]?.name ??
+          routePartLabel(tree, {'kind': 'managed', 'id': actualEntry});
+    }
     if (key != 'access') return routePartLabel(tree, value);
     final plan = value['entry_plan_id'] as String?;
     if (plan != null && plan.isNotEmpty) {
@@ -150,7 +173,7 @@ class _RouteComposerState extends State<_RouteComposer> {
   Widget item(
     String id,
     String label,
-    VoidCallback onTap, {
+    VoidCallback? onTap, {
     bool selected = false,
     String? detail,
     bool dirty = false,
@@ -216,6 +239,11 @@ class _RouteComposerState extends State<_RouteComposer> {
     detail: widget.list ? summary(id) : null,
   );
 
+  bool get readOnly =>
+      widget.readOnly ||
+      !prefs.editable(scene) ||
+      !canProxy ||
+      (widget.managed && !widget.advanced && activePart != 'exit');
   bool get canProxy => prefs.allowsAction(scene, 'custom');
 
   Future<void> showDns() async {
@@ -250,11 +278,11 @@ class _RouteComposerState extends State<_RouteComposer> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (prefs.editable('Default')) sceneItem('Default'),
+        if (visible('Default')) sceneItem('Default'),
         if (prefs.json['dns'] != null)
           item('scene_DNS', 'DNS', showDns, selected: false),
         for (final id in prefs.resolved.keys)
-          if (id != 'Default' && editable(id)) sceneItem(id),
+          if (id != 'Default' && visible(id)) sceneItem(id),
       ],
     );
   }
@@ -279,7 +307,7 @@ class _RouteComposerState extends State<_RouteComposer> {
       yield ('自动', {'kind': 'auto'});
     } else {
       yield (
-        widget.advanced ? '入口直出' : '线路直出',
+        widget.advanced || widget.managed ? '入口直出' : '线路直出',
         {'kind': 'direct', 'fallbacks': []},
       );
       if (entry?.supportsWarp == true) {
@@ -326,8 +354,9 @@ class _RouteComposerState extends State<_RouteComposer> {
 
   Widget basicEditor(bool wide) {
     final zh = myPlanRoutingStrings(context).isZh;
-    final active = routeFields(choice['exit']);
-    final values = options('exit').toList();
+    final segment = draft.expanded == 'entry' ? 'entry' : 'exit';
+    final active = routeFields(choice[segment]);
+    final values = options(segment).toList();
     final editor = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 10,
@@ -364,26 +393,32 @@ class _RouteComposerState extends State<_RouteComposer> {
         ),
         if (sources || !canProxy) sourcePanel(),
         if (details && canProxy && !terminal) ...[
-          Text(zh ? '出口' : 'Exit', style: AppTextStyle.footnote.of(context)),
-          if (intent['exit'] != null)
-            item(
-              'clear_exit',
-              zh ? '恢复跟随' : 'Follow route',
-              () => field('exit', null),
+          if (options('entry').any((option) => option.$2['kind'] == 'managed'))
+            Align(
+              alignment: Alignment.centerLeft,
+              child: SegmentedControl<String>(
+                size: TonalButtonSize.compact,
+                segments: [
+                  ('entry', zh ? '入口' : 'Entry'),
+                  ('exit', zh ? '出口' : 'Exit'),
+                ],
+                value: segment,
+                onChanged: (part) => setState(() => draft.expanded = part),
+              ),
             ),
-          if (!values.any((v) => matchesPart('exit', active, v.$2)))
+          if (intent[segment] != null)
+            item(
+              'clear_$segment',
+              zh ? '恢复跟随' : 'Follow route',
+              () => field(segment, null),
+            ),
+          if (!values.any((v) => matchesPart(segment, active, v.$2)))
             Text(
               zh
-                  ? '指定出口不可用，请重新选择'
-                  : 'Selected exit unavailable. Choose another exit.',
+                  ? '指定${parts[segment]}不可用，请重新选择'
+                  : 'Selected node unavailable. Choose another node.',
             ),
-          for (final (label, value) in values)
-            item(
-              'pick_exit_${value['kind']}_${value['id'] ?? ''}',
-              label,
-              () => field('exit', value),
-              selected: matchesPart('exit', active, value),
-            ),
+          comparison(segment),
         ],
       ],
     );
@@ -427,6 +462,7 @@ class _RouteComposerState extends State<_RouteComposer> {
         ? null
         : MyPlanXhttpTransport.fromJson(routeFields(initial));
     final selected = scene;
+    final version = tree.devicePlanVersion;
     final result = await showFormSheet<MyPlanXhttpTransport>(
       context: context,
       builder: (context) => StatefulBuilder(
@@ -460,7 +496,9 @@ class _RouteComposerState extends State<_RouteComposer> {
     if (!mounted ||
         result == null ||
         entry?.nodeId != node.nodeId ||
-        scene != selected) {
+        scene != selected ||
+        version != tree.devicePlanVersion ||
+        readOnly) {
       return;
     }
     field('access', {'protocol': 'auto', 'xhttp_transport': result.toJson()});
@@ -594,7 +632,7 @@ class _RouteComposerState extends State<_RouteComposer> {
     selected: scene,
     onDns: prefs.json['dns'] == null ? null : showDns,
     dirty: draft.edits.keys.toSet(),
-    available: prefs.resolved.keys.where(editable).toSet(),
+    available: prefs.resolved.keys.where(visible).toSet(),
     title: title,
     onSelect: saving
         ? null
@@ -752,7 +790,7 @@ class _RouteComposerState extends State<_RouteComposer> {
                 ),
               if (canProxy)
                 if (widget.list)
-                  for (final key in parts.keys) listPart(key)
+                  listParts()
                 else
                   LayoutBuilder(
                     builder: (context, box) => pathDiagram(box.maxWidth),
@@ -814,69 +852,135 @@ class _RouteComposerState extends State<_RouteComposer> {
       entry?.xhttpCapabilities != null &&
       entry!.fixedPlanId.isEmpty;
 
-  Widget listPart(String key) {
+  String get activePart => parts.containsKey(draft.expanded)
+      ? draft.expanded!
+      : scene == 'Default'
+      ? 'entry'
+      : 'exit';
+
+  Glyph partGlyph(String part) => switch (part) {
+    'entry' => AppGlyphs.arrowUp,
+    'exit' => AppGlyphs.arrowDown,
+    _ => AppGlyphs.link,
+  };
+
+  Widget candidates(String key) {
+    if (key != 'access') return comparison(key);
     final active = routeFields(choice[key]);
+    final plans = options(key).toList();
+    final custom = !readOnly && customTransport(key);
+    return Card(
+      radius: 22,
+      padding: const EdgeInsets.all(10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
+            child: Text(
+              myPlanRoutingStrings(context).isZh ? '接入方式' : 'Access method',
+              style: AppTextStyle.callout.of(context, emphasized: true),
+            ),
+          ),
+          for (final (label, value) in plans)
+            item(
+              'pick_access_auto_${value['entry_plan_id'] ?? ''}',
+              label,
+              readOnly ? null : () => field(key, value),
+              selected: !terminal && matchesPart(key, active, value),
+            ),
+          if (custom)
+            item(
+              'route_xhttp',
+              'XHTTP 上下行',
+              () => editTransport(entry!, active),
+              selected:
+                  !terminal &&
+                  (active['xhttp_transport'] != null ||
+                      active['xhttp_directions'] != null) &&
+                  !plans.any((v) => matchesPart(key, active, v.$2)),
+            ),
+          if (plans.isEmpty && !custom) const Text('暂无可用选项'),
+        ],
+      ),
+    );
+  }
+
+  Widget listParts() {
+    final key = activePart;
     final cs = context.colorScheme;
-    final items = [
-      if (intent.containsKey(key))
-        PopupMenuItem(
-          label: '恢复跟随',
-          glyph: AppGlyphs.undo,
-          onPressed: () => field(key, null),
-        ),
-      for (final (label, value) in options(key))
-        PopupMenuItem(
-          label: label,
-          checked: !terminal && matchesPart(key, active, value),
-          onPressed: () => field(key, value),
-        ),
-      if (customTransport(key))
-        PopupMenuItem(
-          label: 'XHTTP 上下行',
-          onPressed: () => editTransport(entry!, active),
-        ),
-    ];
-    return Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 12,
       children: [
-        SizedBox(
-          width: 90,
-          child: Text(
-            parts[key]!,
-            style: AppTextStyle.subheadline
-                .of(context)
-                .copyWith(color: cs.onSurfaceVariant),
-          ),
-        ),
-        Expanded(
-          child: PopupAnchor(
-            key: Key('part_$key'),
-            targetBuilder: (open) => PressSurface(
-              shape: _routeShape,
-              fill: cs.surface,
-              side: BorderSide(color: cs.outlineVariant),
-              minimum: const BoxConstraints(minHeight: 48),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              onPressed: saving || items.isEmpty ? null : open,
-              child: Row(
-                spacing: 8,
-                children: [
-                  Expanded(
-                    child: Text(
-                      terminal ? '—' : describe(key, active),
-                      style: AppTextStyle.subheadline.of(
-                        context,
-                        emphasized: true,
-                      ),
-                    ),
+        Card(
+          radius: 22,
+          padding: const EdgeInsets.all(9),
+          child: Column(
+            children: [
+              for (final part in parts.keys)
+                PressSurface(
+                  key: Key('part_$part'),
+                  shape: _routeShape,
+                  selected: part == key,
+                  fill: part == key
+                      ? cs.primary.withValues(alpha: .09)
+                      : const Color(0x00000000),
+                  minimum: const BoxConstraints(minHeight: 44),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
                   ),
-                  const GlyphIcon(AppGlyphs.chevronDown, size: 14),
-                ],
-              ),
-            ),
-            popupBuilder: (_) => PopupMenu(items: items),
+                  onPressed: saving
+                      ? null
+                      : () => setState(() => draft.expanded = part),
+                  child: Row(
+                    spacing: 6,
+                    children: [
+                      GlyphIcon(
+                        partGlyph(part),
+                        size: 16,
+                        color: part == key ? cs.primary : cs.onSurfaceVariant,
+                      ),
+                      SizedBox(
+                        width: 76,
+                        child: Text(
+                          partTitle(part),
+                          style: AppTextStyle.footnote
+                              .of(context)
+                              .copyWith(
+                                color: part == key
+                                    ? cs.primary
+                                    : cs.onSurfaceVariant,
+                              ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          terminal
+                              ? '—'
+                              : describe(part, routeFields(choice[part])),
+                          style: AppTextStyle.subheadline
+                              .of(context, emphasized: true)
+                              .copyWith(
+                                color: part == key ? cs.primary : cs.onSurface,
+                              ),
+                        ),
+                      ),
+                      const GlyphIcon(AppGlyphs.chevronDown, size: 14),
+                    ],
+                  ),
+                ),
+            ],
           ),
         ),
+        candidates(key),
+        if (!readOnly && intent.containsKey(key))
+          TextButton(
+            key: Key('clear_$key'),
+            onPressed: saving ? null : () => field(key, null),
+            child: const Text('恢复跟随'),
+          ),
       ],
     );
   }
@@ -884,296 +988,247 @@ class _RouteComposerState extends State<_RouteComposer> {
   Widget pathDiagram(double width) {
     final cs = context.colorScheme;
     final small = width < 550;
-    final key = parts.containsKey(draft.expanded)
-        ? draft.expanded!
-        : scene == 'Default'
-        ? 'entry'
-        : 'exit';
-    final active = routeFields(choice[key]);
-    final values = options(key).toList();
-    final custom = customTransport(key);
-    final chosen = terminal
-        ? -1
-        : values.indexWhere((v) => matchesPart(key, active, v.$2));
-    final selected =
-        !terminal &&
-            chosen < 0 &&
-            custom &&
-            (active['xhttp_transport'] != null ||
-                active['xhttp_directions'] != null)
-        ? values.length
-        : chosen;
-    final count = values.length + (custom ? 1 : 0);
-    final cols = count.clamp(
-      1,
-      small
-          ? 2
-          : width < 670
-          ? 3
-          : 4,
-    );
-    final gap = small ? 10.0 : 14.0;
-    final spacing = small ? 14.0 : width * .065;
-    final inset = small ? 0.0 : width * .035;
+    final large = width >= 800;
+    final key = activePart;
+    final spacing = width * (small ? .048 : .066);
+    final inset = width * (small ? .025 : .03);
     final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(small ? 12 : 19),
+      borderRadius: BorderRadius.circular(
+        small
+            ? 12
+            : large
+            ? 18
+            : 14,
+      ),
     );
-    final restored = draft.preview(prefs, scene, override: withoutPart(key));
-    final original = switch (restored['action']) {
-      'reject' => '拦截',
-      'direct' => '本机直连',
-      _ => describe(key, routeFields(restored[key])),
-    };
 
     Widget stop(String part) {
       final open = key == part;
       final fg = open ? cs.onPrimary : cs.onSurface;
-      final label = Text(
-        parts[part]!,
-        style: AppTextStyle.footnote
-            .of(context)
-            .copyWith(color: open ? fg : cs.onSurfaceVariant),
-      );
+      final muted = open ? fg : cs.onSurfaceVariant;
       return PressSurface(
         key: Key('part_$part'),
         shape: shape,
-        fill: open ? cs.primary : cs.surface,
+        fill: open ? cs.primary : SurfaceLevel.card.colorOf(cs),
         side: BorderSide(color: open ? cs.primary : cs.outlineVariant),
         selected: open,
-        padding: EdgeInsets.symmetric(horizontal: small ? 3 : 13, vertical: 12),
-        minimum: BoxConstraints(minHeight: small ? 72 : 84),
-        onPressed: saving ? null : () => setState(() => draft.expanded = part),
-        child: Row(
-          spacing: 4,
-          children: [
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: small
-                    ? CrossAxisAlignment.center
-                    : CrossAxisAlignment.start,
-                spacing: 6,
-                children: [
-                  if (small)
-                    label
-                  else
-                    Row(
-                      spacing: 6,
-                      children: [
-                        GlyphIcon(
-                          switch (part) {
-                            'entry' => AppGlyphs.arrowUp,
-                            'exit' => AppGlyphs.arrowDown,
-                            _ => AppGlyphs.link,
-                          },
-                          size: 15,
-                          color: open ? fg : cs.onSurfaceVariant,
-                        ),
-                        Flexible(child: label),
-                      ],
-                    ),
-                  Text(
-                    terminal ? '—' : describe(part, routeFields(choice[part])),
-                    textAlign: small ? TextAlign.center : TextAlign.start,
-                    style: AppTextStyle.subheadline
-                        .of(context, emphasized: true)
-                        .copyWith(color: fg),
-                  ),
-                ],
-              ),
-            ),
-            if (!small)
-              GlyphIcon(
-                open ? AppGlyphs.chevronUp : AppGlyphs.chevronDown,
-                size: 14,
-                color: fg,
-              ),
-          ],
-        ),
-      );
-    }
-
-    Widget leaf(int i) {
-      final transport = i == values.length;
-      final (label, value) = transport
-          ? ('XHTTP 上下行', <String, dynamic>{})
-          : values[i];
-      final on = selected == i;
-      final detail = switch (value['kind']) {
-        'managed' => key == 'entry' ? '托管入口' : '托管出口',
-        'direct' => '从入口上网',
-        'warp' => 'Cloudflare',
-        'external' => key == 'entry' ? '外部入口' : '外部出口',
-        'auto' => '自动选择',
-        _ =>
-          transport
-              ? '自定义'
-              : value['entry_plan_id'] == null
-              ? '跟随入口'
-              : '接入方案',
-      };
-      return PressSurface(
-        key: Key(
-          transport
-              ? 'route_xhttp'
-              : 'pick_${key}_${value['kind'] ?? value['protocol']}_${value['id'] ?? value['entry_plan_id'] ?? ''}',
-        ),
-        fill: on
-            ? Color.alphaBlend(cs.primary.withValues(alpha: .07), cs.surface)
-            : cs.surface,
-        shape: shape,
-        selected: on,
-        side: BorderSide(
-          color: on ? cs.primary : cs.outlineVariant,
-          width: on ? 1.6 : 1,
-        ),
-        minimum: const BoxConstraints(minHeight: 70),
         padding: EdgeInsets.symmetric(
-          horizontal: small ? 10 : 12,
-          vertical: 10,
+          horizontal: small
+              ? 7
+              : large
+              ? 17
+              : 11,
+          vertical: 9,
         ),
-        onPressed: saving
-            ? null
-            : transport
-            ? () => editTransport(entry!, active)
-            : () => field(key, value),
-        child: Row(
+        minimum: BoxConstraints(
+          minHeight: small
+              ? 63
+              : large
+              ? 79
+              : 72,
+        ),
+        onPressed: saving ? null : () => setState(() => draft.expanded = part),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.start,
           spacing: 6,
           children: [
-            if (width >= 810)
-              GlyphIcon(
-                switch (value['kind']) {
-                  'direct' => AppGlyphs.openExternal,
-                  'managed' => AppGlyphs.nodeGroup,
-                  _ => AppGlyphs.proxies,
-                },
-                size: 18,
-                color: on ? cs.primary : cs.onSurface,
-              ),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                spacing: 3,
-                children: [
-                  Text(
-                    label,
-                    style: AppTextStyle.subheadline
-                        .of(context, emphasized: true)
-                        .copyWith(color: on ? cs.primary : cs.onSurface),
-                  ),
-                  Text(
-                    detail,
-                    style: AppTextStyle.footnote
-                        .of(context)
-                        .copyWith(color: cs.onSurfaceVariant),
-                  ),
-                ],
-              ),
-            ),
-            if (on) GlyphIcon(AppGlyphs.check, size: 16, color: cs.primary),
-          ],
-        ),
-      );
-    }
-
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: ColoredBox(
-        color: cs.surfaceContainerLow,
-        child: CustomPaint(
-          painter: _RouteDots(cs.primary.withValues(alpha: .16)),
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              small ? 9 : 22,
-              small ? 24 : 58,
-              small ? 9 : 22,
-              small ? 12 : 24,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+            Row(
+              spacing: small ? 3 : 6,
               children: [
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: inset),
-                  child: IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (final part in parts.keys) ...[
-                          if (part != 'entry')
-                            SizedBox(
-                              width: spacing,
-                              child: CustomPaint(
-                                painter: _RouteArrow(cs.primary),
-                              ),
-                            ),
-                          Expanded(child: stop(part)),
-                        ],
-                      ],
-                    ),
+                if (width >= 320)
+                  GlyphIcon(
+                    partGlyph(part),
+                    size: small ? 12 : 15,
+                    color: muted,
                   ),
-                ),
-                if (count > 0) ...[
-                  SizedBox(
-                    height: small ? 42 : 84,
-                    child: CustomPaint(
-                      painter: _RouteFork(
-                        cs,
-                        parts.keys.toList().indexOf(key),
-                        inset,
-                        spacing,
-                        cols,
-                        gap,
-                        selected,
-                      ),
-                    ),
+                Flexible(
+                  child: Text(
+                    partTitle(part),
+                    style:
+                        (small ? AppTextStyle.caption1 : AppTextStyle.footnote)
+                            .of(context)
+                            .copyWith(color: muted),
                   ),
-                  for (var row = 0; row < count; row += cols) ...[
-                    if (row > 0) SizedBox(height: gap),
-                    IntrinsicHeight(
-                      child: Row(
-                        spacing: gap,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          for (var i = row; i < row + cols; i++)
-                            Expanded(
-                              child: i < count
-                                  ? leaf(i)
-                                  : const SizedBox.shrink(),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ] else
-                  const Padding(
-                    padding: EdgeInsets.all(16),
-                    child: Center(child: Text('暂无可用选项')),
-                  ),
-                SizedBox(height: small ? 10 : 22),
-                Center(
-                  child: intent.containsKey(key)
-                      ? TextButton.icon(
-                          key: Key('clear_$key'),
-                          onPressed: saving ? null : () => field(key, null),
-                          icon: const GlyphIcon(AppGlyphs.undo, size: 14),
-                          label: Text('恢复${parts[key]} / $original'),
-                        )
-                      : Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          child: Text(
-                            terminal ? '选择后切换为代理' : '已跟随来源',
-                            style: AppTextStyle.footnote
-                                .of(context)
-                                .copyWith(color: cs.onSurfaceVariant),
-                          ),
-                        ),
                 ),
               ],
             ),
+            Row(
+              spacing: 3,
+              children: [
+                Expanded(
+                  child: Text(
+                    terminal ? '—' : describe(part, routeFields(choice[part])),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style:
+                        (small
+                                ? AppTextStyle.footnote
+                                : AppTextStyle.subheadline)
+                            .of(context, emphasized: true)
+                            .copyWith(color: fg),
+                  ),
+                ),
+                if (!small)
+                  GlyphIcon(AppGlyphs.chevronDown, size: 14, color: fg),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    final segment = (width - inset * 2 + spacing) / 3;
+    final center =
+        inset + segment * (parts.keys.toList().indexOf(key) + .5) - spacing / 2;
+    final restored = !readOnly && intent.containsKey(key)
+        ? draft.preview(prefs, scene, override: withoutPart(key))
+        : null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: small ? 12 : 15,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(small ? 19 : 25),
+          child: ColoredBox(
+            color: SurfaceLevel.card.colorOf(cs).withValues(alpha: .65),
+            child: CustomPaint(
+              painter: _RouteDots(cs.primary.withValues(alpha: .16)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      inset,
+                      small
+                          ? 15
+                          : large
+                          ? 26
+                          : 19,
+                      inset,
+                      0,
+                    ),
+                    child: IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final part in parts.keys) ...[
+                            if (part != 'entry')
+                              SizedBox(
+                                width: spacing,
+                                child: CustomPaint(
+                                  painter: _RouteArrow(cs.primary),
+                                ),
+                              ),
+                            Expanded(child: stop(part)),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: EdgeInsets.only(left: center - 1),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Container(
+                        width: 2,
+                        height: small
+                            ? 22
+                            : large
+                            ? 33
+                            : 25,
+                        color: cs.primary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
-      ),
+        candidates(key),
+        if (restored != null)
+          Center(
+            child: TextButton.icon(
+              key: Key('clear_$key'),
+              onPressed: saving ? null : () => field(key, null),
+              icon: const GlyphIcon(AppGlyphs.undo, size: 14),
+              label: Text(
+                '恢复${parts[key]} / ${switch (restored['action']) {
+                  'reject' => '拦截',
+                  'direct' => '本机直连',
+                  _ => describe(key, routeFields(restored[key])),
+                }}',
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget managedView(double width) {
+    final wide = width >= 680;
+    final zh = myPlanRoutingStrings(context).isZh;
+    final nav = _ManagedScenes(
+      wide: wide,
+      selected: scene,
+      available: {
+        ...prefs.resolved.keys.where(visible),
+        if (prefs.json['dns'] != null) 'DNS',
+      },
+      title: title,
+      onSelect: (id) => id == 'DNS' ? showDns() : selectScene(id),
+    );
+    final stage = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!wide) nav,
+        Row(
+          children: [
+            if (wide)
+              Expanded(
+                child: Text(
+                  title(scene),
+                  style: AppTextStyle.headline.of(context),
+                ),
+              ),
+            IconButton(
+              key: const Key('route_choose_scene'),
+              tooltip: zh ? '查找场景' : 'Search scenes',
+              icon: const GlyphIcon(AppGlyphs.search, size: 17),
+              onPressed: chooseScene,
+            ),
+            if (!wide) const Spacer(),
+            TextButton.icon(
+              key: const Key('routing_open_web'),
+              icon: const GlyphIcon(AppGlyphs.openExternal, size: 15),
+              label: Text(
+                zh ? '去网页编辑' : 'Edit on web',
+                style: AppTextStyle.footnote.of(context, emphasized: true),
+              ),
+              onPressed: widget.onOpenWeb,
+            ),
+          ],
+        ),
+        if (!widget.readOnly) ...draftActions(),
+        const SizedBox(height: 16),
+        if (terminal) Text(summary(scene)),
+        if (!terminal || !readOnly)
+          if (widget.list)
+            listParts()
+          else
+            LayoutBuilder(builder: (_, box) => pathDiagram(box.maxWidth)),
+        if (!terminal && activePart == 'access') ?widget.cfShortcut,
+      ],
+    );
+    if (!wide) return stage;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: width < 900 ? 12 : 18,
+      children: [
+        SizedBox(width: (width * .196).clamp(150.0, 200.0), child: nav),
+        Expanded(child: stage),
+      ],
     );
   }
 
@@ -1197,69 +1252,93 @@ class _RouteComposerState extends State<_RouteComposer> {
     });
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget undoButton() => TextButton(
+    key: const Key('routing_undo'),
+    onPressed: saving
+        ? null
+        : () => setState(() {
+            draft.clear();
+            error = null;
+          }),
+    child: const Text('撤销'),
+  );
+
+  List<Widget> draftActions() {
     final invalid = draft.edits.entries
         .where(
           (edit) =>
-              !editable(edit.key) ||
+              !visible(edit.key) ||
+              !prefs.editable(edit.key) ||
+              widget.managed && !prefs.allowsAction(edit.key, 'custom') ||
               prefs.deniedNode(edit.key, edit.value) != null,
         )
         .firstOrNull;
     final denied = prefs.deniedNode(scene, intent);
+    return [
+      if (error != null) ErrorBanner(message: error),
+      if (denied != null)
+        Text('请重新选择线路 · ${prefs.reason(scene, denied)}')
+      else if (invalid != null)
+        Text('${title(invalid.key)} 的选择已失效，请重新选择或撤销'),
+      if (conflict) ...[
+        const Text('线路已变更，已保留草稿。请核对后再保存。'),
+        TextButton(
+          onPressed: () => setState(() {
+            draft.rebase(prefs);
+            error = null;
+          }),
+          child: const Text('按新版本继续'),
+        ),
+      ],
+      if (draft.edits.isNotEmpty)
+        Wrap(
+          spacing: 12,
+          alignment: WrapAlignment.end,
+          children: [
+            undoButton(),
+            FilledButton(
+              key: const Key('routing_save'),
+              onPressed: saving || invalid != null || conflict ? null : persist,
+              child: Text('保存并应用 (${draft.edits.length})'),
+            ),
+          ],
+        ),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (draft.base != null &&
+        draft.devicePlanVersion != tree.devicePlanVersion) {
+      return Column(children: [const Text('方案已更新，请撤销旧草稿后重新选择。'), undoButton()]);
+    }
+    final mapping = ref.watch(routePathsProvider);
+    paths = mapping.isLoading ? {} : mapping.value ?? {};
+    activeProxy = paths.isEmpty
+        ? null
+        : ref
+              .watch(
+                realSelectedProxyStateProvider(
+                  scene == 'Default' ? 'PROXY' : scene,
+                ),
+              )
+              .proxyName;
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide =
             constraints.maxWidth >= 840 && (widget.advanced || !widget.list);
+        if (widget.managed) return managedView(constraints.maxWidth);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 10,
           children: [
-            if (!editable(scene))
+            if (!visible(scene))
               const Text('暂无可编辑线路，请刷新策略')
             else if (widget.advanced)
               advancedEditor(wide)
             else
               basicEditor(wide),
-            if (error != null) ErrorBanner(message: error),
-            if (denied != null)
-              Text('请重新选择线路 · ${prefs.reason(scene, denied)}')
-            else if (invalid != null)
-              Text('${title(invalid.key)} 的选择已失效，请重新选择或撤销'),
-            if (conflict) ...[
-              const Text('线路已变更，已保留草稿。请核对后再保存。'),
-              TextButton(
-                onPressed: () => setState(() {
-                  draft.rebase(prefs);
-                  error = null;
-                }),
-                child: const Text('按新版本继续'),
-              ),
-            ],
-            if (draft.edits.isNotEmpty)
-              Wrap(
-                spacing: 12,
-                alignment: WrapAlignment.end,
-                children: [
-                  TextButton(
-                    key: const Key('routing_undo'),
-                    onPressed: saving
-                        ? null
-                        : () => setState(() {
-                            draft.clear();
-                            error = null;
-                          }),
-                    child: const Text('撤销'),
-                  ),
-                  FilledButton(
-                    key: const Key('routing_save'),
-                    onPressed: saving || invalid != null || conflict
-                        ? null
-                        : persist,
-                    child: Text('保存并应用 (${draft.edits.length})'),
-                  ),
-                ],
-              ),
+            ...draftActions(),
           ],
         );
       },

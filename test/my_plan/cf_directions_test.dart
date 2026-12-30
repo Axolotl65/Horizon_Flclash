@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:fl_clash/my_plan/cf_directions.dart';
+import 'package:fl_clash/my_plan/cf_settings.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -39,6 +40,98 @@ void main() {
   };
   const ip1 = '192.0.2.1';
   const ip2 = '192.0.2.2';
+  test(
+    'transport renders each eligible CF leg without changing the source',
+    () {
+      for (final (up, down, split) in [
+        (true, true, false),
+        (true, false, true),
+        (false, true, true),
+        (true, true, true),
+      ]) {
+        final item = proxy(up, down, split)
+          ..remove('dialer-proxy')
+          ..['port'] = 443
+          ..['alpn'] = ['h2'];
+        item['x-horizon-cf']['transport'] = 'auto';
+        final original = jsonDecode(jsonEncode(item));
+        final plan = cfPlans([item]).values.single;
+        for (final transport in CfTransport.values) {
+          final raw = <String, dynamic>{
+            'proxies': [item],
+          };
+          applyCloudflareServerOverridesToRawConfig(
+            rawConfig: raw,
+            preferences: [cfChoice(1, plan, CfMode.fixed, ip1)],
+            profileId: 1,
+            effectiveCfMode: 'opt_in',
+            transport: transport,
+          );
+          final changed = raw['proxies'].single as Map;
+          expect(matchesCfTransport(changed, plan, transport), isTrue);
+          expect(changed['server'], up ? ip1 : item['server']);
+          expect(changed['alpn'], [
+            up && transport == CfTransport.h3 ? 'h3' : 'h2',
+          ]);
+          if (split) {
+            final dl = changed['xhttp-opts']['download-settings'];
+            expect(dl['server'], down ? ip1 : 'other.example');
+            expect(dl['alpn'] ?? changed['alpn'], [
+              down && transport == CfTransport.h3 ? 'h3' : 'h2',
+            ]);
+          }
+          expect(item, original);
+        }
+        for (final changed in [
+          {...item, 'dialer-proxy': 'via'},
+          {...item, 'skip-cert-verify': true},
+          {
+            ...item,
+            'alpn': ['h3'],
+          },
+          {
+            ...item,
+            'x-horizon-cf': {...item['x-horizon-cf'] as Map}
+              ..remove('transport'),
+          },
+        ]) {
+          expect(
+            cfTransportProxy(changed, plan, CfTransport.h2),
+            same(changed),
+          );
+        }
+      }
+    },
+  );
+  test(
+    'transport rollback checks the current device and never guesses a lost reply',
+    () async {
+      for (final (reply, changed, expected) in [
+        (true, false, CfApplyResult.applied),
+        (false, false, CfApplyResult.restored),
+        (null, false, CfApplyResult.unknown),
+        (false, true, CfApplyResult.stale),
+      ]) {
+        final saved = [CfTransport.h2];
+        final result = await commitCfTransport(
+          previous: CfTransport.h2,
+          next: CfTransport.h3,
+          current: (value) =>
+              value == saved.last && (!changed || saved.length == 1),
+          save: saved.add,
+          apply: (transport) async =>
+              transport == CfTransport.h3 ? reply : true,
+        );
+        expect(result, expected);
+        expect(saved, [
+          CfTransport.h2,
+          CfTransport.h3,
+          if (expected == CfApplyResult.restored) CfTransport.h2,
+        ]);
+      }
+    },
+  );
+
   test(
     'only permitted dial addresses change and split selections stay atomic',
     () {

@@ -16,6 +16,8 @@ class TestConnectService implements HttpClientAdapter {
   String version = 'a' * 64;
   final receipts = <String>[];
   final applied = Completer<void>();
+  final ready = Completer<void>();
+  bool waitForNodes = false;
   late Map<String, String> prepared;
   final calls = <String>[];
 
@@ -49,7 +51,9 @@ class TestConnectService implements HttpClientAdapter {
         prepared = body!;
         expect(prepared['state'], matches(r'^[\w-]{43}$'));
         expect(prepared['code_challenge_method'], 'S256');
-        result['request'] = 'example';
+        result['request'] = prepared['request'] ?? 'example';
+        if (prepared['request'] != null) result['return_to_tab'] = true;
+        if (!ready.isCompleted) ready.complete();
       case 'token':
         expect(options.contentType, Headers.formUrlEncodedContentType);
         if (body!['grant_type'] == 'authorization_code') {
@@ -84,8 +88,18 @@ class TestConnectService implements HttpClientAdapter {
         expect(options.headers['Authorization'], 'Bearer fcs_example');
         if (action == 'mihomo') {
           expect(options.headers['X-Horizon-CF-Directions'], '1');
+          if (waitForNodes) {
+            waitForNodes = false;
+            return ResponseBody.fromString(
+              '',
+              503,
+              headers: {
+                'retry-after': ['4'],
+              },
+            );
+          }
           return ResponseBody.fromString(
-            'mode: rule\nproxies: []\nproxy-groups: []\nrules: []\n',
+            'mode: rule\nproxies: [{name: example, type: ss, server: example.com, port: 443}]\nproxy-groups: []\nrules: []\n',
             200,
             headers: {
               'x-horizon-subscription-version': [version],

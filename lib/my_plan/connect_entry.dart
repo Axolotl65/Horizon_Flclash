@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'cf_optimizer.dart';
 import 'connect_access.dart';
 import 'connect_protocol.dart';
+import 'connect_pairing.dart';
 import 'device_trust.dart';
 import 'managed_surface.dart';
 import 'models.dart';
@@ -60,6 +61,7 @@ Future<void> handleSubscriptionLink(
 }
 
 bool _connecting = false;
+GlobalKey<ConnectPairingDialogState>? _pairingDialog;
 
 // An expired web request has already been consumed. A user-initiated retry
 // starts a new transaction on the confirmed issuer with fresh PKCE material.
@@ -68,6 +70,7 @@ Future<ConnectTokens?> authorizeWithRetry(
   ConnectIntent intent, {
   required Future<bool> Function(String) retry,
 }) async {
+  if (intent.pairing) throw const ConnectException('invalid_request');
   while (true) {
     try {
       return await client.authorize(intent);
@@ -79,8 +82,51 @@ Future<ConnectTokens?> authorizeWithRetry(
   }
 }
 
+// Keep manual and pre-pairing links until the legacy browser flow retires.
+Future<ConnectTokens?> _legacyAuthorization(
+  ConnectClient client,
+  ConnectIntent intent,
+) async {
+  final fromWeb = intent.request?.startsWith('tab_') == true;
+  final allowed = await dialogs.showMessage(
+    title: '确认订阅服务',
+    message: TextSpan(text: intent.issuer),
+    confirmText: fromWeb ? '继续，返回原网页确认' : '前往浏览器授权',
+  );
+  if (allowed != true) return null;
+  void waiting() => dialogs.showBanner(
+    fromWeb ? '请回到刚才的网页允许连接，点此取消' : '等待浏览器授权，点此取消',
+    onTap: client.cancel,
+  );
+  waiting();
+  return authorizeWithRetry(
+    client,
+    intent,
+    retry: (code) async {
+      unawaited(window?.show());
+      final reason = switch (code) {
+        'timeout' || 'invalid_grant' => '授权已超时或失效',
+        'browser_failed' => '无法打开浏览器',
+        'request_failed' => '暂时无法访问订阅服务',
+        _ => '授权未完成',
+      };
+      final again = await dialogs.showMessage(
+        title: reason,
+        message: TextSpan(text: '将在 ${intent.issuer} 重新发起授权。'),
+        confirmText: '重新连接',
+      );
+      if (again == true) waiting();
+      return again == true;
+    },
+  );
+}
+
 Future<void> _connect(WidgetRef ref, ConnectIntent intent) async {
-  if (_connecting || ref.read(safeModeProvider)) return;
+  if (ref.read(safeModeProvider)) return;
+  if (_connecting) {
+    if (intent.pairing) _pairingDialog?.currentState?.acceptResend(intent);
+    return;
+  }
   final container = ProviderScope.containerOf(ref.context, listen: false);
   final previous = container.read(myPlanSessionProvider);
   final selected = container.read(currentProfileIdProvider);
@@ -88,38 +134,28 @@ Future<void> _connect(WidgetRef ref, ConnectIntent intent) async {
   ConnectAccess? pending;
   var failure = '无法完成授权，请重新连接。';
   try {
-    final allowed = await dialogs.showMessage(
-      title: '确认订阅服务',
-      message: TextSpan(text: intent.issuer),
-      confirmText: '前往浏览器授权',
-    );
-    if (allowed != true) return;
     final client = ConnectClient();
-    void waiting() => dialogs.showBanner('等待浏览器授权，点此取消', onTap: client.cancel);
-    waiting();
-    final tokens = await authorizeWithRetry(
-      client,
-      intent,
-      retry: (code) async {
-        unawaited(window?.show());
-        final reason = switch (code) {
-          'timeout' || 'invalid_grant' => '授权已超时或失效',
-          'browser_failed' => '无法打开浏览器',
-          'request_failed' => '暂时无法访问订阅服务',
-          _ => '授权未完成',
-        };
-        final again = await dialogs.showMessage(
-          title: reason,
-          message: TextSpan(text: '将在 ${intent.issuer} 重新发起授权。'),
-          confirmText: '重新连接',
-        );
-        if (again == true) waiting();
-        return again == true;
-      },
-    );
-    if (tokens == null) return;
+    final old = previous?.grant;
+    final ConnectAccess grant;
+    if (intent.pairing && old != null && await old.reusePairing(intent)) {
+      grant = old;
+    } else {
+      final tokens = intent.pairing
+          ? await dialogs.showCommonDialog<ConnectTokens>(
+              dismissible: false,
+              child: ConnectPairingDialog(
+                key: _pairingDialog = GlobalKey<ConnectPairingDialogState>(),
+                intent: intent,
+                client: client,
+              ),
+            )
+          : await _legacyAuthorization(client, intent);
+      if (tokens == null) return;
+      grant = pending = ConnectAccess(client, tokens);
+    }
     unawaited(window?.show());
-    final grant = pending = ConnectAccess(client, tokens);
+    final reused = identical(old, grant);
+    final prior = old?.closed == true ? null : previous;
     final session = MyPlanSession(
       server: Uri.parse(grant.issuer),
       username: grant.username,
@@ -127,16 +163,24 @@ Future<void> _connect(WidgetRef ref, ConnectIntent intent) async {
       grant: grant,
     );
     failure = '订阅下载或校验失败，原配置已保留。';
-    final connect = await dialogs.showMessage(
-      title: '应用并连接？',
-      message: TextSpan(
-        text: '${grant.username} · ${grant.issuer}\n将下载此设备的配置并启用代理。原配置会保留。',
-      ),
-      confirmText: '应用并连接',
-    );
-    if (connect != true) return;
+    final switching =
+        previous != null &&
+        (previous.server.toString() != grant.issuer ||
+            old?.accountId != grant.accountId);
+    if (switching || !intent.pairing) {
+      final connect = await dialogs.showMessage(
+        title: switching ? '切换订阅账号？' : '应用并连接？',
+        message: TextSpan(
+          text: switching
+              ? '当前：${previous.username} · ${previous.server}\n切换到：${grant.username} · ${grant.issuer}\n新配置应用成功后将结束原账号的设备授权。'
+              : '${grant.username} · ${grant.issuer}\n将下载此设备的配置并启用代理。原配置会保留。',
+        ),
+        confirmText: switching ? '切换并连接' : '应用并连接',
+      );
+      if (connect != true) return;
+    }
     bool unchanged() =>
-        container.read(myPlanSessionProvider) == previous &&
+        container.read(myPlanSessionProvider) == prior &&
         container.read(currentProfileIdProvider) == selected;
     if (!unchanged()) throw const ConnectException('changed');
     final profile = container
@@ -151,13 +195,36 @@ Future<void> _connect(WidgetRef ref, ConnectIntent intent) async {
     final store = container.read(myPlanProfileIntegrityStoreProvider);
     String? revision;
     var reported = false;
+    var activated = false;
     try {
-      final download = await sync.download(
-        profile,
-        importing: true,
-        connecting: session,
-        validate: container.read(coreHandlerProvider).validateProfile,
-      );
+      Future<Profile> fetch() async {
+        while (true) {
+          if (!unchanged()) throw const ConnectException('changed');
+          try {
+            final download = await sync.download(
+              profile,
+              importing: true,
+              connecting: session,
+              onPending: () => dialogs.showBanner('正在等待节点同步，原配置继续使用'),
+              validate: container.read(coreHandlerProvider).validateProfile,
+            );
+            return download.profile;
+          } on ConnectException catch (error) {
+            if (error.code != 'nodes_pending' || grant.closed) rethrow;
+            if (await dialogs.showMessage(
+                  title: '节点尚未就绪',
+                  message: const TextSpan(text: '原配置已保留，可以用当前授权重试下载。'),
+                  confirmText: '重试下载',
+                  cancelText: '放弃连接',
+                ) !=
+                true) {
+              throw const ConnectException('cancelled');
+            }
+          }
+        }
+      }
+
+      final downloaded = await fetch();
       revision = store.cached(profile.id)!.downloadedVersion;
       reported = await grant.report('downloaded', revision);
       if (grant.closed) throw const ConnectException('revoked');
@@ -166,14 +233,15 @@ Future<void> _connect(WidgetRef ref, ConnectIntent intent) async {
       await activateConnectedProfile(
         container,
         session,
-        download.profile,
-        previous,
+        downloaded,
+        prior,
         selected,
         revision,
       );
+      activated = true;
       pending = null;
     } finally {
-      if (pending != null) {
+      if (!activated) {
         if (revision != null) await grant.report('failed', revision);
         await container
             .read(profilesActionProvider.notifier)
@@ -185,12 +253,12 @@ Future<void> _connect(WidgetRef ref, ConnectIntent intent) async {
     }
     failure = '配置已应用，请在网页查看设备状态。';
     final trust = MyPlanDeviceTrustStore.instance;
-    final remembered = await trust.saveConnectedSession(grant);
+    final remembered = reused || await trust.saveConnectedSession(grant);
     if (!remembered && !grant.closed) {
       dialogs.showBanner('本次连接有效，重启后需要重新授权。', level: BannerLevel.warning);
     }
     await trust.recordManagedProfileId(profile.id);
-    if (previous?.grant case final old?) unawaited(_endGrant(old));
+    if (!reused && old != null && !old.closed) unawaited(_endGrant(old));
     if (container.read(myPlanSessionProvider) != session) return;
     container
         .read(currentPageLabelProvider.notifier)
@@ -238,8 +306,12 @@ Future<void> _connect(WidgetRef ref, ConnectIntent intent) async {
   } on ConnectException catch (e) {
     if (e.code != 'cancelled') {
       dialogs.showBanner(switch (e.code) {
+        'unsupported' => '服务暂不支持配对，请在网页选择旧版连接。',
+        'request_failed' => '服务连接中断，请在网页核对设备状态后重新连接。',
+        'invalid_response' => '无法核实订阅服务响应，请检查网页地址。',
         'access_denied' => '已拒绝授权',
         'timeout' => '授权超时，请重新连接。',
+        'nodes_pending' => '节点尚未就绪，原配置已保留。请稍后从网页重新连接。',
         'revoked' => '授权已失效，请重新连接。',
         'changed' => '配置或账号已切换，请重新连接。',
         'rollback_failed' => '原配置恢复未确认，请在配置页检查并重新应用。',
@@ -249,6 +321,7 @@ Future<void> _connect(WidgetRef ref, ConnectIntent intent) async {
   } catch (_) {
     dialogs.showBanner(failure, level: BannerLevel.warning);
   } finally {
+    _pairingDialog = null;
     _connecting = false;
     if (pending != null) await _endGrant(pending);
   }
@@ -318,5 +391,21 @@ Future<void> activateConnectedProfile(
       }
     }
     rethrow;
+  }
+
+  // Retain rollback files, but only the active copy should follow this device.
+  if (session.grant?.profileUrl != profile.url) return;
+  final store = c.read(myPlanProfileIntegrityStoreProvider);
+  final account = myPlanAccountKey(session);
+  for (final other in c.read(profilesProvider)) {
+    if (!other.autoUpdate ||
+        other.id == profile.id ||
+        other.url != profile.url) {
+      continue;
+    }
+    final baseline = store.cached(other.id);
+    if (baseline?.url == profile.url && baseline?.accountKey == account) {
+      c.read(profilesProvider.notifier).put(other.copyWith(autoUpdate: false));
+    }
   }
 }

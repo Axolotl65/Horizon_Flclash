@@ -140,12 +140,7 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
               managed: {
                 if (!ref.watch(safeModeProvider))
                   for (final profile in state.profiles)
-                    if (switch (ref.watch(horizonOwnershipProvider(profile))) {
-                      HorizonOwnership.current ||
-                      HorizonOwnership.bound => true,
-                      _ => false,
-                    })
-                      profile.id,
+                    profile.id: ref.watch(horizonOwnershipProvider(profile)),
               },
               currentProfileId: state.currentProfileId,
               spacing: spacing,
@@ -171,7 +166,7 @@ class _ProfilesGrid extends ConsumerStatefulWidget {
   final int? currentProfileId;
   final double spacing;
   final bool revealsSelected;
-  final Set<int> managed;
+  final Map<int, HorizonOwnership> managed;
 
   @override
   ConsumerState<_ProfilesGrid> createState() => _ProfilesGridState();
@@ -217,11 +212,21 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
   static const _headerHeight = 48.0;
 
   Iterable<(String, List<Profile>)> get _groups sync* {
-    for (final managed in [true, false]) {
-      final group = widget.profiles
-          .where((p) => widget.managed.contains(p.id) == managed)
-          .toList();
-      if (group.isNotEmpty) yield (managed ? 'Horizon' : '其他配置', group);
+    final groups = <String, List<Profile>>{
+      'Horizon': [],
+      '其他配置': [],
+      '未授权的本地副本': [],
+    };
+    for (final profile in widget.profiles) {
+      final group = switch (widget.managed[profile.id]) {
+        HorizonOwnership.current => 'Horizon',
+        HorizonOwnership.bound => '未授权的本地副本',
+        _ => '其他配置',
+      };
+      groups[group]!.add(profile);
+    }
+    for (final group in groups.entries) {
+      if (group.value.isNotEmpty) yield (group.key, group.value);
     }
   }
 
@@ -594,7 +599,23 @@ class ProfileItem extends ConsumerWidget {
         enterActionsOnRight: true,
         radius: AppCorner.xl,
         isSelected: isSelected,
-        onPressed: () {
+        onPressed: () async {
+          if (!isSelected && ownership == HorizonOwnership.bound) {
+            dialogs.showBanner('请从服务网页重新授权此设备');
+            return;
+          }
+          if (!isSelected && ownership == HorizonOwnership.current) {
+            final error = await deviceSelectionError(ref, profile);
+            if (!context.mounted ||
+                ref.read(currentProfileIdProvider) != groupValue ||
+                ref.read(horizonOwnershipProvider(profile)) != ownership) {
+              return;
+            }
+            if (error != null) {
+              dialogs.showBanner(error);
+              return;
+            }
+          }
           onChanged(profile.id);
         },
         child: ListItem(
@@ -620,7 +641,7 @@ class ProfileItem extends ConsumerWidget {
           subtitle: Text(
             switch (ownership) {
               HorizonOwnership.unverified => '来源待核实',
-              HorizonOwnership.bound => '需登录所属账号',
+              HorizonOwnership.bound => '已停止同步 · 请从网页重新授权',
               _ => _subtitle(context),
             },
             style: AppTextStyle.footnote.of(context).toLighter,

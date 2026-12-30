@@ -36,11 +36,11 @@
 | 接点 | 用途 | 恢复上游行为与回归 |
 | --- | --- | --- |
 | `lib/providers/state.dart`、`lib/providers/state/navigation.dart`、`lib/views/proxies/proxies.dart`、`lib/providers/actions/proxies.dart` | 过滤受管代理入口，关闭旧选择器，丢弃切换前的延迟选项 | 恢复原有代理组可见条件、选择器和调度逻辑。核对 `state_derived_test.dart` 和 `proxies_action_test.dart` |
-| `lib/views/dashboard/widgets/{outbound_mode,profiles,proxy_groups}.dart`、`lib/views/dashboard/{widget_registry,edit}.dart` | 在固定桌面与可编辑布局共用的卡片入口切换默认线路、配置状态及场景，编辑器同步标题 | 去掉受管分支并还原标题。执行 `test/views/dashboard/` 和 `test/my_plan/route_preferences_test.dart` |
+| `lib/views/dashboard/dashboard.dart`、`lib/views/dashboard/widgets/{current_outbound,traffic,service_status}.dart` | 受管配置在原生页面壳内使用独立布局，复用启停按钮、紧凑速率与服务状态。经典配置继续用原布局和编辑器 | 移除受管布局分支后可撤掉受管专用参数。运行 `test/views/dashboard/` 与 `test/my_plan/route_preferences_test.dart` |
 | `lib/views/profiles/profiles.dart`、`lib/providers/actions/profiles.dart` | 主列表与快速选择按来源分组，原 ID、排序和下载委托保持一致 | 恢复单个原生网格。核对 `profiles_card_test.dart`、`profiles_action_test.dart` 和 `subscription_sync_test.dart` |
 | `lib/providers/state/{system,proxies}.dart`、`lib/providers/actions/{setup,common}.dart`、`lib/common/tray.dart`、`lib/manager/tray_manager.dart` | 内核配置、托盘和快捷键共用有效模式。进阶全局需确认，普通模式保留恢复规则的操作 | 同时恢复原生补丁模式、快捷键轮换和托盘菜单。核对 `ports_task_test.dart`、`hotkey_manager_test.dart`、`tray_menu_test.dart` 和 `setup_action_test.dart` |
 
-`lib/my_plan/` 中的 `managed_surface.dart`、`managed_dashboard.dart` 负责归属、模式与首页展示。`route_preferences.dart` 与 `route_composer.dart` 使用服务端返回的账号和模板版本，仅提交修改字段。导图和列表共用草稿。保存结果不明时先回读，已保存后的本机重试只更新订阅。
+`lib/my_plan/` 中的 `managed_surface.dart`、`managed_dashboard.dart` 负责归属、模式与首页展示。`route_preferences.dart` 与 `route_composer.dart` 使用服务端返回的账号和模板版本，仅提交修改字段。导图和列表共用草稿。设备会话只对当前绑定的线路树提交带设备版本的修改。旧服务端未声明版本时保留只读。保存结果不明时先回读，已保存后的本机重试只更新订阅。分流页的用量列采用上游主机账期，套餐余量在各标签页共用的顶部显示。
 
 #### 2. 版本检查
 
@@ -84,8 +84,8 @@
 ## 主要定制内容
 
 - **设备授权与同步**：由网页唤起或输入服务地址，在浏览器完成授权，确认后应用设备订阅。客户端不收取账号密码或验证码。跨重启恢复依赖系统安全存储，安全存储不可用时仅维持本次会话。
-- **仪表盘**：沿用原版仪表盘，受管配置下展示订阅与只读线路，经典模式保留原有控件。旧登录凭据不再用于恢复会话。已受信配置保留，旧版未受信设备仍执行原定清理。
-- **边缘测速**：受管线路可使用订阅提供的 IP 和域名作为候选。自动传输线路的手动初筛默认测 H3，可切换 H2。真实代理复核按线路建立连接，比较下载完成情况、耗时和停顿。固定地址保留原线路及传输策略。
+- **仪表盘**：受管布局展示默认线路、剩余额度、入口与纯出口、场景和服务状态。点击场景直接打开对应线路。设备授权方案在网页编辑，客户端支持查看、对比和复测。「本机」提供账号、订阅与同步入口。经典布局保留原有控件和排序。旧登录凭据不再用于恢复会话。已受信配置保留，旧版未受信设备仍执行原定清理。
+- **边缘测速**：受管线路可使用订阅提供的 IP 和域名作为候选。自动传输线路默认采用 H3 和 BBR Standard，UDP 不可用或持续严重变慢经复核后，后续连接可暂用 H2。进阶模式在 Cloudflare 优选中可指定仅 H3 或仅 H2，并查看最近的协议和回退原因。手动测速的初筛协议只用于探测。真实代理复核按线路建立连接，比较下载完成情况、耗时和停顿。固定地址保留原线路及传输策略。
 - **自动传输**：受管 XHTTP 的 H3 连接默认使用 BBR Standard。标记自动传输的端点优先 H3，建连前确认不可达时尝试同一端点的 H2。标准订阅维持原协议。
 - **分节点流量拆解与配额提示**：上下文窗口风格的分节点流量拆解面板，以及三档节点负载与配额门槛着色。
 - **低流量两阶段 Cloudflare ASN / CIDR 优选**：内置官方双栈与 Horizon 自定义网段；默认仅执行阶段一轻量探测，可选开启阶段二 Top 3 测速（单节点上限 `<= 1 MB`），并在应用覆盖时保护 XHTTP 拆分下行直连配置。

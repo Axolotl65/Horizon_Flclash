@@ -125,7 +125,14 @@ class SubscriptionGuide extends ConsumerWidget {
                       textAlign: TextAlign.center,
                       style: AppTextStyle.title2.of(context, emphasized: true),
                     ),
-                    const SizedBox(height: 32),
+                    const SizedBox(height: 12),
+                    Text(
+                      zh
+                          ? '在订阅服务网页选择「连接 FlClash」，按提示在这里输入六位配对码。'
+                          : 'Select Connect FlClash on the service website and enter the six-digit code here if prompted.',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 24),
                     FilledButton(
                       onPressed: () => scanSubscription(context, ref),
                       child: Text(zh ? '扫码添加' : 'Scan QR code'),

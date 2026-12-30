@@ -34,6 +34,7 @@ class MyPlanSummaryHeader extends StatelessWidget {
   final VoidCallback? onOpenTrafficBreakdown;
   final VoidCallback? onToggleWorkspaceMode;
   final VoidCallback? onAddOrSyncProfile;
+  final VoidCallback? onRefresh;
   final VoidCallback onSignOut;
 
   const MyPlanSummaryHeader({
@@ -50,6 +51,7 @@ class MyPlanSummaryHeader extends StatelessWidget {
     this.onOpenTrafficBreakdown,
     required this.onToggleWorkspaceMode,
     required this.onAddOrSyncProfile,
+    this.onRefresh,
     required this.onSignOut,
   });
 
@@ -67,7 +69,7 @@ class MyPlanSummaryHeader extends StatelessWidget {
               16,
               body.contentTopPadding,
               16,
-              16 + body.bottomInset,
+              40 + body.bottomInset,
             ),
             children: [
               generateSection(
@@ -87,6 +89,12 @@ class MyPlanSummaryHeader extends StatelessWidget {
                           : Text(session.plan!.id),
                     ),
                   ],
+                  if (onRefresh != null)
+                    DecorationListItem(
+                      title: Text(zh ? '刷新套餐与线路' : 'Refresh plan and routes'),
+                      trailing: const GlyphIcon(AppGlyphs.sync),
+                      onPressed: () => Navigator.of(sheet).pop(onRefresh),
+                    ),
                   DecorationListItem(
                     key: const Key('my_plan_check_update'),
                     title: Text(context.appLocalizations.checkUpdate),
@@ -157,20 +165,12 @@ class MyPlanSummaryHeader extends StatelessWidget {
     final usage = dashboard.usage;
     final quota =
         usage.periodQuotaBillableBytes ?? session.plan?.periodQuotaBytes;
-    final totalNodes = dashboard.nodes.length;
-    final onlineCount = dashboard.nodes.where((n) => n.isHealthy).length;
-    final nodeTone = totalNodes == 0
-        ? cs.onSurfaceVariant
-        : (onlineCount == totalNodes ? cs.success : cs.warning);
-    final nodeBg = totalNodes == 0
-        ? cs.surfaceContainerHighest
-        : nodeTone.withValues(alpha: 0.16);
     final isZh = myPlanRoutingStrings(context).isZh;
     final progress = (quota != null && quota > 0)
         ? (usage.periodUsedBillableBytes / quota).clamp(0.0, 1.0)
         : null;
     final amount = quota != null && quota > 0
-        ? "${isZh ? '剩余' : 'Remaining'} ${(quota - usage.periodUsedBillableBytes).clamp(0, quota).traffic.show}"
+        ? "${isZh ? '套餐剩余' : 'Plan remaining'} ${(quota - usage.periodUsedBillableBytes).clamp(0, quota).traffic.show}"
         : "${isZh ? '已用' : 'Used'} ${usage.periodUsedBillableBytes.traffic.show}";
     final barColor = progress == null
         ? SurfaceLevel.block.colorOf(cs)
@@ -191,12 +191,20 @@ class MyPlanSummaryHeader extends StatelessWidget {
           amount,
           style: AppTextStyle.headline.of(context, emphasized: true).toTabular,
         ),
-        TonalChip(
-          label: myPlanL10n.nodeStatusSummary(onlineCount, totalNodes),
-          color: nodeBg,
-          foregroundColor: nodeTone,
-          onPressed: onOpenNodes,
-        ),
+        for (final (label, group) in [
+          (isZh ? '入口' : 'Entry', dashboard.entries),
+          (isZh ? '纯出口' : 'Exit only', dashboard.exits),
+        ])
+          if (group.isNotEmpty)
+            TonalChip(
+              label:
+                  '$label ${myPlanL10n.nodeStatusSummary(group.where((n) => n.isHealthy).length, group.length)}',
+              color: cs.surfaceContainerHighest,
+              foregroundColor: group.every((n) => n.isHealthy)
+                  ? cs.success
+                  : cs.warning,
+              onPressed: onOpenNodes,
+            ),
       ],
     );
     return LayoutBuilder(
@@ -339,7 +347,10 @@ class MyPlanSegmentedTabBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final zh = myPlanRoutingStrings(context).isZh;
     final segments = <(MyPlanTab, String)>[
-      (MyPlanTab.routing, zh ? '概览' : 'Overview'),
+      (
+        MyPlanTab.routing,
+        readOnly ? (zh ? '分流' : 'Routes') : (zh ? '概览' : 'Overview'),
+      ),
       if (isAdvancedMode) ...[
         if (!readOnly) (MyPlanTab.rules, zh ? '规则' : 'Rules'),
         (MyPlanTab.privacy, zh ? '隐私' : 'Privacy'),
@@ -349,9 +360,14 @@ class MyPlanSegmentedTabBar extends StatelessWidget {
     return Align(
       alignment: AlignmentDirectional.centerStart,
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: isAdvancedMode ? 420 : 240),
+        constraints: BoxConstraints(
+          maxWidth: readOnly
+              ? (isAdvancedMode ? 232 : 160)
+              : (isAdvancedMode ? 420 : 240),
+        ),
         child: SegmentedControl<MyPlanTab>(
           key: const ValueKey('my_plan_segmented_tabs'),
+
           segments: segments,
           value: activeTab,
           onChanged: onSelectTab,
@@ -810,6 +826,28 @@ class _MyPlanAdvancedPrivacySectionState
             audit?.overallStatus != 'pass' ||
             auditDue ||
             upstream?.status != PrivacyProbeStatus.pass);
+    final auditOnlyFailure =
+        report?.serverAudit?.overallStatus == 'fail' &&
+        ![
+          report?.domesticStun.status,
+          report?.overseasStun.status,
+          report?.overseasIpv6Stun?.status,
+          dns?.status,
+          upstream?.status,
+        ].contains(PrivacyProbeStatus.fail);
+    final auditNotes = [
+      if (auditFromHistory || auditDue)
+        [
+          zh ? '上次审计' : 'Last audit',
+          if (auditTime != null) _formatTimestamp(auditTime),
+          if (auditDue && auditTime != null) zh ? '已过期' : 'Out of date',
+          if (auditTime == null) zh ? '时间未知' : 'Time unknown',
+        ].join(' '),
+      if (audit != null)
+        for (final check in audit.checks)
+          if (check.status != 'pass')
+            check.summary.isNotEmpty ? check.summary : check.title,
+    ];
     final checks = <Widget>[
       if (report != null) ...[
         if (_showDetails ||
@@ -868,17 +906,9 @@ class _MyPlanAdvancedPrivacySectionState
             strings.privacyProbeServerAuditTitle,
             audit.overallStatus,
             zh
-                ? '${audit.checks.length} 项 / ${audit.nodeCount} 个节点'
-                : '${audit.checks.length} checks / ${audit.nodeCount} nodes',
-            notice: auditFromHistory || auditDue
-                ? [
-                    zh ? '上次审计' : 'Last audit',
-                    if (auditTime != null) _formatTimestamp(auditTime),
-                    if (auditDue && auditTime != null)
-                      zh ? '已过期' : 'Out of date',
-                    if (auditTime == null) zh ? '时间未知' : 'Time unknown',
-                  ].join(' ')
-                : null,
+                ? '${audit.checks.length} 项配置检查 · ${audit.nodeCount} 条订阅线路'
+                : '${audit.checks.length} config checks · ${audit.nodeCount} routes',
+            notice: auditNotes.isEmpty ? null : auditNotes.join('\n'),
           ),
       ] else if (report != null)
         observation(
@@ -927,6 +957,10 @@ class _MyPlanAdvancedPrivacySectionState
                   [
                     if (incomplete)
                       zh ? '检测结果不完整' : 'Incomplete check'
+                    else if (auditOnlyFailure)
+                      zh
+                          ? '订阅配置未通过检查'
+                          : 'Subscription configuration failed checks'
                     else
                       strings.privacyStatusLabel(report.status.wireName),
                     if (stale) zh ? '结果已过期' : 'Out of date',

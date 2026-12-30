@@ -15,6 +15,7 @@ import 'cf_auto_probe.dart';
 import 'cf_screen.dart';
 import 'cf_snapshot.dart';
 import 'cf_trial_budget.dart';
+import 'cf_transport_status.dart';
 import 'cf_optimizer.dart';
 import 'cf_optimizer_sheet.dart';
 import 'cf_settings_page.dart';
@@ -30,25 +31,32 @@ class _CfNetworkEpoch extends Notifier<int> {
 
   @override
   int build() {
-    address = ref.read(localIpProvider);
-    ref.listen(routeTrackerProvider.select((r) => r.hostEpoch), (_, _) {
-      if (!Platform.isMacOS || address == null) state++;
-    });
-    if (Platform.isMacOS) {
-      cfPathChannel.setMethodCallHandler((call) async {
-        if (call.method == 'changed' && ref.mounted) state++;
-      });
-      ref.onDispose(() => cfPathChannel.setMethodCallHandler(null));
-      ref.listen(localIpProvider, (_, next) {
-        if (next == null || next == address) return;
-        address = next;
-        state++;
-      });
-      // Only use an SSID already supplied by the app. Never request access.
-      ref.listen(currentSSIDProvider, (before, after) {
-        if (before != after) state++;
-      });
+    if (!Platform.isMacOS) {
+      ref.listen(
+        routeTrackerProvider.select((r) => r.hostEpoch),
+        (_, _) => state++,
+      );
+      return 0;
     }
+    cfPathChannel.setMethodCallHandler((call) async {
+      if (call.method == 'changed' && ref.mounted) state++;
+    });
+    ref.onDispose(() => cfPathChannel.setMethodCallHandler(null));
+    address = ref.read(localIpProvider);
+    ref.listen(localIpProvider, (_, next) {
+      if (next == null || next.isEmpty) return;
+      final old = address;
+      address = next;
+      if (old != null && old.isNotEmpty && old != next) state++;
+    });
+    // Only use an SSID already supplied by the app. Never request access.
+    var ssid = ref.read(currentSSIDProvider);
+    ref.listen(currentSSIDProvider, (_, next) {
+      if (next == null || next.isEmpty) return;
+      final old = ssid;
+      ssid = next;
+      if (old != null && old.isNotEmpty && old != next) state++;
+    });
     return 0;
   }
 }
@@ -142,6 +150,27 @@ class CfSelectionSession {
 
 final cfSelectionSessionProvider = Provider((_) => CfSelectionSession());
 
+// A page can outlive a network. Only a fresh full scan may start a new round.
+CfManualRound cfManualRound(
+  ProviderContainer container,
+  String? Function() issue,
+) {
+  final epoch = container.read(cfNetworkEpochProvider);
+  final history = container.read(cfCandidateHistoryProvider);
+  return (
+    epoch: epoch,
+    history: history,
+    issue: () {
+      if (issue() case final message?) return message;
+      if (container.read(cfNetworkEpochProvider) != epoch) return '网络已变化，请重新测速';
+      if (container.read(cfCandidateHistoryProvider) != history) {
+        return '账号或订阅已切换，请重新打开优选';
+      }
+      return null;
+    },
+  );
+}
+
 Future<void> openCfOptimizer(
   BuildContext context, {
   required Profile profile,
@@ -184,20 +213,20 @@ Future<void> _showCfOptimizer(
   final device = deviceProfileId(id, profile.url);
   final account = read(cfAccountProvider);
   final route = read(cfSelectionRouteProvider);
-  final history = read(cfCandidateHistoryProvider);
   final applied = read(myPlanAppliedSubscriptionProvider);
   String? issue() {
     if (read(safeModeProvider)) return '请先退出安全模式';
     if (read(cfAccountProvider) != account) return '账号已切换，请重新打开优选';
+    if (advanced && device != null && !read(horizonAdvancedProvider)) {
+      return '模式已切换，请重新打开优选';
+    }
     final latest = read(profilesProvider).getProfile(id);
     if (read(currentProfileIdProvider) != id || latest?.url != profile.url) {
       return '订阅已切换，请重新打开优选';
     }
     final now = read(cfSelectionRouteProvider);
-    if (now.epoch != route.epoch) return '网络已切换，请重新打开优选';
-    if (now != route) return '代理模式或线路已切换，请重新打开优选';
-    if (read(cfCandidateHistoryProvider) != history) {
-      return '账号或订阅已切换，请重新打开优选';
+    if (now.mode != route.mode || now.name != route.name) {
+      return '代理模式或线路已切换，请重新打开优选';
     }
     final receipt = read(myPlanAppliedSubscriptionProvider);
     if (device != null &&
@@ -213,6 +242,16 @@ Future<void> _showCfOptimizer(
             'off') ==
         'off') {
       return '当前订阅未启用优选，请重新同步';
+    }
+    return null;
+  }
+
+  String? probeIssue() {
+    if (issue() case final message?) return message;
+    if (!read(appVisibleProvider)) return '应用已进入后台，请回到前台后重测';
+    if (read(localIpProvider) == '') return '网络已断开，请联网后重测';
+    if (!read(isStartProvider) || read(suspendProvider)) {
+      return '代理未运行，请启动后重测';
     }
     return null;
   }
@@ -257,18 +296,20 @@ Future<void> _showCfOptimizer(
     CfPreference? prev,
     CfMode mode,
     String? ip,
-    String? downloadIp,
-  ) async {
+    String? downloadIp, {
+    String? Function()? roundIssue,
+  }) async {
     final key = (id, targetPlan.plan, targetPlan.revision);
     final next = cfChoice(id, targetPlan, mode, ip, downloadIp: downloadIp);
+    final check = roundIssue ?? issue;
     final result = await applyCfSelection(
       container,
       plan: targetPlan,
       previous: prev,
       next: next,
-      current: () => issue() == null,
+      current: () => check() == null,
       staleReason: () =>
-          issue() ??
+          check() ??
           (read(myPlanPortSettingsProvider).choiceFor(id, targetPlan) != prev
               ? '地址偏好已变化，请重新打开优选'
               : null),
@@ -283,9 +324,21 @@ Future<void> _showCfOptimizer(
   }
 
   Future<void> openPlanSheet(CfPlan targetPlan) async {
-    final previous = read(myPlanPortSettingsProvider).choiceFor(id, targetPlan);
+    var previous = read(myPlanPortSettingsProvider).choiceFor(id, targetPlan);
+    var round = cfManualRound(container, probeIssue);
+    CfCandidateHistory beginProbe() {
+      final next = cfManualRound(container, probeIssue);
+      if (next.epoch != round.epoch &&
+          previous?.mode == CfMode.auto &&
+          read(myPlanPortSettingsProvider).choiceFor(id, targetPlan) == null) {
+        previous = null;
+      }
+      round = next;
+      return round.history;
+    }
+
     String? selectionIssue() =>
-        issue() ??
+        round.issue() ??
         (read(myPlanPortSettingsProvider).choiceFor(id, targetPlan) != previous
             ? '地址偏好已变化，请重新打开优选'
             : null);
@@ -302,17 +355,10 @@ Future<void> _showCfOptimizer(
         previous: previous,
         advanced: advanced,
         independentAuto: work.independent.contains(key),
-        history: history,
+        beginProbe: beginProbe,
+        currentPreference: () => previous,
         customCidrs: customCidrs,
-        issue: () {
-          if (selectionIssue() case final message?) return message;
-          if (!read(appVisibleProvider)) return '应用已进入后台，请回到前台后重测';
-          if (read(localIpProvider) == '') return '网络已断开，请联网后重测';
-          if (!read(isStartProvider) || read(suspendProvider)) {
-            return '代理未运行，请启动后重测';
-          }
-          return null;
-        },
+        issue: selectionIssue,
       ),
     );
     if (selection == null) return;
@@ -322,6 +368,7 @@ Future<void> _showCfOptimizer(
       selection.mode,
       selection.ip,
       selection.downloadIp,
+      roundIssue: round.issue,
     );
   }
 
@@ -341,10 +388,60 @@ Future<void> _showCfOptimizer(
       dialogs.showBanner(reason);
       return false;
     }
-    read(
-      myPlanPortSettingsProvider.notifier,
-    ).update((state) => state.withOptimizer(device, next));
+    read(myPlanPortSettingsProvider.notifier).update(
+      (state) => state.withOptimizer(
+        device,
+        next.copyWith(transport: state.optimizerFor(device).transport),
+      ),
+    );
     return true;
+  }
+
+  final activePlan = plans.where((p) => p.name == route.name).firstOrNull;
+  final automatic = screens.where((s) => s.automaticTransport);
+  final checkPlan =
+      automatic.where((s) => s.plan.name == route.name).firstOrNull?.plan ??
+      automatic.firstOrNull?.plan;
+  Future<CfApplyResult> changeTransport(
+    CfTransport previous,
+    CfTransport next,
+  ) async {
+    if (issue() != null || checkPlan == null) return CfApplyResult.stale;
+    final setup = read(setupActionProvider.notifier);
+    final selection = read(myPlanSubscriptionSyncProvider.notifier).selection;
+    bool current(CfTransport value) =>
+        !read(safeModeProvider) &&
+        read(cfAccountProvider) == account &&
+        read(currentProfileIdProvider) == id &&
+        read(currentProfileProvider)?.url == profile.url &&
+        read(myPlanSubscriptionSyncProvider.notifier).selection == selection &&
+        read(myPlanSubscriptionSyncProvider)?.input.downloadedVersion ==
+            applied?.version &&
+        read(horizonAdvancedProvider) &&
+        read(myPlanPortSettingsProvider).optimizerFor(device).transport ==
+            value;
+    return commitCfTransport(
+      previous: previous,
+      next: next,
+      current: current,
+      save: (transport) => read(myPlanPortSettingsProvider.notifier).update(
+        (state) => state.withOptimizer(
+          device,
+          state.optimizerFor(device).copyWith(transport: transport),
+        ),
+      ),
+      apply: (transport) async {
+        try {
+          if (!await setup.applyProfile(silence: true)) return false;
+          if (!current(transport) || !await setup.inputsApplied()) return null;
+          final running = await core.getProxyDefinition(checkPlan.name);
+          return matchesCfTransport(running, checkPlan, transport);
+        } catch (_) {
+          // The core may have accepted the update before losing its reply.
+          return null;
+        }
+      },
+    );
   }
 
   await showSheet<void>(
@@ -360,18 +457,23 @@ Future<void> _showCfOptimizer(
       ipv6MasterEnabled: ipv6MasterEnabled,
       choiceFor: (targetPlan) =>
           read(myPlanPortSettingsProvider).choiceFor(id, targetPlan),
-      history: history,
+      beginRound: () => cfManualRound(container, probeIssue),
       customCidrs: customCidrs,
-      issue: () {
-        if (issue() case final message?) return message;
-        if (!read(appVisibleProvider)) return '应用已进入后台，请回到前台后重测';
-        if (read(localIpProvider) == '') return '网络已断开，请联网后重测';
-        if (!read(isStartProvider) || read(suspendProvider)) {
-          return '代理未运行，请启动后重测';
-        }
-        return null;
-      },
+      issue: probeIssue,
       onSettingsChanged: saveSettings,
+      transportStatus: advanced && device != null && activePlan != null
+          ? CfTransportStatus(
+              plan: activePlan,
+              read: () async {
+                if (issue() != null) return {};
+                final result = await core.getCfTransportStatus(activePlan.name);
+                return issue() == null ? result : {};
+              },
+            )
+          : null,
+      onChangeTransport: advanced && device != null && checkPlan != null
+          ? changeTransport
+          : null,
       onApplyOptimizerSettings: (nextSettings, {bannerText}) async {
         if (!saveSettings(nextSettings)) return;
         final setup = read(setupActionProvider.notifier);

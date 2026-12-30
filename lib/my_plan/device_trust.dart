@@ -277,11 +277,13 @@ class MyPlanDeviceTrustStore {
   Future<MyPlanSession?> restoreConnectedSession({ConnectClient? client}) {
     return _enqueue(() async {
       final prefs = await _safePrefs();
-      if (prefs == null ||
-          _readString(prefs, myPlanSavedSessionPrefKey) != _connected ||
-          _readBool(prefs, myPlanWipeProfilesOnExitPrefKey)) {
+      if (prefs == null) return null;
+      final marker = _readString(prefs, myPlanSavedSessionPrefKey);
+      if (marker != _connected) {
+        if (marker != null) await prefs.remove(myPlanSavedSessionPrefKey);
         return null;
       }
+      if (_readBool(prefs, myPlanWipeProfilesOnExitPrefKey)) return null;
       var grant = _owner;
       if (grant == null) {
         final String? record;

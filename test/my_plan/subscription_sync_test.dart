@@ -407,12 +407,17 @@ void main() {
         c.read(currentProfileIdProvider.notifier).value = profile.id;
         c.read(myPlanSessionProvider.notifier).signIn(alice);
         final staged = c.read(myPlanSubscriptionSyncProvider.notifier);
+        final adapter = grant.dio.httpClientAdapter as TestConnectService;
+        adapter.waitForNodes = confirm;
+        var waits = 0;
         final result = await staged.download(
           Profile.normal(label: 'Test', url: grant.profileUrl),
+          onPending: () => waits++,
           importing: true,
           connecting: device,
           validate: (_, _) async => null,
         );
+        expect(waits, confirm ? 1 : 0);
         expect(c.read(myPlanSessionProvider), same(alice));
         expect(c.read(currentProfileIdProvider), profile.id);
         if (confirm) {
@@ -423,6 +428,20 @@ void main() {
             await staged.complete(input, success: true);
           };
         }
+        final store = c.read(myPlanProfileIntegrityStoreProvider);
+        final baseline = store.cached(result.profile.id)!;
+        final duplicate = Profile.normal(
+          label: 'Previous',
+          url: grant.profileUrl,
+        );
+        final unrelated = Profile.normal(label: 'Other', url: grant.profileUrl);
+        c.read(profilesProvider.notifier)
+          ..put(duplicate)
+          ..put(unrelated);
+        await store.save(baseline.copyWith(profileId: duplicate.id));
+        await store.save(
+          baseline.copyWith(profileId: unrelated.id, accountKey: 'other'),
+        );
         final attempt = activateConnectedProfile(
           c,
           device,
@@ -547,6 +566,11 @@ void main() {
           expect(c.read(currentProfileIdProvider), profile.id);
           expect(setup.calls, 2);
         }
+        final saved = c.read(profilesProvider);
+        expect(saved.getProfile(duplicate.id)?.autoUpdate, !confirm);
+        expect(saved.getProfile(unrelated.id)?.autoUpdate, isTrue);
+        expect(saved.getProfile(profile.id)?.autoUpdate, profile.autoUpdate);
+        expect(saved.getProfile(result.profile.id)?.autoUpdate, isTrue);
       },
     );
   }

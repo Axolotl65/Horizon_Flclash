@@ -134,7 +134,7 @@ func TestCfTrialXHTTPRoundTrip(t *testing.T) {
 		t.Fatalf("bounded download: %+v", s)
 	}
 	s = measure(cfTrialTarget{url: cfTrialDownloadURL, downloadBytes: cfConfirmationBytes("android")})
-	if s.err != nil || !s.downloadVerified || s.downloaded != 36<<10 {
+	if s.err != nil || !s.downloadVerified || s.downloaded != 36<<10 || s.bodyMbps <= 0 {
 		t.Fatalf("confirmation through tunnel: %+v", s)
 	}
 	s = measure(cfTrialTarget{url: server.URL + "/ping"})
@@ -349,7 +349,8 @@ func TestCfDownloadEvidence(t *testing.T) {
 		w.Write(make([]byte, 4095))
 	}()
 	d := readCfDownload(r, nil, 4096, time.Now(), 4096)
-	if d.outcome != "stalled" || !d.complete || d.gap < cfBodyStall || d.first >= d.gap {
+	if d.outcome != "stalled" || !d.complete || d.gap < cfBodyStall || d.first >= d.gap ||
+		d.firstBytes != 1 || d.bodyDuration != d.gap {
 		t.Fatalf("body stall lost: %+v", d)
 	}
 }

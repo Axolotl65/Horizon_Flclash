@@ -1332,6 +1332,19 @@ class MyPlanCfSubscriptionMetadata {
     return 'off';
   }
 
+  // dart:io exposes the UTF-8 bytes of HTTP response headers as Latin-1.
+  // Cache entries already contain decoded names.
+  static List<String> proxyNamesFromHeaders(List<String>? values) {
+    return parseProxyHeader(values?.map((value) {
+      if (value.codeUnits.any((unit) => unit > 255)) return value;
+      try {
+        return utf8.decode(value.codeUnits);
+      } on FormatException {
+        return value; // Already decoded Latin-1 names, e.g. Montréal.
+      }
+    }).toList());
+  }
+
   static List<String> parseProxyHeader(Object? raw) {
     if (raw is List) {
       return parseProxyHeader(raw.join(','));

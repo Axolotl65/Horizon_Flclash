@@ -60,7 +60,7 @@ void main() {
       ),
       isNull,
     );
-    expect(prefs.getString(myPlanSavedSessionPrefKey), saved);
+    expect(prefs.getString(myPlanSavedSessionPrefKey), isNull);
     expect(service.calls, isEmpty);
     final grant = await openTestDevice();
     addTearDown(grant.closeLocal);

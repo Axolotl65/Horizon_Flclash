@@ -149,6 +149,7 @@ class MyPlanNodeSummary {
   final double? trafficPercent;
   final String quotaProtectionState;
   final int billingMultiplierMillis;
+  final int? periodRawBytes, periodBillableBytes;
 
   const MyPlanNodeSummary({
     required this.nodeId,
@@ -167,6 +168,8 @@ class MyPlanNodeSummary {
     this.trafficPercent,
     this.quotaProtectionState = '',
     this.billingMultiplierMillis = defaultBillingMultiplierMillis,
+    this.periodRawBytes,
+    this.periodBillableBytes,
   }) : canActAsEgress = canActAsEgress ?? role == 'egress';
 
   MyPlanNodeSummary copyWith({
@@ -203,12 +206,22 @@ class MyPlanNodeSummary {
       bandwidthQuotaBytes: bandwidthQuotaBytes ?? this.bandwidthQuotaBytes,
       trafficPercent: trafficPercent ?? this.trafficPercent,
       quotaProtectionState: quotaProtectionState ?? this.quotaProtectionState,
+      periodRawBytes: periodRawBytes,
+      periodBillableBytes: periodBillableBytes,
       billingMultiplierMillis:
           billingMultiplierMillis ?? this.billingMultiplierMillis,
     );
   }
 
   bool get isHealthy => healthSummary == 'good';
+  bool get isUnavailable => healthSummary == 'unavailable';
+
+  String healthLabel(bool zh) => switch (healthSummary) {
+    'good' => zh ? '在线' : 'Online',
+    'unstable' => zh ? '不稳定' : 'Unstable',
+    'unavailable' => zh ? '离线' : 'Offline',
+    _ => zh ? '未知' : 'Unknown',
+  };
 
   String? get billingMultiplierLabel {
     if (billingMultiplierMillis == defaultBillingMultiplierMillis) {
@@ -232,20 +245,22 @@ class MyPlanNodeSummary {
   String? protectionStatusLabel({required bool isZh}) =>
       MyPlanTrafficThreshold.protectionLabel(quotaProtectionState, isZh: isZh);
 
+  bool get unlimitedBandwidth => bandwidthQuotaBytes == 0;
+
   double? get effectiveTrafficPercent {
+    if (unlimitedBandwidth) return null;
     if (trafficPercent != null) {
       return trafficPercent;
     }
     final quota = bandwidthQuotaBytes;
-    if (quota != null && quota > 0) {
-      return ((bandwidthUsedBytes ?? 0) / quota * 100)
-          .clamp(0.0, 100.0)
-          .toDouble();
+    if (quota != null && quota > 0 && bandwidthUsedBytes != null) {
+      return (bandwidthUsedBytes! / quota * 100).clamp(0.0, 100.0).toDouble();
     }
     return null;
   }
 
   bool get hasTelemetry =>
+      unlimitedBandwidth ||
       (recentPingMs != null && recentPingMs! > 0) ||
       effectiveTrafficPercent != null ||
       isQuotaProtected;
@@ -258,6 +273,7 @@ class MyPlanNodeSummary {
   }
 
   String formatTrafficPart({required bool isZh}) {
+    if (unlimitedBandwidth) return isZh ? '不限量' : 'Unlimited';
     final pct = effectiveTrafficPercent;
     final trafficStr = pct != null
         ? '${pct >= 10 ? pct.toStringAsFixed(0) : pct.toStringAsFixed(1)}%'
@@ -558,6 +574,13 @@ class MyPlanDashboard {
   final MyPlanUsage usage;
   final Uri? mihomoSubscriptionUrl;
   final List<MyPlanNodeSummary> nodes;
+
+  Iterable<MyPlanNodeSummary> get entries =>
+      nodes.where((node) => node.role != 'egress' && node.canActAsEntry);
+  Iterable<MyPlanNodeSummary> get exits => nodes.where(
+    (node) =>
+        node.canActAsEgress && (node.role == 'egress' || !node.canActAsEntry),
+  );
 
   const MyPlanDashboard({
     required this.usage,

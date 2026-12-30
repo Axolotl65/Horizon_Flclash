@@ -40,6 +40,12 @@ final class ConnectAccess {
           final userRequest =
               uri.path.startsWith('/api/v1/user/') &&
               (options.method == 'GET' ||
+                  (options.method == 'PATCH' &&
+                      uri.path == '/api/v1/user/routing-tree' &&
+                      !uri.hasQuery &&
+                      options.headers.containsKey(
+                        'X-Horizon-Device-Version',
+                      )) ||
                   (options.method == 'POST' &&
                       (uri.path == '/api/v1/user/privacy-audit' ||
                           uri.path == '/api/v1/user/routing-tree/preview' &&
@@ -115,15 +121,52 @@ final class ConnectAccess {
     return _tokens;
   }
 
+  Future<bool> reusePairing(ConnectIntent intent) async {
+    if (_closed || issuer != intent.issuer) return false;
+    await client.pairingCapabilities(intent);
+    for (var attempt = 0; ; attempt++) {
+      try {
+        final sent = await _current();
+        try {
+          await client.reusePairing(intent, sent);
+          return true;
+        } on ConnectException catch (error) {
+          if (error.code != 'unauthorized') rethrow;
+          if (attempt > 0) {
+            if (identical(sent, _tokens)) await closeLocal();
+            return false;
+          }
+          if (identical(sent, _tokens)) await (_refreshing ??= _rotate());
+        }
+      } on ConnectException catch (error) {
+        // A different account or an expired request cannot reuse this device.
+        if (error.code == 'invalid_grant' || _closed) return false;
+        rethrow;
+      }
+    }
+  }
+
   Future<Response<Uint8List>> download(String url) async {
     if (url != profileUrl) throw const ConnectException('wrong_device');
-    final response = await dio.get<Uint8List>(
-      url,
-      options: Options(
-        responseType: ResponseType.bytes,
-        headers: const {'X-Horizon-CF-Directions': '1'},
-      ),
-    );
+    late Response<Uint8List> response;
+    try {
+      response = await dio.get<Uint8List>(
+        url,
+        options: Options(
+          responseType: ResponseType.bytes,
+          headers: const {
+            'X-Horizon-CF-Directions': '1',
+            'X-Horizon-Routes': '1',
+          },
+        ),
+      );
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 503 &&
+          error.response?.headers.value('retry-after') != null) {
+        throw const ConnectException('nodes_pending');
+      }
+      rethrow;
+    }
     if (_closed) throw const ConnectException('revoked');
     return response;
   }
@@ -189,6 +232,9 @@ void validateConnectedProfile((Uint8List, String) input) {
       body['proxy-groups'] is! List) {
     throw invalid;
   }
+  if ((body['proxies'] as List).isEmpty) {
+    throw const ConnectException('nodes_pending');
+  }
   checkKeys(body, const {
     'mode',
     'ipv6',
@@ -202,6 +248,7 @@ void validateConnectedProfile((Uint8List, String) input) {
     'rules',
     'x-horizon-protected-rule-count',
     'x-horizon-cf-candidates',
+    'x-horizon-routes',
   });
   if (body.containsKey('dns')) {
     checkKeys(body['dns'], const {

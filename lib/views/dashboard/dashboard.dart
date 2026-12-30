@@ -105,16 +105,16 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
           return DashboardDensityScope(
             density: layout,
             scale: scale,
-            child: layout.isDesktop
+            child: widget.managed
+                ? ManagedDashboard(platform: platform, controller: _controller)
+                : layout.isDesktop
                 ? _DesktopDashboard(
-                    managed: widget.managed,
                     platform: platform,
                     columns: dashboardColumnsOf(room.width),
                     gap: gap,
                   )
                 : _MobileDashboard(
                     controller: _controller,
-                    managed: widget.managed,
                     platform: platform,
                     gap: gap,
                     editing: editing,
@@ -133,13 +133,11 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
 /// the summary cards instead, so no list scrolls inside a page that scrolls.
 class _DesktopDashboard extends StatelessWidget {
   const _DesktopDashboard({
-    required this.managed,
     required this.platform,
     required this.columns,
     required this.gap,
   });
 
-  final bool managed;
   final SupportPlatform platform;
   final int columns;
   final double gap;
@@ -192,17 +190,10 @@ class _DesktopDashboard extends StatelessWidget {
               ]
             : const [(2, VpnTile())];
         final half = columns ~/ 2;
-        final outbound = managed
-            ? const ManagedSubscriptionCard()
-            : const OutboundModeBar();
+        const outbound = OutboundModeBar();
         final summaries = row([
           (half, const ConnectionStatsCard()),
-          (
-            half,
-            managed
-                ? const ManagedRoutesCard()
-                : const ProxyGroupsSummaryCard(),
-          ),
+          (half, const ProxyGroupsSummaryCard()),
         ]);
         if (columns == 2) {
           return SingleChildScrollView(
@@ -222,7 +213,7 @@ class _DesktopDashboard extends StatelessWidget {
                     (1, SpeedCard(direction: TrafficDirection.download)),
                   ]),
                 ),
-                sized(controlHeight, RepaintBoundary(child: outbound)),
+                sized(controlHeight, const RepaintBoundary(child: outbound)),
                 sized(controlHeight, row(switches)),
                 sized(
                   middleHeight,
@@ -292,13 +283,9 @@ class _DesktopDashboard extends StatelessWidget {
                               child: ConnectionsTableCard(),
                             ),
                           ),
-                          Expanded(
+                          const Expanded(
                             flex: 2,
-                            child: RepaintBoundary(
-                              child: managed
-                                  ? const ManagedRoutesCard()
-                                  : const ProxyGroupsCard(),
-                            ),
+                            child: RepaintBoundary(child: ProxyGroupsCard()),
                           ),
                         ],
                       ),
@@ -320,7 +307,6 @@ class _DesktopDashboard extends StatelessWidget {
 class _MobileDashboard extends ConsumerWidget {
   const _MobileDashboard({
     required this.controller,
-    required this.managed,
     required this.platform,
     required this.gap,
     required this.editing,
@@ -329,7 +315,6 @@ class _MobileDashboard extends ConsumerWidget {
   });
 
   final ScrollController controller;
-  final bool managed;
   final SupportPlatform platform;
   final double gap;
   final bool editing;
@@ -355,11 +340,7 @@ class _MobileDashboard extends ConsumerWidget {
             final side = dashboardMobileSideOf(constraints.crossAxisExtent);
             final widgets = [
               for (final widget in saved)
-                if (widget.platforms.contains(platform) &&
-                    (!managed ||
-                        (widget != DashboardWidget.outboundMode &&
-                            widget != DashboardWidget.proxyGroups)))
-                  widget,
+                if (widget.platforms.contains(platform)) widget,
             ];
             if (editing) {
               return DashboardEditor(
@@ -387,10 +368,7 @@ class _MobileDashboard extends ConsumerWidget {
                           child: widget.card,
                         ),
                       ),
-                      if (managed && widget == DashboardWidget.currentOutbound)
-                        const ManagedSubscriptionCard(),
                     ],
-                    if (managed) const ManagedRoutesCard(),
                   ],
                 ),
               ),

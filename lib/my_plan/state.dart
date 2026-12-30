@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:fl_clash/providers/providers.dart' show appVisibleProvider;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'api.dart';
@@ -57,7 +58,10 @@ class MyPlanSessionNotifier extends Notifier<MyPlanSession?> {
   void signIn(MyPlanSession session) {
     cancelRestore();
     session.grant?.onExpired = () {
-      if (ref.mounted) signOut(session);
+      if (ref.mounted && state == session) {
+        ref.read(myPlanLocalWorkspaceModeProvider.notifier).clear();
+        signOut(session);
+      }
     };
     state = session;
   }
@@ -122,6 +126,19 @@ final myPlanDashboardProvider = FutureProvider.autoDispose
     .family<MyPlanDashboard, MyPlanSession>((ref, session) {
       final cancelToken = CancelToken();
       ref.onDispose(cancelToken.cancel);
+      // Refresh the shared dashboard only while in use. Keep routing drafts
+      // and the applied subscription independent from traffic observations.
+      if (session.grant != null) {
+        var due = false;
+        final timer = Timer(const Duration(minutes: 1), () {
+          due = true;
+          if (ref.read(appVisibleProvider)) ref.invalidateSelf();
+        });
+        ref.onDispose(timer.cancel);
+        ref.listen(appVisibleProvider, (_, visible) {
+          if (visible && due) ref.invalidateSelf();
+        });
+      }
       return ref
           .watch(myPlanRepositoryProvider)
           .dashboard(session, cancelToken: cancelToken)

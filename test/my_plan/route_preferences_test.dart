@@ -1,6 +1,11 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:crypto/crypto.dart';
+import 'package:fl_clash/my_plan/route_measurements.dart';
+import 'package:fl_clash/my_plan/view.dart';
 import 'package:fl_clash/common/app_ports.dart';
 import 'package:fl_clash/common/service_probe.dart' show routedOutbound;
 import 'package:fl_clash/providers/ip_quality.dart';
@@ -366,17 +371,124 @@ void main() {
       await store.save(baseline('basic'));
       final dashboard = MyPlanDashboard(
         usage: MyPlanUsage(
-          periodUsedBillableBytes: 1 << 30,
-          periodQuotaBillableBytes: 10 << 30,
+          periodUsedBillableBytes: 179 * 100000000,
+          periodQuotaBillableBytes: 1000000000000,
           periodStart: DateTime.utc(2026),
           periodEnd: DateTime.utc(2027),
           resetMode: 'manual',
           resetDay: null,
         ),
+        nodes: [
+          const MyPlanNodeSummary(
+            nodeId: 'entry',
+            name: '日本 01',
+            countryEmoji: '🇯🇵',
+            periodBillableBytes: 4500000000,
+            bandwidthUsedBytes: 4400000000,
+            bandwidthQuotaBytes: 1200000000000,
+            role: 'edge',
+            healthSummary: 'good',
+            canActAsEgress: true,
+          ),
+          const MyPlanNodeSummary(
+            nodeId: 'home',
+            name: '美国家宽',
+            countryEmoji: '🇺🇸',
+            billingMultiplierMillis: 2000,
+            periodBillableBytes: 1432000000,
+            bandwidthUsedBytes: 293000000000,
+            bandwidthQuotaBytes: 600000000000,
+            role: 'egress',
+            healthSummary: 'good',
+          ),
+          const MyPlanNodeSummary(
+            nodeId: 'ph',
+            name: '菲律宾 01',
+            countryEmoji: '🇵🇭',
+            role: 'egress',
+            healthSummary: 'good',
+            billingMultiplierMillis: 1500,
+            periodBillableBytes: 537000000,
+            bandwidthUsedBytes: 3500000000,
+            bandwidthQuotaBytes: 0,
+          ),
+          for (int i = 1; i <= 4; i++)
+            MyPlanNodeSummary(
+              nodeId: 'us$i',
+              bandwidthUsedBytes: i * 3000000000,
+              bandwidthQuotaBytes: i == 1 ? 0 : 500000000000,
+              name: '美国 0$i',
+              countryEmoji: '🇺🇸',
+              role: 'edge',
+              healthSummary: i == 3 ? 'unavailable' : 'good',
+            ),
+        ],
         mihomoSubscriptionUrl: Uri.parse(profile.url),
       );
+      final managedTree = MyPlanRoutingTree.fromJson({
+        'device_plan_version': 4,
+        'node_options': [
+          for (final node in dashboard.nodes)
+            {
+              'node_id': node.nodeId,
+              'name': node.name,
+              'role': node.role,
+              'can_act_as_egress': node.canActAsEgress,
+            },
+        ],
+        'preferences': {
+          ...tree.preferences!.json,
+          'candidates': {
+            for (final scene in ['Default', ...myPlanRoutingTreeSceneKeys])
+              scene: {
+                'editable': true,
+                'entry': ['entry', 'us1', 'us2'],
+                'exit': ['home', 'ph'],
+              },
+          },
+        },
+      });
       final container = ProviderContainer(
         overrides: [
+          myPlanPreferencesProvider(session).overrideWith(
+            (_) async => const MyPlanWorkspacePreference(
+              mappedUserId: 'example',
+              workspaceMode: 'advanced',
+              localRouterDnsMode: 'default',
+            ),
+          ),
+          myPlanSmartRoutingProvider(
+            session,
+          ).overrideWith((_) async => const MyPlanSmartRouting()),
+          routePathsProvider.overrideWith(
+            (_) async => const {
+              'Tokyo': (entry: 'entry', exit: null),
+              'Home': (entry: 'entry', exit: 'home'),
+              'Island': (entry: 'entry', exit: 'ph'),
+            },
+          ),
+          groupsProvider.overrideWithValue(const [
+            Group(
+              name: 'PROXY',
+              type: GroupType.Selector,
+              all: [
+                Proxy(name: 'Tokyo', type: 'ss'),
+                Proxy(name: 'Home', type: 'ss'),
+                Proxy(name: 'Island', type: 'ss'),
+              ],
+            ),
+          ]),
+          for (final (name, delay) in [
+            ('Tokyo', 95),
+            ('Home', 212),
+            ('Island', -1),
+          ]) ...[
+            delayProvider(proxyName: name).overrideWithValue(delay),
+            delayTestPhaseProvider(proxyName: name).overrideWithValue(null),
+          ],
+          realSelectedProxyStateProvider(
+            'PROXY',
+          ).overrideWithValue(const SelectedProxyState(proxyName: 'Tokyo')),
           safeModeProvider.overrideWithValue(false),
           isStartProvider.overrideWithValue(true),
           heldCoreStatusProvider.overrideWithBuild(
@@ -399,7 +511,7 @@ void main() {
           myPlanDashboardProvider(session).overrideWith((_) async => dashboard),
           myPlanRoutingTreeProvider(
             session,
-          ).overrideWithBuild((_, _) async => tree),
+          ).overrideWithBuild((_, _) async => managedTree),
         ],
       );
       addTearDown(container.dispose);
@@ -455,33 +567,106 @@ void main() {
       container
           .read(cfActivityProvider.notifier)
           .record('东京  42 ms', at: DateTime(2026, 12, 12, 14, 36));
-      for (final width in [320, 820, 900, 1200, 1600, 390]) {
+      for (final width in [1320, 820, 390]) {
         tester.view.physicalSize = Size(
           width.toDouble(),
-          width == 320
-              ? 720
-              : width == 1600
-              ? 1000
-              : width == 820
-              ? 1180
-              : 844,
+          width == 390 ? 844 : 850,
         );
-        await render(const ConnectHome(), dark: width == 320 || width == 1200);
+        await render(const ConnectHome());
+        expect(
+          find.byKey(const Key('dashboard_usage_progress')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('本机超时'), findsOneWidget);
         expect(find.byType(ManagedSubscriptionCard), findsOneWidget);
-        expect(find.byType(CurrentOutboundCard), findsOneWidget);
-        expect(find.byType(ProfilesCard), findsOneWidget);
+        expect(find.byType(CurrentOutboundCard), findsNothing);
+        expect(find.byType(ProfilesCard), findsNothing);
         expect(find.byType(ProxyGroupsCard), findsNothing);
         expect(find.byType(ProxyGroupsSummaryCard), findsNothing);
         expect(find.byType(OutboundModeBar), findsNothing);
         expect(find.byType(OutboundModeCard), findsNothing);
         expect(find.textContaining('42 ms'), findsOneWidget);
         expect(tester.takeException(), isNull);
+        expect(find.text('入口节点'), findsOneWidget);
+        expect(find.text('纯出口节点'), findsOneWidget);
         await capture(tester, 'home-$width');
       }
-      final subscription = find.byType(ManagedSubscriptionCard);
-
-      await tester.tap(subscription);
+      await tester.tap(find.byKey(const Key('dashboard_scene_Default')));
       expect(container.read(shownPageLabelProvider), PageLabel.myPlan);
+      for (final width in [1320, 820, 390]) {
+        tester.view.physicalSize = Size(
+          width.toDouble(),
+          width == 390 ? 844 : 850,
+        );
+        final dockInset = width == 390 ? 84.0 : 0.0;
+        await render(
+          BottomInsetScope(inset: dockInset, child: const MyPlanView()),
+        );
+        await tester.pump(const Duration(milliseconds: 500));
+        final tabs = find.byKey(const Key('my_plan_segmented_tabs'));
+        final header = find.byKey(const Key('my_plan_summary_header'));
+        expect(tester.getTopLeft(header).dy, lessThanOrEqualTo(24));
+        expect(
+          tester.getTopLeft(tabs).dy - tester.getBottomLeft(header).dy,
+          greaterThanOrEqualTo(12),
+        );
+        expect(find.byKey(const Key('my_plan_sync_action')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('part_entry')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await capture(tester, 'entry-$width');
+        await tester.tap(find.byKey(const Key('part_exit')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await capture(tester, 'exit-$width');
+        expect(find.byKey(const Key('pick_exit_managed_home')), findsOneWidget);
+        expect(find.byKey(const Key('routing_save')), findsNothing);
+        await tester.tap(find.byKey(const Key('pick_exit_managed_ph')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        final save = find.byKey(const Key('routing_save'));
+        expect(save.hitTestable(), findsOneWidget);
+        expect(
+          tester.getTopLeft(find.byKey(const Key('part_exit'))).dy -
+              tester.getBottomLeft(save).dy,
+          greaterThanOrEqualTo(16),
+        );
+        await capture(tester, 'save-$width');
+        final scroll = Scrollable.of(tester.element(save)).position;
+        scroll.jumpTo(scroll.maxScrollExtent);
+        await tester.pump();
+        final reset = find.byKey(const Key('clear_exit'));
+        expect(reset.hitTestable(), findsOneWidget);
+        expect(
+          tester.getBottomLeft(reset).dy,
+          lessThanOrEqualTo(tester.view.physicalSize.height - dockInset - 64),
+        );
+        await capture(tester, 'footer-$width');
+        scroll.jumpTo(0);
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('routing_undo')));
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      }
+      await render(const ConnectHome());
+      final media = find.byKey(const Key('dashboard_scene_Media'));
+      await tester.ensureVisible(media);
+      await tester.pump();
+      await tester.tap(media);
+      await render(const MyPlanView(), dark: true);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(
+        tester
+            .widget<MyPlanRoutingTreeSection>(
+              find.byType(MyPlanRoutingTreeSection),
+            )
+            .draft
+            ?.scene,
+        'Media',
+      );
+      expect(find.byKey(const Key('pick_exit_managed_home')), findsOneWidget);
+      await capture(tester, 'scene-390-dark');
+      await render(const ConnectHome());
       container.read(currentProfileIdProvider.notifier).value = other.id;
       await tester.pump();
       expect(find.byType(DashboardView), findsOneWidget);
@@ -499,13 +684,14 @@ void main() {
       container.read(myPlanSessionProvider.notifier).signOut();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text('重新连接订阅服务'), findsOneWidget);
+      expect(find.text('未登录'), findsOneWidget);
       expect(find.text('我的订阅'), findsNothing);
       expect(find.textContaining('42 ms'), findsNothing);
       await capture(tester, 'restricted-390');
       await render(const ProfilesView(picker: true));
       expect(find.text('其他配置'), findsOneWidget);
       expect(container.read(profilesProvider), [other, profile]);
+      expect(find.text('未授权的本地副本'), findsOneWidget);
       await capture(tester, 'profiles-390');
       await render(const ProfilesView());
       await tester.tap(find.byTooltip('添加配置'));
@@ -832,6 +1018,196 @@ void main() {
     await capture(tester, 'horizon-scenes');
   });
 
+  testWidgets(
+    'older device compares measured paths and host quotas without edits',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      final draft = RouteDraft()..expanded = 'exit';
+      final bytes = Uint8List.fromList(
+        utf8.encode('''
+proxies: [{name: Tokyo}, {name: Home}]
+x-horizon-routes:
+  - {name: Tokyo, entry: entry}
+  - {name: Home, entry: entry, exit: home}
+  - {name: Missing, entry: entry, exit: ph}
+'''),
+      );
+      final paths = readRoutePaths((bytes, sha256.convert(bytes).toString()));
+      expect(paths.keys, ['Tokyo', 'Home']);
+      expect(readRoutePaths((bytes, 'stale')), isEmpty);
+      await tester.pumpWidget(
+        TestApp(
+          locale: const Locale('zh', 'CN'),
+          theme: ThemeData(
+            fontFamily: fontPath.isEmpty ? null : 'Preview',
+            colorScheme: seededColorScheme(
+              seedColor: const Color(0xff007aff),
+              brightness: Brightness.light,
+            ),
+          ),
+          overrides: [
+            routePathsProvider.overrideWith((_) async => paths),
+            groupsProvider.overrideWithValue(const [
+              Group(
+                name: 'PROXY',
+                type: GroupType.Selector,
+                all: [Proxy(name: 'Home', type: 'ss')],
+              ),
+            ]),
+            delayProvider(proxyName: 'Home').overrideWithValue(212),
+            delayTestPhaseProvider(proxyName: 'Home').overrideWithValue(null),
+            realSelectedProxyStateProvider(
+              'PROXY',
+            ).overrideWithValue(const SelectedProxyState(proxyName: 'Tokyo')),
+          ],
+          child: RepaintBoundary(
+            key: boundary,
+            child: Scaffold(
+              title: 'Horizon',
+              body: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 80, 16, 16),
+                children: [
+                  MyPlanRoutingTreeSection(
+                    tree: MyPlanRoutingTree(
+                      nodeOptions: tree.nodeOptions,
+                      preferences: RoutePreferences({
+                        ...tree.preferences!.json,
+                        'resolved': {'Default': fields},
+                      }),
+                    ),
+                    draft: draft,
+                    isAdvancedMode: true,
+                    nodes: const [
+                      MyPlanNodeSummary(
+                        nodeId: 'entry',
+                        name: '东京',
+                        role: 'edge',
+                        healthSummary: 'good',
+                      ),
+                      MyPlanNodeSummary(
+                        nodeId: 'home',
+                        name: '家宽',
+                        role: 'egress',
+                        healthSummary: 'good',
+                        billingMultiplierMillis: 2000,
+                        bandwidthUsedBytes: 340,
+                        bandwidthQuotaBytes: 1000,
+                        periodBillableBytes: 80,
+                        periodRawBytes: 40,
+                      ),
+                      MyPlanNodeSummary(
+                        nodeId: 'sg',
+                        name: '新加坡',
+                        role: 'egress',
+                        healthSummary: 'good',
+                        bandwidthUsedBytes: 50,
+                        bandwidthQuotaBytes: 0,
+                        periodBillableBytes: 120,
+                        periodRawBytes: 120,
+                      ),
+                      MyPlanNodeSummary(
+                        nodeId: 'ph',
+                        name: '菲律宾',
+                        role: 'egress',
+                        healthSummary: 'unavailable',
+                        periodBillableBytes: 0,
+                        periodRawBytes: 0,
+                      ),
+                    ],
+                    onOpenWeb: () {},
+                    onSaveTree: (_) async => fail('read only'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('东京'), findsOneWidget);
+      expect(find.text('自动入口'), findsOneWidget);
+      expect(find.text('212 ms'), findsOneWidget);
+      expect(find.text('复测'), findsOneWidget);
+      expect(find.text('2×'), findsOneWidget);
+      expect(find.text('本期已用 340B'), findsOneWidget);
+      expect(find.text('连接节点剩余 660B'), findsOneWidget);
+      expect(find.text('连接节点剩余 不限量'), findsOneWidget);
+      expect(find.text('计费用量'), findsNothing);
+      await capture(tester, 'comparison-map-390');
+      await tester.tap(find.text('列表'));
+      await tester.pumpAndSettle();
+      expect(find.text('连接节点剩余 660B'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('pick_exit_managed_home')));
+      await tester.pumpAndSettle();
+      expect(draft.edits, isEmpty);
+      expect(find.byKey(const Key('routing_save')), findsNothing);
+      await capture(tester, 'comparison-list-390');
+    },
+  );
+
+  testWidgets(
+    'managed device saves its current profile and fences a version change',
+    (tester) async {
+      final draft = RouteDraft()..expanded = 'exit';
+      MyPlanRoutingTree? saved;
+      Future<void> render(int version) async {
+        await tester.pumpWidget(
+          TestApp(
+            wrapInProviderScope: true,
+            locale: const Locale('zh', 'CN'),
+            child: Scaffold(
+              title: 'Horizon',
+              body: ListView(
+                children: [
+                  MyPlanRoutingTreeSection(
+                    tree: MyPlanRoutingTree(
+                      devicePlanVersion: version,
+                      preferences: tree.preferences,
+                      nodeOptions: tree.nodeOptions,
+                    ),
+                    draft: draft,
+                    nodes: const [],
+                    isAdvancedMode: true,
+                    onOpenWeb: () {},
+                    onSaveTree: (next) async {
+                      saved = next;
+                      return true;
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> tap(String key) async {
+        final item = find.byKey(Key(key));
+        await tester.ensureVisible(item);
+        await tester.pumpAndSettle();
+        await tester.tap(item);
+        await tester.pumpAndSettle();
+      }
+
+      await render(7);
+      await tap('pick_exit_managed_home');
+      await tap('routing_save');
+      expect(saved?.devicePlanVersion, 7);
+      expect(saved?.preferencePatch?['changes'].toString(), contains('home'));
+      expect(draft.edits, isEmpty);
+      await tap('part_entry');
+      await tap('pick_entry_auto_');
+      expect(draft.edits, isNotEmpty);
+      await render(8);
+      expect(find.byKey(const Key('routing_save')), findsNothing);
+      await tap('routing_undo');
+      expect(draft.edits, isEmpty);
+    },
+  );
+
   testWidgets('only the edited exit survives map, list and width changes', (
     tester,
   ) async {
@@ -924,6 +1300,7 @@ void main() {
         await tester.pumpAndSettle();
         final fallback = find.byKey(const Key('fallback_managed_sg'));
         await tester.ensureVisible(fallback);
+        await tester.pumpAndSettle();
         await tester.tap(fallback);
         await tester.pumpAndSettle();
         expect(draft.edits['Media']!['exit']['fallbacks'], [

@@ -103,6 +103,7 @@ func (pair cfTrialPair) definition(base map[string]any) map[string]any {
 }
 
 type cfTrialPlan struct {
+	base               map[string]any
 	current            cfTrialPair
 	bodyBudget         int64
 	split, partial     bool
@@ -151,12 +152,25 @@ func prepareCfTrial(p cfCandidateParams, base, running map[string]any) (cfTrialP
 		}
 	}
 	// The local address-family setting is independent of the subscription.
-	expected := plan.current.definition(base)
+	plan.base = maps.Clone(base)
 	if v, ok := running["ip-version"]; ok {
-		expected["ip-version"] = v
+		plan.base["ip-version"] = v
 	}
-	if !reflect.DeepEqual(expected, running) {
-		return plan, errCfTrialPlan
+	// Only accept the exact local renderings of the subscription. Keep the
+	// original domains for controls and the applied protocol for every trial.
+	if !reflect.DeepEqual(plan.current.definition(plan.base), running) {
+		var matched map[string]any
+		for _, protocol := range []string{"h3", "h2"} {
+			rendered := cfTransportProxy(plan.base, protocol)
+			if rendered != nil && reflect.DeepEqual(plan.current.definition(rendered), running) {
+				matched = rendered
+				break
+			}
+		}
+		if matched == nil {
+			return plan, errCfTrialPlan
+		}
+		plan.base = matched
 	}
 	if !plan.split {
 		plan.current.down = plan.current.up
@@ -273,17 +287,8 @@ func handleCfCandidate(p cfCandidateParams) (cfCandidateCheck, error) {
 		if pair == plan.current {
 			return target.measureProxy(ctx, current)
 		}
-		m := pair.definition(base)
-		if v, ok := running["ip-version"]; ok {
-			m["ip-version"] = v
-		}
-		var proxy C.Proxy
-		var err error
-		if runtime.GOOS == "darwin" {
-			proxy, err = cfMacProxy(m, cfEndpoints(m), current)
-		} else {
-			proxy, err = adapter.ParseProxy(m, adapter.WithTunnelForAPI(tunnel.Tunnel))
-		}
+		m := pair.definition(plan.base)
+		proxy, err := cfTrialProxy(m, current)
 		if err != nil {
 			cancel()
 			return cfTrialSample{err: err}
@@ -298,6 +303,13 @@ func handleCfCandidate(p cfCandidateParams) (cfCandidateCheck, error) {
 	return result, nil
 }
 
+func cfTrialProxy(m map[string]any, current C.Proxy) (C.Proxy, error) {
+	if runtime.GOOS == "darwin" {
+		return cfMacProxy(m, cfEndpoints(m), current)
+	}
+	return adapter.ParseProxy(m, adapter.WithTunnelForAPI(tunnel.Tunnel))
+}
+
 // Only an in-process test harness can supply a payload. The URL in a delay
 // test RPC is authorized for GET only and cannot enable uploads.
 type cfTrialTarget struct {
@@ -307,6 +319,8 @@ type cfTrialTarget struct {
 }
 
 type cfTrialSample struct {
+	quicUnavailable                    bool
+	bodyMbps                           float64
 	startedAt                          time.Time
 	uploadTransport, downloadTransport cfTransportEvent
 	pair                               cfTrialPair
@@ -322,12 +336,14 @@ type cfTrialSample struct {
 func (target cfTrialTarget) measureProxy(ctx context.Context, proxy C.Proxy) cfTrialSample {
 	var mu sync.Mutex
 	var up, down cfTransportEvent
+	var unavailable bool
 	ctx = withCFTransportTrace(ctx, func(e cfTransportEvent) {
-		if e.Status == 0 {
-			return
-		}
 		mu.Lock()
 		defer mu.Unlock()
+		if e.Status == 0 {
+			unavailable = unavailable || e.Unavailable
+			return
+		}
 		if e.Download {
 			down = e
 		} else {
@@ -337,6 +353,7 @@ func (target cfTrialTarget) measureProxy(ctx context.Context, proxy C.Proxy) cfT
 	sample := target.measure(ctx, cfRouteTransport(ctx, proxy))
 	mu.Lock()
 	sample.uploadTransport, sample.downloadTransport = up, down
+	sample.quicUnavailable = unavailable
 	mu.Unlock()
 	return sample
 }
@@ -390,6 +407,11 @@ func (target cfTrialTarget) measure(ctx context.Context, transport *http.Transpo
 	if download {
 		d := readCfDownload(res.Body, res.Header, res.ContentLength, start, limit)
 		sample.downloaded, sample.first, sample.gap, sample.outcome, sample.err = d.bytes, d.first, d.gap, d.outcome, d.err
+		// The first read may already contain a whole TLS record. Measure
+		// only bytes received between the first and last successful reads.
+		if d.complete && d.bodyDuration > 0 {
+			sample.bodyMbps = float64(d.bytes-d.firstBytes) * 8 / 1e6 / d.bodyDuration.Seconds()
+		}
 		if d.outcome == "complete" && d.bytes != limit {
 			sample.outcome = "truncated"
 		}

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -15,15 +17,17 @@ import (
 	"github.com/metacubex/mihomo/transport/tuic/common"
 	"github.com/metacubex/mihomo/transport/xhttp"
 	"github.com/metacubex/quic-go"
+	"github.com/metacubex/quic-go/qlogwriter"
 )
 
 type cfTransportEvent struct {
-	Method, Protocol, Colo  string
-	Status                  int
-	Download, BBR, Fallback bool
+	Method, Protocol, Colo               string
+	Status                               int
+	Download, BBR, Fallback, Unavailable bool
 }
 
 type cfTraceKey struct{}
+type cfSessionKey struct{}
 
 func withCFTransportTrace(ctx context.Context, observe func(cfTransportEvent)) context.Context {
 	return context.WithValue(ctx, cfTraceKey{}, observe)
@@ -31,9 +35,9 @@ func withCFTransportTrace(ctx context.Context, observe func(cfTransportEvent)) c
 
 func cfRequestContext(parent, dial context.Context) context.Context {
 	if observe, ok := dial.Value(cfTraceKey{}).(func(cfTransportEvent)); ok {
-		return withCFTransportTrace(parent, observe)
+		parent = withCFTransportTrace(parent, observe)
 	}
-	return parent
+	return context.WithValue(parent, cfSessionKey{}, new([2]atomic.Pointer[cfSessionLeg]))
 }
 
 type cfTransportFactory = func(xhttp.DialRawFunc, xhttp.WrapTLSFunc, xhttp.DialQUICFunc, []string, time.Duration) http.RoundTripper
@@ -41,74 +45,200 @@ type cfTransportFactory = func(xhttp.DialRawFunc, xhttp.WrapTLSFunc, xhttp.DialQ
 func cfTransports(mapping map[string]any) [2]cfTransportFactory {
 	factories := [2]cfTransportFactory{xhttp.NewTransport, xhttp.NewTransport}
 	endpoints := cfEndpoints(mapping)
+	trial, _ := mapping["x-horizon-cf-trial"].(cfQoSTrial)
 	for i, endpoint := range endpoints {
 		if !endpoint.cf {
 			continue
 		}
+		protocol := "h2"
+		if endpoint.quic {
+			protocol = "h3"
+		}
+		if endpoint.auto && (trial == "h3" || trial == "h2") {
+			protocol = string(trial)
+		}
+		policy := newCFPolicy(endpoint.auto && trial == "", protocol)
+		if trial == "" {
+			registerCFPolicy(mapping, i, policy)
+		}
 		factories[i] = func(raw xhttp.DialRawFunc, tls xhttp.WrapTLSFunc, dial xhttp.DialQUICFunc, alpn []string, keep time.Duration) http.RoundTripper {
-			t := &cfTransport{download: i == 1, shared: len(endpoints) == 1}
-			if endpoint.auto {
-				t.h2 = xhttp.NewTransport(raw, tls, nil, []string{"h2"}, keep)
-				alpn = []string{"h3"}
-			}
-			t.primary = xhttp.NewTransport(raw, tls, func(ctx context.Context, cfg *quic.Config) (*quic.Conn, error) {
+			t := &cfTransport{index: i, shared: len(endpoints) == 1, policy: policy}
+			t.makeTransport = func(protocol string) http.RoundTripper {
+				protocols := alpn
 				if endpoint.auto {
-					var cancel context.CancelFunc
-					ctx = context.WithValue(ctx, cfQUICEndpointKey{}, endpoint)
-					ctx, cancel = context.WithTimeout(ctx, 1500*time.Millisecond)
-					defer cancel()
+					protocols = []string{protocol}
 				}
-				conn, err := dial(ctx, cfg)
-				// Mihomo uses DialEarly. A resumed connection can return before
-				// handshake confirmation, when no application data may be sent yet.
-				if endpoint.auto && err == nil {
-					select {
-					case <-conn.HandshakeComplete():
-					case <-conn.Context().Done():
-						err = context.Cause(conn.Context())
-					case <-ctx.Done():
-						err = ctx.Err()
-						_ = conn.CloseWithError(0, "")
+				return xhttp.NewTransport(raw, tls, func(ctx context.Context, cfg *quic.Config) (*quic.Conn, error) {
+					var conn *quic.Conn
+					var err error
+					if endpoint.auto {
+						conn, err = dialCFQUIC(context.WithValue(ctx, cfQUICEndpointKey{}, endpoint), cfg, dial)
+					} else {
+						conn, err = dial(ctx, cfg)
 					}
-				}
-				if err != nil {
-					if endpoint.auto && cfQUICUnreachable(err) {
-						return nil, errors.Join(errQUICUnavailable, err)
+					if err != nil {
+						return nil, err
 					}
-					return nil, err
-				}
-				common.SetCongestionController(conn, "bbr", 32, "standard")
-				if observe, ok := ctx.Value(cfTraceKey{}).(func(cfTransportEvent)); ok {
-					observe(cfTransportEvent{Download: t.download, BBR: true, Protocol: "h3"})
-				}
-				return conn, nil
-			}, alpn, keep)
+					common.SetCongestionController(conn, "bbr", 32, "standard")
+					if observe, ok := ctx.Value(cfTraceKey{}).(func(cfTransportEvent)); ok {
+						observe(cfTransportEvent{Download: i == 1, BBR: true, Protocol: "h3"})
+					}
+					return conn, nil
+				}, protocols, keep)
+			}
 			return t
 		}
 	}
 	return factories
 }
 
-var errQUICUnavailable = errors.New("CF QUIC dial unavailable")
+const cfHandshakeTimeout = 3 * time.Second
 
-func cfQUICUnreachable(err error) bool {
-	var timeout *quic.HandshakeTimeoutError
-	return errors.Is(err, errCFUnverifiedQUICRoute) || errors.As(err, &timeout) ||
-		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, syscall.ECONNREFUSED) ||
-		errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) ||
-		errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, syscall.EACCES) ||
-		errors.Is(err, syscall.EPROTONOSUPPORT) || errors.Is(err, syscall.EAFNOSUPPORT)
+var errQUICUnavailable = errors.New("CF QUIC dial unavailable")
+var errCFHandshakeTimeout = errors.New("CF QUIC handshake timeout")
+
+// A shared HTTP/3 dial has one outcome, regardless of how many requests waited.
+type cfQUICFailure struct {
+	error
+	reason          string
+	once            sync.Once
+	retry, fallback bool
+}
+
+func (e *cfQUICFailure) Unwrap() error { return e.error }
+
+func dialCFQUIC(parent context.Context, cfg *quic.Config, dial xhttp.DialQUICFunc) (*quic.Conn, error) {
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	// DNS resolution and physical address verification precede the QUIC
+	// transport. Only the first actual handshake starts this dial's timer.
+	cfg = cfg.Clone()
+	var start sync.Once
+	cfg.Tracer = func(context.Context, bool, quic.ConnectionID) qlogwriter.Trace {
+		start.Do(func() {
+			timer := time.AfterFunc(cfHandshakeTimeout, func() { cancel(errCFHandshakeTimeout) })
+			context.AfterFunc(ctx, func() { timer.Stop() })
+		})
+		return nil
+	}
+	conn, err := dial(ctx, cfg)
+	if err == nil {
+		// DialEarly may return before a resumed handshake is confirmed.
+		select {
+		case <-conn.HandshakeComplete():
+			return conn, nil
+		case <-conn.Context().Done():
+			err = context.Cause(conn.Context())
+		case <-ctx.Done():
+			err = context.Cause(ctx)
+			_ = conn.CloseWithError(0, "")
+		}
+	}
+	if reason := cfQUICFailureReason(err); parent.Err() == nil && reason != "" {
+		return nil, &cfQUICFailure{error: errors.Join(errQUICUnavailable, err), reason: reason}
+	}
+	return nil, err
+}
+
+// Mihomo joins errors from candidate addresses. A failed certificate or
+// unverified route on either address vetoes a cross-protocol retry.
+func cfQUICFailureReason(err error) string {
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		reason := "udp-unavailable"
+		for _, cause := range e.Unwrap() {
+			switch cfQUICFailureReason(cause) {
+			case "":
+				return ""
+			case "handshake-timeout":
+				reason = "handshake-timeout"
+			}
+		}
+		return reason
+	case *net.DNSError:
+		return ""
+	case *net.OpError:
+		if e.Net != "udp" && e.Net != "udp4" && e.Net != "udp6" {
+			return ""
+		}
+		return cfQUICFailureReason(e.Err)
+	case *quic.HandshakeTimeoutError:
+		return "handshake-timeout"
+	case interface{ Unwrap() error }:
+		return cfQUICFailureReason(e.Unwrap())
+	}
+	switch err {
+	case errCFHandshakeTimeout:
+		return "handshake-timeout"
+	case syscall.ECONNREFUSED, syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.EACCES, syscall.EPROTONOSUPPORT, syscall.EAFNOSUPPORT:
+		return "udp-unavailable"
+	}
+	return ""
 }
 
 type cfTransport struct {
-	primary, h2      http.RoundTripper
-	download, shared bool
-	useH2            atomic.Bool
+	index         int
+	shared        bool
+	policy        *cfTransportPolicy
+	makeTransport func(string) http.RoundTripper
+	mu            sync.Mutex
+	pools         map[string]*cfPool
+}
+
+type cfPool struct {
+	http.RoundTripper
+	generation uint64
+	users      int
+}
+
+type cfSessionLeg struct {
+	pool    *cfPool
+	attempt cfAttempt
+}
+
+// A new generation gets a fresh connection pool. The previous pool remains
+// usable until its last XHTTP session releases it, including packet-up POSTs.
+func (t *cfTransport) acquire(a cfAttempt) *cfPool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.pools == nil {
+		t.pools = make(map[string]*cfPool)
+	}
+	generation := a.generation
+	if a.probe {
+		generation++
+	}
+	pool := t.pools[a.protocol]
+	if pool == nil || pool.generation != generation {
+		next := &cfPool{RoundTripper: t.makeTransport(a.protocol), generation: generation}
+		if pool == nil || pool.generation < generation {
+			t.pools[a.protocol] = next
+			if pool != nil && pool.users == 0 {
+				httputils.CloseTransport(pool.RoundTripper)
+			}
+		}
+		pool = next
+	}
+	pool.users++
+	return pool
+}
+
+func (t *cfTransport) release(leg *cfSessionLeg) {
+	t.mu.Lock()
+	leg.pool.users--
+	closePool := leg.pool.users == 0 && t.pools[leg.attempt.protocol] != leg.pool
+	t.mu.Unlock()
+	if closePool {
+		httputils.CloseTransport(leg.pool.RoundTripper)
+	}
 }
 
 func (t *cfTransport) Close() error {
-	httputils.CloseTransport(t.primary)
-	httputils.CloseTransport(t.h2)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, pool := range t.pools {
+		httputils.CloseTransport(pool.RoundTripper)
+	}
 	return nil
 }
 
@@ -127,36 +257,80 @@ func (b *cfPendingBody) Close() error {
 }
 
 func (t *cfTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	var res *http.Response
-	var err error
-	fallback := t.useH2.Load()
-	if t.h2 == nil {
-		res, err = t.primary.RoundTrip(req)
-	} else if !fallback {
-		body := &cfPendingBody{ReadCloser: req.Body}
-		attempt := req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
-			GotConn: func(httptrace.GotConnInfo) { body.connected.Store(true) },
-		}))
-		if req.Body != nil {
-			attempt.Body = body
+	ctx := req.Context()
+	observe, _ := ctx.Value(cfTraceKey{}).(func(cfTransportEvent))
+	download := t.index == 1 || t.shared && req.Method == http.MethodGet
+	var slot *atomic.Pointer[cfSessionLeg]
+	if sessions, ok := ctx.Value(cfSessionKey{}).(*[2]atomic.Pointer[cfSessionLeg]); ok {
+		slot = &sessions[t.index]
+	}
+	for {
+		var leg *cfSessionLeg
+		if slot != nil {
+			leg = slot.Load()
 		}
-		res, err = t.primary.RoundTrip(attempt)
-		if err != nil && !body.connected.Load() {
-			if errors.Is(err, errQUICUnavailable) && req.Context().Err() == nil {
-				fallback = true
-				t.useH2.Store(true)
-			} else if req.Body != nil {
-				_ = req.Body.Close()
+		var res *http.Response
+		var err error
+		if leg != nil {
+			res, err = leg.pool.RoundTrip(req)
+		} else {
+			a := t.policy.begin(time.Now())
+			leg = &cfSessionLeg{pool: t.acquire(a), attempt: a}
+			body := &cfPendingBody{ReadCloser: req.Body}
+			attempt := req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+				GotConn: func(httptrace.GotConnInfo) {
+					if !body.connected.CompareAndSwap(false, true) {
+						return
+					}
+					leg.attempt.generation = t.policy.connected(a, time.Now())
+					if slot != nil {
+						slot.Store(leg)
+						context.AfterFunc(ctx, func() { t.release(leg) })
+					}
+				},
+			}))
+			if req.Body != nil {
+				attempt.Body = body
+			}
+			res, err = leg.pool.RoundTrip(attempt)
+			if !body.connected.Load() || slot == nil {
+				t.release(leg)
+			}
+			if err != nil && !body.connected.Load() {
+				var failure *cfQUICFailure
+				if ctx.Err() == nil && errors.As(err, &failure) {
+					if observe != nil {
+						observe(cfTransportEvent{Download: download, Protocol: "h3", Unavailable: true})
+					}
+					failure.once.Do(func() {
+						failure.retry, failure.fallback = t.policy.failed(a, failure.reason, time.Now())
+					})
+					if failure.fallback {
+						continue
+					}
+					if deadline, ok := ctx.Deadline(); failure.retry && (!ok || time.Until(deadline) >= cfHandshakeTimeout) {
+						continue
+					}
+				} else if a.probe || a.protocol == "h3" && ctx.Err() == nil {
+					t.policy.failed(a, "", time.Now())
+				}
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
 			}
 		}
+		if res != nil {
+			colo := parseCfRayColo(res.Header.Get("CF-Ray"))
+			t.policy.response(leg.attempt, colo)
+			if download && observe == nil && t.policy.auto && t.policy.runtime != nil && leg.attempt.protocol == "h3" && res.StatusCode == 200 && res.Body != nil {
+				res.Body = &cfFlowReader{ReadCloser: res.Body, runtime: t.policy.runtime, policy: t.policy, generation: leg.attempt.generation, network: cfNetworkGeneration.Load()}
+			}
+			if observe != nil {
+				observe(cfTransportEvent{Method: req.Method, Status: res.StatusCode,
+					Protocol: "h" + strconv.Itoa(res.ProtoMajor), Colo: colo,
+					Download: download, Fallback: t.policy.auto && leg.attempt.protocol == "h2"})
+			}
+		}
+		return res, err
 	}
-	if fallback {
-		res, err = t.h2.RoundTrip(req)
-	}
-	if observe, ok := req.Context().Value(cfTraceKey{}).(func(cfTransportEvent)); ok && res != nil {
-		observe(cfTransportEvent{Method: req.Method, Status: res.StatusCode,
-			Protocol: "h" + strconv.Itoa(res.ProtoMajor), Colo: parseCfRayColo(res.Header.Get("CF-Ray")),
-			Download: t.download || t.shared && req.Method == http.MethodGet, Fallback: fallback})
-	}
-	return res, err
 }

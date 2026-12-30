@@ -78,13 +78,26 @@ func cfEndpoints(m map[string]any) []cfEndpoint {
 }
 
 func parseCfConfig(raw *config.RawConfig) (*config.Config, error) {
+	records := make(map[string]*cfRuntime)
+	for _, m := range raw.Proxy {
+		if len(cfEndpoints(m)) != 0 {
+			r := new(cfRuntime)
+			records[cfText(m, "name")] = r
+			m["x-horizon-runtime"] = r
+		}
+	}
+	defer func() {
+		for _, m := range raw.Proxy {
+			delete(m, "x-horizon-runtime")
+		}
+	}()
 	cfg, err := config.ParseRawConfig(raw)
-	if err != nil || runtime.GOOS != "darwin" {
+	if err != nil {
 		return cfg, err
 	}
 	for _, m := range raw.Proxy {
 		targets := cfEndpoints(m)
-		if len(targets) == 0 {
+		if len(targets) == 0 || runtime.GOOS != "darwin" {
 			continue
 		}
 		name, _ := m["name"].(string)
@@ -100,6 +113,10 @@ func parseCfConfig(raw *config.RawConfig) (*config.Config, error) {
 		_ = original.Close()
 		original.ProxyAdapter = replacement.Adapter()
 	}
+	for name, r := range records {
+		r.proxy = cfg.Proxies[name]
+	}
+	cfRuntimes.Store(&records)
 	return cfg, nil
 }
 

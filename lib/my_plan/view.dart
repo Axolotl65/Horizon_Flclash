@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
-import 'package:fl_clash/my_plan/managed_dashboard.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
@@ -35,6 +35,7 @@ import 'profile_api.dart';
 import 'profile_integrity.dart';
 import 'profile_models.dart';
 import 'profile_workbench.dart';
+import 'route_focus.dart';
 import 'routing_cloud_rules_section.dart';
 import 'routing_sheets.dart';
 import 'routing_strings.dart';
@@ -74,6 +75,16 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
   @override
   void initState() {
     super.initState();
+    ref.listenManual(planRouteFocusProvider, (_, target) {
+      if (target == null) return;
+      setState(() {
+        _activeTab = MyPlanTab.routing;
+        _routingDraft
+          ..scene = target.scene
+          ..expanded =
+              target.part ?? (target.scene == 'Default' ? 'entry' : 'exit');
+      });
+    }, fireImmediately: true);
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -88,7 +99,50 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     }
     if (state == AppLifecycleState.resumed && mounted) {
       ref.read(myPlanProfileIntegrityTickProvider.notifier).bump();
+      unawaited(_refreshManagedRoutes());
     }
+  }
+
+  Future<void> _refreshManagedRoutes() async {
+    final session = ref.read(myPlanSessionProvider);
+    final profile = ref.read(currentProfileProvider);
+    if (session == null ||
+        session.grant == null ||
+        profile == null ||
+        !profile.realAutoUpdate ||
+        profile.url != session.grant!.profileUrl ||
+        _isSyncing ||
+        _isAddingProfile ||
+        _routingDraft.edits.isNotEmpty ||
+        ref.read(activeTrialProvider).value != null ||
+        _routingSync.result == MyPlanRoutingResult.unknown) {
+      return;
+    }
+    final provider = myPlanRoutingTreeProvider(session);
+    final prior = ref.read(provider).value?.devicePlanVersion;
+    if (prior == null) return;
+    // A foreground check must not replace edits made while the read was in flight.
+    final MyPlanRoutingTree fresh;
+    try {
+      fresh = await ref.read(myPlanRepositoryProvider).routingTree(session);
+    } catch (error) {
+      if (_activeSession(session)) {
+        setState(() => _syncError = context.myPlanL10n.syncChangesFailed);
+      }
+      return;
+    }
+    if (!_activeSession(session) ||
+        _isSyncing ||
+        _isAddingProfile ||
+        _routingDraft.edits.isNotEmpty ||
+        ref.read(currentProfileProvider) != profile ||
+        ref.read(activeTrialProvider).value != null ||
+        ref.read(provider).value?.devicePlanVersion != prior ||
+        fresh.devicePlanVersion == prior) {
+      return;
+    }
+    ref.read(provider.notifier).accept(fresh);
+    if (fresh.devicePlanVersion != null) await _saveRoutingTree(session, null);
   }
 
   @override
@@ -735,6 +789,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
       }
       if (next == null && previous != null) {
         _hydratedProfilesSessionKey = null;
+        _activeTab = MyPlanTab.routing;
       }
       if (next != null && next != previous) {
         unawaited(
@@ -758,10 +813,38 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         }
       });
     }
-    final isLoading = _isSyncing || (dashboard?.isLoading ?? false);
+    final isLoading =
+        _isSyncing || (dashboard?.isLoading == true && !dashboard!.hasValue);
     final subscriptionUrl = dashboard?.value?.mihomoSubscriptionUrl;
+    final background = SurfaceLevel.page.colorOf(context.colorScheme);
+    if (session != null &&
+        session.grant != null &&
+        dashboard?.hasValue == true &&
+        !dashboard!.hasError &&
+        ref.watch(activeTrialProvider).value == null) {
+      return ColoredBox(
+        color: background,
+        child: SafeArea(
+          bottom: false,
+          child: Stack(
+            children: [
+              ListView(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  16,
+                  16,
+                  80 + context.bottomInset,
+                ),
+                children: [_buildPlan(session, dashboard.requireValue)],
+              ),
+              if (isLoading) const LinearProgressIndicator(),
+            ],
+          ),
+        ),
+      );
+    }
     return Scaffold(
-      backgroundColor: SurfaceLevel.page.colorOf(context.colorScheme),
+      backgroundColor: background,
       isLoading: isLoading,
       title: myPlanL10n.myPlan,
       iconActions: session == null
@@ -784,20 +867,20 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
                   16,
                   bodyContext.contentTopPadding,
                   16,
-                  32 + bodyContext.bottomInset,
+                  80 + bodyContext.bottomInset,
                 ),
                 children: [
                   ListItem(
                     leading: const GlyphIcon(AppGlyphs.link),
                     title: Text(
                       myPlanRoutingStrings(context).isZh
-                          ? '连接订阅服务'
-                          : 'Connect subscription service',
+                          ? '从服务网页连接此设备'
+                          : 'Connect from the service website',
                     ),
                     subtitle: Text(
                       myPlanRoutingStrings(context).isZh
-                          ? '在浏览器中授权'
-                          : 'Authorize in browser',
+                          ? '登录网页首页，点击「打开 FlClash」。也可点此手动输入服务地址。'
+                          : 'Sign in on the website and select Open FlClash, or tap here to enter the address.',
                     ),
                     trailing: const GlyphIcon(AppGlyphs.chevronForward),
                     onTap: () => openSubscriptionService(context, ref),
@@ -814,7 +897,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
                   16,
                   bodyContext.contentTopPadding,
                   16,
-                  32 + bodyContext.bottomInset,
+                  80 + bodyContext.bottomInset,
                 ),
                 children: [_buildPlan(session, value)],
               ),
@@ -905,6 +988,21 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     });
   }
 
+  MyPlanTab _visibleTab(bool advanced, bool connected) {
+    if (_activeTab == MyPlanTab.rules && (connected || !advanced) ||
+        _activeTab == MyPlanTab.privacy && !advanced) {
+      return MyPlanTab.routing;
+    }
+    return _activeTab;
+  }
+
+  Widget _tabs(bool advanced, bool connected) => MyPlanSegmentedTabBar(
+    activeTab: _visibleTab(advanced, connected),
+    readOnly: connected,
+    isAdvancedMode: advanced,
+    onSelectTab: (tab) => setState(() => _activeTab = tab),
+  );
+
   Widget _buildPlan(MyPlanSession session, MyPlanDashboard dashboard) {
     final myPlanL10n = context.myPlanL10n;
     final trialActive = ref.watch(activeTrialProvider).value != null;
@@ -945,13 +1043,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         privacyScheduleFor(session, smartRouting, applied: applied).notifier,
       );
     }
-    final effectiveTab =
-        connected && _activeTab == MyPlanTab.rules ||
-            (!isAdvancedMode &&
-                (_activeTab == MyPlanTab.rules ||
-                    _activeTab == MyPlanTab.privacy))
-        ? MyPlanTab.routing
-        : _activeTab;
+    final effectiveTab = _visibleTab(isAdvancedMode, connected);
     final chain = connected
         ? null
         : ref.watch(myPlanClientChainProvider(session)).value;
@@ -1025,20 +1117,13 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         if (node.role == 'edge' && node.canActAsEntry) node,
     ];
 
-    final tabs = MyPlanSegmentedTabBar(
-      activeTab: effectiveTab,
-      readOnly: connected,
-      isAdvancedMode: isAdvancedMode,
-      onSelectTab: (tab) => setState(() => _activeTab = tab),
-    );
+    final tabs = _tabs(isAdvancedMode, connected);
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1120),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            ErrorBanner(message: _syncError),
-            MyPlanVpnAccessConflictBanner(visible: accessControlEnabled),
             MyPlanSummaryHeader(
               key: ValueKey(session),
               session: session,
@@ -1094,8 +1179,13 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
                         remoteUpdatedAt: routingTree?.updatedAt,
                       ),
                     ),
+              onRefresh: connected && !trialActive && !busy
+                  ? () => unawaited(_syncAll(session, subscriptionUrl))
+                  : null,
               onSignOut: _signOut,
             ),
+            ErrorBanner(message: _syncError),
+            MyPlanVpnAccessConflictBanner(visible: accessControlEnabled),
             DeploymentTrialWidget(
               key: ObjectKey(session),
               session: session,
@@ -1159,13 +1249,12 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
               ),
             ],
             if (!trialActive) ...[
-              const SizedBox(height: 10),
-              if (connected ||
-                  effectiveTab != MyPlanTab.routing ||
+              const SizedBox(height: 16),
+              if (effectiveTab != MyPlanTab.routing ||
                   needsCheck ||
                   routingTree == null) ...[
                 tabs,
-                const SizedBox(height: 10),
+                const SizedBox(height: 16),
               ],
               switch (effectiveTab) {
                 MyPlanTab.routing when needsCheck => const SizedBox.shrink(),
@@ -1258,36 +1347,19 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     required Profile? matchedProfile,
   }) {
     final tree = routingTreeAsync.value;
+    Future<bool> saveRoutes(MyPlanRoutingTree nextTree) async {
+      final sync = _routingSync;
+      final ok = await _saveRoutingTree(session, nextTree);
+      return ok &&
+          sync.result != MyPlanRoutingResult.unknown &&
+          sync.result != MyPlanRoutingResult.different;
+    }
+
     if (session.grant != null) {
       final zh = myPlanRoutingStrings(context).isZh;
-      return _centeredSingleColumn(
-        generateSection(
-          title: zh ? '网页方案' : 'Web plan',
-          footer: zh
-              ? '在网页更改方案后，点击同步。'
-              : 'Change your plan on the web, then sync.',
-          items: [
-            if (tree != null) ...[
-              for (final scene
-                  in tree.preferences?.resolved.keys ?? const <String>[])
-                if (scene != 'Final' || isAdvancedMode)
-                  DecorationListItem(
-                    title: Text(
-                      scene == 'Default'
-                          ? (zh ? '默认线路' : 'Default route')
-                          : formatMyPlanSceneLabel(scene, isZh: zh),
-                    ),
-                    subtitle: Text(
-                      routeSummary(
-                        tree,
-                        scene,
-                        zh: zh,
-                        advanced: isAdvancedMode,
-                      ),
-                    ),
-                  ),
-            ] else if (routingTreeAsync.hasError)
-              DecorationListItem(
+      if (tree == null) {
+        return routingTreeAsync.hasError
+            ? DecorationListItem(
                 title: Text(zh ? '暂时无法加载线路' : 'Could not load routes'),
                 trailing: TonalButton(
                   label: context.appLocalizations.retry,
@@ -1295,11 +1367,26 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
                       ref.invalidate(myPlanRoutingTreeProvider(session)),
                 ),
               )
-            else
-              const LinearProgressIndicator(),
-            ?cfShortcut,
-          ],
-        ),
+            : const LinearProgressIndicator();
+      }
+      return MyPlanRoutingTreeSection(
+        key: ObjectKey(_routingDraft),
+        navigation: tabs,
+        cfShortcut: cfShortcut,
+        draft: _routingDraft,
+        tree: tree,
+        nodes: dashboard.nodes,
+        isAdvancedMode: isAdvancedMode,
+        onOpenWeb: () async {
+          final url = session.server.resolve('/app/workspace/routing/policies');
+          if (!await launchUrl(url, mode: LaunchMode.externalApplication)) {
+            dialogs.showBanner(
+              zh ? '无法打开网页' : 'Could not open browser',
+              level: BannerLevel.warning,
+            );
+          }
+        },
+        onSaveTree: saveRoutes,
       );
     }
     if (tree != null) {
@@ -1318,13 +1405,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         nodes: dashboard.nodes,
         externalNodes: resolvedExternalNodes,
         isAdvancedMode: isAdvancedMode,
-        onSaveTree: (nextTree) async {
-          final sync = _routingSync;
-          final ok = await _saveRoutingTree(session, nextTree);
-          return ok &&
-              sync.result != MyPlanRoutingResult.unknown &&
-              sync.result != MyPlanRoutingResult.different;
-        },
+        onSaveTree: saveRoutes,
         onCreateExternalNode: (input) => ref
             .read(myPlanRepositoryProvider)
             .createExternalNode(session, input),

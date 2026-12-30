@@ -494,7 +494,7 @@ class MyPlanRoutingStrings {
   String privacyStatusLabel(String status) => switch (status) {
     'pass' => isZh ? '通过' : 'Pass',
     'warn' => isZh ? '告警' : 'Warn',
-    'fail' => isZh ? '异常泄漏' : 'Fail',
+    'fail' => isZh ? '未通过' : 'Fail',
     'none' => isZh ? '未检测' : 'None',
     _ => status,
   };

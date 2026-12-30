@@ -11,6 +11,7 @@ import 'package:fl_clash/my_plan/connect_protocol.dart';
 import 'package:fl_clash/my_plan/cf_selection.dart';
 import 'package:fl_clash/my_plan/forms.dart';
 import 'package:fl_clash/my_plan/l10n.dart';
+import 'package:fl_clash/my_plan/managed_surface.dart';
 import 'package:fl_clash/my_plan/models.dart';
 import 'package:fl_clash/my_plan/plan_sections.dart';
 import 'package:fl_clash/my_plan/port_state.dart';
@@ -440,6 +441,7 @@ void main() {
     _RecordingProfilesAction? profilesAction,
     List<Profile> profiles = const [],
     VpnProps? initialVpnProps,
+    bool advancedDevice = false,
     Size size = const Size(360, 800),
   }) {
     tester.view.physicalSize = size;
@@ -448,6 +450,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     final container = ProviderContainer(
       overrides: [
+        if (advancedDevice) horizonAdvancedProvider.overrideWithValue(true),
         myPlanRepositoryProvider.overrideWithValue(repository),
         if (profileRepository != null)
           myPlanProfileRepositoryProvider.overrideWithValue(profileRepository),
@@ -489,9 +492,15 @@ void main() {
   Future<void> signIn(WidgetTester tester, String server) async {
     final container = globalState.container;
     final repo = container.read(myPlanRepositoryProvider) as _FakeRepository;
-    container.read(myPlanSessionProvider.notifier).signIn(
-      MyPlanSession(server: Uri.parse(server), username:'alice', plan:repo.plan),
-    );
+    container
+        .read(myPlanSessionProvider.notifier)
+        .signIn(
+          MyPlanSession(
+            server: Uri.parse(server),
+            username: 'alice',
+            plan: repo.plan,
+          ),
+        );
     await tester.pumpAndSettle();
   }
 
@@ -521,10 +530,77 @@ void main() {
   }
 
   testWidgets(
-    'device routes are read-only and same-account device changes reset samples',
+    'resuming with a changed web plan refreshes only the active subscription',
+    (tester) async {
+      final grant = ConnectAccess(
+        ConnectClient(),
+        ConnectTokens.restore(
+          '{"issuer":"https://panel.example","capabilities":["profile"],"refresh_token":"fcr_test","device_id":"desktop","username":"alice","account_id":"a"}',
+        ),
+      );
+      addTearDown(grant.closeLocal);
+      final session = MyPlanSession(
+        server: Uri.parse(grant.issuer),
+        username: 'alice',
+        plan: null,
+        grant: grant,
+      );
+      final profile = Profile(
+        id: 204,
+        label: 'Horizon',
+        type: ProfileType.url,
+        url: grant.profileUrl,
+        autoUpdateDuration: const Duration(days: 1),
+      );
+      final repo = _FakeRepository(
+        subscriptionUrl: Uri.parse(grant.profileUrl),
+      );
+      final profiles = _RecordingProfilesAction();
+      final container = buildContainer(
+        tester,
+        repository: repo,
+        profiles: [profile],
+        profilesAction: profiles,
+      );
+      container.read(currentProfileIdProvider.notifier).value = profile.id;
+      container.read(myPlanSessionProvider.notifier).signIn(session);
+      MyPlanRoutingTree version(int value) => MyPlanRoutingTree(
+        devicePlanVersion: value,
+        preferences: _FakeRepository._preferences(),
+      );
+      repo.routingTreeValue = version(1);
+      await pumpView(tester, container, locale: const Locale('zh'));
+      for (final n in [1, 2, 2]) {
+        repo.routingTreeValue = version(n);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          container
+              .read(myPlanRoutingTreeProvider(session))
+              .value
+              ?.devicePlanVersion,
+          n,
+        );
+        expect(profiles.updateCalls, n - 1);
+      }
+      expect(repo.savedRoutingTrees, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'older service routes are read-only and same-account device changes reset samples',
     (tester) async {
       final repo = _FakeRepository();
-      final container = buildContainer(tester, repository: repo);
+      final container = buildContainer(
+        tester,
+        repository: repo,
+        advancedDevice: true,
+      );
       void select(String id) {
         final grant = ConnectAccess(
           ConnectClient(),
@@ -547,12 +623,29 @@ void main() {
 
       select('first');
       await pumpView(tester, container, locale: const Locale('zh'));
-      expect(find.text('网页方案'), findsOneWidget);
+      expect(find.byKey(const Key('routing_view_switch')), findsOneWidget);
+      expect(find.byKey(const Key('part_entry')), findsOneWidget);
+      expect(find.byKey(const Key('routing_open_web')), findsOneWidget);
+      expect(find.byKey(const Key('route_more')), findsNothing);
+      await tapVisible(tester, find.text('列表'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('part_entry')), findsOneWidget);
+      expect(find.byKey(const Key('routing_save')), findsNothing);
+      await tapVisible(tester, find.text('导图'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('part_entry')), findsOneWidget);
+      final header = find.byKey(const ValueKey('my_plan_summary_header'));
+      expect(header, findsOneWidget);
+      await selectTab(tester, '隐私');
+      expect(header, findsOneWidget);
+      await selectTab(tester, '分流');
+      expect(header, findsOneWidget);
       final history = container.read(cfCandidateHistoryProvider);
       select('second');
       await tester.pumpAndSettle();
       expect(container.read(cfCandidateHistoryProvider), isNot(same(history)));
-      await tapVisible(tester, find.text('本机'));
+      await selectTab(tester, '本机');
+      expect(header, findsOneWidget);
       expect(find.text(MyPlanL10n.current.clientChain), findsNothing);
       await openAccount(tester);
       expect(find.byKey(const Key('my_plan_check_update')), findsOneWidget);
@@ -724,7 +817,7 @@ void main() {
       await tester.tap(find.text(MyPlanL10n.current.signOut));
       await tester.pumpAndSettle();
       expect(container.read(myPlanSessionProvider), isNull);
-      expect(find.text('Connect subscription service'), findsOneWidget);
+      expect(find.text('Connect from the service website'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -1485,7 +1578,14 @@ void main() {
         expect(MyPlanL10n.current.myPlan, 'Horizon');
         expect(find.text('Horizon'), findsOneWidget);
         expect(find.byType(EditableText), findsNothing);
-        expect(find.text(locale.languageCode == 'zh' ? '连接订阅服务' : 'Connect subscription service'), findsOneWidget);
+        expect(
+          find.text(
+            locale.languageCode == 'zh'
+                ? '从服务网页连接此设备'
+                : 'Connect from the service website',
+          ),
+          findsOneWidget,
+        );
         expect(find.text('我的套餐'), findsNothing);
         expect(find.text('My plan'), findsNothing);
         expect(tester.takeException(), isNull);
@@ -1596,10 +1696,7 @@ void main() {
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
 
-      await tapVisible(
-        tester,
-        find.text(MyPlanL10n.current.nodeStatusSummary(1, 1)),
-      );
+      await tapVisible(tester, find.text('入口 在线 1 / 1'));
       await tester.pumpAndSettle();
       expect(
         find.descendant(
@@ -2032,5 +2129,4 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
-
 }

@@ -178,6 +178,7 @@ void main() {
     expect(container.read(cfCandidateHistoryProvider), same(history));
     login('two');
     final switched = container.read(cfCandidateHistoryProvider);
+    final before = cfManualRound(container, () => null);
     expect(switched, isNot(same(history)));
     if (Platform.isMacOS) {
       container.read(localIpProvider.notifier).value = '192.0.2.2';
@@ -189,6 +190,35 @@ void main() {
       greaterThan(route.epoch),
     );
     expect(container.read(cfCandidateHistoryProvider), isNot(same(switched)));
+    final after = cfManualRound(container, () => null);
+    expect(before.issue(), '网络已变化，请重新测速');
+    expect(after.issue(), isNull);
+    expect(after.history, isNot(same(before.history)));
+    login('three');
+    expect(after.issue(), contains('账号或订阅'));
+  });
+
+  testWidgets('initial IP and SSID discovery do not cancel a manual round', (
+    tester,
+  ) async {
+    if (!Platform.isMacOS) return;
+    final container = ProviderContainer(
+      overrides: [localIpProvider.overrideWithBuild((_, _) => null)],
+    );
+    addTearDown(container.dispose);
+    final initial = container.read(cfNetworkEpochProvider);
+    final ip = container.read(localIpProvider.notifier);
+    final wifi = container.read(currentSSIDProvider.notifier);
+    container.read(routeTrackerProvider.notifier).bumpHostEpoch();
+    ip.value = '192.0.2.1';
+    wifi.value = 'first';
+    ip.value = '';
+    wifi.value = null;
+    ip.value = '192.0.2.1';
+    wifi.value = 'first';
+    expect(container.read(cfNetworkEpochProvider), initial);
+    wifi.value = 'second';
+    expect(container.read(cfNetworkEpochProvider), initial + 1);
   });
 
   testWidgets('applied refresh keeps eligible edge hints only', (tester) async {
@@ -401,7 +431,7 @@ void main() {
                     sampleCount,
                     measured,
                   );
-                  issue = '网络已切换，请重新打开优选';
+                  issue = '网络已变化，请重新测速';
                   throw const FormatException('stopped');
                 },
           ),
@@ -479,6 +509,8 @@ void main() {
     'only-url',
     'direct-down',
     'changed-address',
+    'qos',
+    'qos-background',
   ]) {
     testWidgets('uses effective groups, discards stale results on $change', (
       tester,
@@ -508,14 +540,17 @@ void main() {
         plan,
       );
       const currentIp = '192.0.2.1';
-      final degraded = const {
-        'delays',
-        'recovered',
-        'slow',
-        'only-url',
-        'direct-down',
-        'changed-address',
-      }.contains(change);
+      final stalled = change.startsWith("qos");
+      final degraded =
+          stalled ||
+          const {
+            'delays',
+            'recovered',
+            'slow',
+            'only-url',
+            'direct-down',
+            'changed-address',
+          }.contains(change);
       final prior = cfChoice(id, plan, CfMode.auto, currentIp);
       final runningConfig = <String, dynamic>{
         'proxies': [_proxy],
@@ -534,6 +569,7 @@ void main() {
       when(() => core.cfQuality(any(), any())).thenAnswer(
         (_) async => {
           if (evidence) 'edge': true,
+          if (stalled) 'qos:edge': true,
           if (change == 'direct-down' || change == 'first-direct-down')
             'DIRECT': true,
         },
@@ -567,6 +603,24 @@ void main() {
         return (runningConfig['proxies'] as List).single
             as Map<String, dynamic>;
       });
+      final measured = Completer<void>();
+      final reviews = <int?>[];
+      if (stalled) {
+        when(
+          () => core.reviewCfTransport(
+            name: plan.name,
+            plan: plan.plan,
+            revision: plan.revision,
+            bodyBudget: any(named: 'bodyBudget'),
+            confirm: any(named: 'confirm'),
+          ),
+        ).thenAnswer((invocation) async {
+          final confirm = invocation.namedArguments[#confirm] as int?;
+          reviews.add(confirm);
+          if (confirm == null) await measured.future;
+          return {'bytes': 180 * 1024, 'id': 17, 'action': 'temporary_h2'};
+        });
+      }
       final trials = <Invocation>[];
       const samples = [
         {
@@ -706,6 +760,19 @@ void main() {
         await switchTo(Mode.rule);
       }
       expect(container.read(cfSelectionRouteProvider).name, 'edge');
+      if (stalled) {
+        expect(calls, 1);
+        pending.complete();
+        await tester.pump();
+        expect(reviews, [null]);
+        if (change == 'qos-background') visible.shown = false;
+        await tester.pump();
+        measured.complete();
+        await tester.pump();
+        expect(reviews, change == 'qos-background' ? [null] : [null, 17]);
+        verifyNever(() => core.testDelay(any(), verifyHttps: true));
+        return;
+      }
       if (change == 'pinned' || change == 'first-direct-down') {
         expect(calls, 0);
         expect(budget.lastAttempt, isNull);
@@ -897,7 +964,7 @@ void main() {
         ),
       ),
     );
-    for (final text in ['open', '上下行分别测速', '立即测速']) {
+    for (final text in ['open', '高级选项', '上下行分别测速', '测速并优选']) {
       final item = find.text(text);
       await tester.ensureVisible(item);
       await tester.pumpAndSettle();

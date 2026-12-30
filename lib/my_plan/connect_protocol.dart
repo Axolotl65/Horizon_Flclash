@@ -35,6 +35,8 @@ class ConnectIntent {
   final String? request;
   const ConnectIntent._(this.issuer, this.request);
 
+  bool get pairing => request?.startsWith('pair_') == true;
+
   static bool _validOrigin(String value) {
     if (!_domain.hasMatch(value)) return false;
     final uri = Uri.tryParse(value);
@@ -75,6 +77,13 @@ class ConnectIntent {
         !_validOrigin(origin) ||
         request == null ||
         !_opaque.hasMatch(request)) {
+      return null;
+    }
+    // Canonical unpadded base64url of 32 bytes, as minted by the issuer.
+    if (request.startsWith('pair_') &&
+        !RegExp(
+          r'^pair_[a-zA-Z0-9_-]{42}[AEIMQUYcgkosw048]$',
+        ).hasMatch(request)) {
       return null;
     }
     return ConnectIntent._(origin, request);
@@ -316,7 +325,59 @@ class ConnectClient {
     if (pending != null && !pending.isCompleted) pending.complete(null);
   }
 
+  Future<Set<String>> _capabilities(String issuer) async {
+    final metadata = await _call(issuer, 'metadata');
+    final caps = metadata['capabilities'];
+    if (metadata['issuer'] != issuer ||
+        metadata['version'] != 1 ||
+        caps is! List ||
+        !caps.every((c) => c is String) ||
+        !caps.contains('profile')) {
+      throw _invalid;
+    }
+    return Set.unmodifiable(caps.cast<String>());
+  }
+
+  Future<Set<String>> pairingCapabilities(ConnectIntent intent) async {
+    if (!intent.pairing) throw const ConnectException('invalid_request');
+    final caps = await _capabilities(intent.issuer);
+    if (!caps.contains('pairing')) throw const ConnectException('unsupported');
+    return caps;
+  }
+
+  Future<ConnectTokens> pair(ConnectIntent intent, String code) async {
+    if (!RegExp(r'^[0-9]{6}$').hasMatch(code)) {
+      throw const ConnectException('invalid_code');
+    }
+    final caps = await pairingCapabilities(intent);
+    final platform = Platform.operatingSystem;
+    return _token(intent.issuer, caps, {
+      'grant_type': 'urn:horizon:grant-type:pairing',
+      'request': intent.request!,
+      'code': code,
+      'name': 'FlClash ($platform)',
+      'platform': platform,
+    });
+  }
+
+  Future<void> reusePairing(ConnectIntent intent, ConnectTokens tokens) async {
+    if (!intent.pairing || intent.issuer != tokens.issuer) {
+      throw const ConnectException('invalid_target');
+    }
+    final data = await _call(
+      tokens.issuer,
+      'pairings/reuse',
+      bearer: tokens.accessToken,
+      body: {'request': intent.request!},
+    );
+    if (data['device_id'] != tokens.deviceId || data['plan_id'] is! String) {
+      throw _invalid;
+    }
+  }
+
+  // Retire the browser callback once manual and legacy web launches migrate.
   Future<ConnectTokens> authorize(ConnectIntent intent, {String? name}) async {
+    if (intent.pairing) throw const ConnectException('invalid_request');
     if (_pending != null) throw const ConnectException('busy');
     final pending = _pending = Completer<String?>();
     void checkActive() {
@@ -326,16 +387,8 @@ class ConnectClient {
     HttpServer? server;
     final issuer = intent.issuer;
     try {
-      final metadata = await _call(issuer, 'metadata');
+      final caps = await _capabilities(issuer);
       checkActive();
-      final caps = metadata['capabilities'];
-      if (metadata['issuer'] != issuer ||
-          metadata['version'] != 1 ||
-          caps is! List ||
-          !caps.every((c) => c is String) ||
-          !caps.contains('profile')) {
-        throw _invalid;
-      }
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       checkActive();
       if (server.port < 1024) throw const ConnectException('callback_failed');
@@ -371,14 +424,18 @@ class ConnectClient {
         (request) => _callback(request, redirect, issuer, state, pending),
         onError: (Object error) => cancel(),
       );
-      final browser = Uri.parse(
-        '$issuer/app/workspace/overview',
-      ).replace(queryParameters: {'connect': id});
-      if (!await _open(browser)) throw const ConnectException('browser_failed');
+      if (intent.request == null || prepared['return_to_tab'] != true) {
+        final browser = Uri.parse(
+          '$issuer/app/workspace/overview',
+        ).replace(queryParameters: {'connect': id});
+        if (!await _open(browser)) {
+          throw const ConnectException('browser_failed');
+        }
+      }
       final code = await pending.future.timeout(const Duration(minutes: 5));
       if (code == null) throw const ConnectException('cancelled');
       if (code.isEmpty) throw const ConnectException('access_denied');
-      return await _token(issuer, Set.unmodifiable(caps.cast<String>()), {
+      return await _token(issuer, caps, {
         'grant_type': 'authorization_code',
         'code': code,
         'redirect_uri': '$redirect',

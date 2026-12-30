@@ -550,11 +550,17 @@ class MyPlanApi implements MyPlanRepository {
     if (patch == null) {
       throw StateError('A versioned route update is required');
     }
+    final options = _authOptions(session).copyWith(method: 'PATCH');
+    if (session.grant != null) {
+      final version = tree.devicePlanVersion;
+      if (version == null) throw StateError('Read-only device subscription');
+      options.headers!['X-Horizon-Device-Version'] = version.toString();
+    }
     final response = await _dio.requestUri<Object?>(
       session.server.resolve('/api/v1/user/routing-tree'),
       data: patch,
       cancelToken: cancelToken,
-      options: _authOptions(session).copyWith(method: 'PATCH'),
+      options: options,
     );
     return _routingResponse(response.data);
   }
@@ -767,9 +773,14 @@ MyPlanNodeSummary _nodeSummary(Map<String, Object?> value) {
       ? Map<String, Object?>.from(rawBandwidth)
       : null;
   final multiplier = value['billing_multiplier_millis'];
+  final displayName = _optionalString(value['display_name'])?.trim();
   return MyPlanNodeSummary(
     nodeId: _string(value['node_id']),
-    name: _string(value['name']),
+    name: displayName != null && displayName.isNotEmpty
+        ? displayName
+        : _string(value['name']),
+    periodRawBytes: _optionalInteger(value['period_raw_bytes']),
+    periodBillableBytes: _optionalInteger(value['period_billable_bytes']),
     role: _optionalString(value['role']) ?? '',
     countryEmoji: _optionalString(value['country_emoji']) ?? '',
     healthSummary: _optionalString(value['health_summary']) ?? '',

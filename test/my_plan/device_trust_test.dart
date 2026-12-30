@@ -104,10 +104,7 @@ void main() {
         await system.runCleanupExit(false);
         expect(container.read(profilesProvider), [profile]);
         expect(container.read(currentProfileIdProvider), profile.id);
-        expect(
-          prefs.getString(myPlanSavedSessionPrefKey),
-          '{"username":"legacy"}',
-        );
+        expect(prefs.getString(myPlanSavedSessionPrefKey), isNull);
       },
     );
 

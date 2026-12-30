@@ -14,11 +14,13 @@ const cfTrialDownloadURL = "https://speed.cloudflare.com/__down?bytes=4096"
 const cfBodyStall = 2 * time.Second
 
 type cfDownload struct {
-	bytes      int64
-	first, gap time.Duration
-	complete   bool
-	outcome    string
-	err        error
+	bytes        int64
+	firstBytes   int64
+	bodyDuration time.Duration
+	first, gap   time.Duration
+	complete     bool
+	outcome      string
+	err          error
 }
 
 // Discard probe bodies. Time gaps between reads, including the wait for a
@@ -43,8 +45,10 @@ func readCfDownload(body io.Reader, h http.Header, length int64, start time.Time
 			d.gap = max(d.gap, now.Sub(last))
 		} else if n > 0 {
 			d.first = now.Sub(start)
+			d.firstBytes = int64(n)
 		}
 		if n > 0 {
+			d.bodyDuration = now.Sub(start) - d.first
 			last = now
 			d.bytes += int64(n)
 		}

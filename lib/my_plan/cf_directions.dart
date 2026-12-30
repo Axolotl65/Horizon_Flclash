@@ -374,6 +374,58 @@ Map<String, CfPlan> cfPlans(List proxies) {
   return plans;
 }
 
+// cfPlans validates the TLS endpoints and direction flags first.
+bool cfAutomaticTransport(Map proxy, CfPlan plan) {
+  final meta = proxy['x-horizon-cf'] as Map;
+  final opts = proxy['xhttp-opts'] as Map;
+  final separate = opts['download-settings'] as Map?;
+  final downAlpn = separate?.containsKey('alpn') == true
+      ? separate!['alpn']
+      : proxy['alpn'];
+  bool onlyH2(Object? value) =>
+      value is List && value.length == 1 && value.first == 'h2';
+  return meta['transport'] == 'auto' &&
+      const {'packet-up', 'stream-up'}.contains(opts['mode']) &&
+      (proxy['dialer-proxy']?.toString().trim().isEmpty ?? true) &&
+      proxy['skip-cert-verify'] != true &&
+      (plan.upload == null ||
+          plan.upload!.port == 443 && onlyH2(proxy['alpn'])) &&
+      (!plan.split ||
+          plan.download == null ||
+          plan.download!.port == 443 &&
+              separate?['skip-cert-verify'] != true &&
+              onlyH2(downAlpn));
+}
+
+Map cfTransportProxy(Map proxy, CfPlan plan, CfTransport transport) {
+  if (transport == CfTransport.preferH3 || !cfAutomaticTransport(proxy, plan)) {
+    return proxy;
+  }
+  final meta = Map<String, dynamic>.from(proxy['x-horizon-cf'] as Map)
+    ..remove('transport');
+  final copy = Map<String, dynamic>.from(proxy)..['x-horizon-cf'] = meta;
+  final protocols = [transport.name];
+  if (plan.upload != null) copy['alpn'] = protocols;
+  if (plan.split) {
+    final opts = proxy['xhttp-opts'] as Map;
+    final down = opts['download-settings'] as Map;
+    // A non-CF download may inherit the original upload ALPN.
+    if (plan.download != null ||
+        transport == CfTransport.h3 && !down.containsKey('alpn')) {
+      copy['xhttp-opts'] = {
+        ...opts,
+        'download-settings': {
+          ...down,
+          'alpn': plan.download == null ? proxy['alpn'] : protocols,
+        },
+      };
+    }
+  }
+  return copy;
+}
+
+const cfTransportOverrideKey = 'cf-transport-override';
+
 /// The large-profile path leaves the proxy list in Go. Carry only complete
 /// choices, then check each against the actual proxy at merge time.
 void applyCloudflareServerOverridesToRawConfig({
@@ -382,9 +434,11 @@ void applyCloudflareServerOverridesToRawConfig({
   required int profileId,
   required String effectiveCfMode,
   CfOptimizerSettings? cfSettings,
+  CfTransport transport = CfTransport.preferH3,
   bool ipv6MasterEnabled = true,
 }) {
   rawConfig.remove(cfOverridesKey);
+  rawConfig.remove(cfTransportOverrideKey);
   final hints = rawConfig.remove('x-flclash-cf-plans');
   if (effectiveCfMode != 'opt_in' && effectiveCfMode != 'force_global') return;
   final candidates = CfSnapshot.fromConfig(rawConfig);
@@ -404,9 +458,11 @@ void applyCloudflareServerOverridesToRawConfig({
   };
   final hasProfileSystem =
       cfSettings != null && cfSettings.hasAnyProfileSelection;
-  if (legacyChoices.isEmpty && !hasProfileSystem) return;
+  final forceTransport = transport != CfTransport.preferH3;
+  if (legacyChoices.isEmpty && !hasProfileSystem && !forceTransport) return;
   final proxies = rawConfig['proxies'];
   if (proxies is! List) {
+    if (forceTransport) rawConfig[cfTransportOverrideKey] = transport.name;
     if (hasProfileSystem && hints is List) {
       for (final hint in hints.whereType<Map>()) {
         final plan = hint['plan'];
@@ -453,6 +509,11 @@ void applyCloudflareServerOverridesToRawConfig({
     if (proxy is! Map) continue;
     final target = plans[proxy['name']];
     if (target == null) continue;
+    final rendered = cfTransportProxy(proxy, target, transport);
+    if (!identical(rendered, proxy)) {
+      updated[index] = rendered;
+      anyUpdated = true;
+    }
 
     String? uploadIp;
     String? downloadIp;
@@ -486,10 +547,10 @@ void applyCloudflareServerOverridesToRawConfig({
     }
 
     if (uploadIp == null && downloadIp == null) continue;
-    final copy = Map<String, dynamic>.from(proxy);
+    final copy = Map<String, dynamic>.from(rendered);
     if (uploadIp != null) copy['server'] = uploadIp;
     if (target.split && downloadIp != null) {
-      final opts = Map<String, dynamic>.from(proxy['xhttp-opts'] as Map);
+      final opts = Map<String, dynamic>.from(rendered['xhttp-opts'] as Map);
       opts['download-settings'] = {
         ...opts['download-settings'] as Map,
         'server': downloadIp,
@@ -514,6 +575,50 @@ enum CfApplyResult {
   unknown,
   restored,
   restoreFailed,
+}
+
+bool matchesCfTransport(Map? proxy, CfPlan original, CfTransport transport) {
+  if (proxy == null) return false;
+  final plan = _cfPlan(proxy);
+  if (plan == null ||
+      plan.plan != original.plan ||
+      plan.revision != original.revision ||
+      plan.split != original.split ||
+      plan.upload != original.upload ||
+      plan.download != original.download) {
+    return false;
+  }
+  if (transport == CfTransport.preferH3) {
+    return cfAutomaticTransport(proxy, plan);
+  }
+  if ((proxy['x-horizon-cf'] as Map).containsKey('transport')) return false;
+  bool matches(Object? value) =>
+      value is List && value.length == 1 && value.single == transport.name;
+  return (plan.upload == null || matches(proxy['alpn'])) &&
+      (!plan.split ||
+          plan.download == null ||
+          matches(proxy['xhttp-opts']['download-settings']['alpn']));
+}
+
+Future<CfApplyResult> commitCfTransport({
+  required CfTransport previous,
+  required CfTransport next,
+  required bool Function(CfTransport) current,
+  required void Function(CfTransport) save,
+  required Future<bool?> Function(CfTransport) apply,
+}) async {
+  if (!current(previous)) return CfApplyResult.stale;
+  save(next);
+  final applied = await apply(next);
+  if (!current(next)) return CfApplyResult.stale;
+  if (applied == true) return CfApplyResult.applied;
+  if (applied == null) return CfApplyResult.unknown;
+  save(previous);
+  final restored = await apply(previous);
+  if (!current(previous)) return CfApplyResult.stale;
+  return restored == true
+      ? CfApplyResult.restored
+      : CfApplyResult.restoreFailed;
 }
 
 /// A null confirmation is inconclusive. Only an explicit failure can trigger

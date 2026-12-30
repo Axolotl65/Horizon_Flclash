@@ -225,10 +225,9 @@ class _CfWatcher {
   MyPlanAppliedSubscription? _applied;
   Map<String, CfPlan> _plans = {};
   final _quality = <String, CfAutoQuality>{};
-  Timer? _readTimer;
+  Timer? _readTimer, _healthTimer;
   Timer? _expiry;
   late CfSnapshot _snapshot;
-  Map<String, Map> _definitions = {};
   String waiting = '正在读取优选设置';
   bool _reading = false;
   bool _running = false;
@@ -241,10 +240,10 @@ class _CfWatcher {
   void dispose() {
     _settle?.cancel();
     _readTimer?.cancel();
+    _healthTimer?.cancel();
     _expiry?.cancel();
     _applied = null;
     _plans = {};
-    _definitions = {};
   }
 
   bool get _live =>
@@ -256,7 +255,6 @@ class _CfWatcher {
   void prepare(MyPlanAppliedSubscription applied) {
     if (_applied == null) _listen();
     _plans = {};
-    _definitions = {};
     _track(null);
     _applied = applied;
     _expiry?.cancel();
@@ -278,10 +276,6 @@ class _CfWatcher {
         if (!_current(applied)) return;
         _prefs = prefs;
         _snapshot = CfSnapshot.fromConfig(raw);
-        _definitions = {
-          for (final item in proxies.whereType<Map>())
-            if (plans.containsKey(item['name'])) item['name'] as String: item,
-        };
         _plans = plans;
         ref.notifyListeners();
         if (ref.read(cfActivityProvider) == null) {
@@ -359,6 +353,11 @@ class _CfWatcher {
   }
 
   void _listen() {
+    // A long video can stall without opening any new TCP connections.
+    // Only read local counters while this foreground watcher is alive.
+    _healthTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (_active != null) unawaited(_readQuality());
+    });
     ref.listen(localIpProvider, (before, after) {
       if (before == null && after != null && after.isNotEmpty) {
         unawaited(_readQuality());
@@ -503,8 +502,13 @@ class _CfWatcher {
       }
       for (final plan in _plans.values) {
         if (route.mode == Mode.global && plan.name != route.name) continue;
-        if (degraded[plan.name] == true || plan.name == delayAlarm) {
-          _consider(plan, isDelayAlarm: plan.name == delayAlarm);
+        final stalled = degraded['qos:${plan.name}'] == true;
+        if (stalled || degraded[plan.name] == true || plan.name == delayAlarm) {
+          _consider(
+            plan,
+            isDelayAlarm: plan.name == delayAlarm,
+            stalled: stalled,
+          );
         }
         if (_running) break;
       }
@@ -522,6 +526,7 @@ class _CfWatcher {
   void _consider(
     CfPlan plan, {
     bool isDelayAlarm = false,
+    bool stalled = false,
     bool initial = false,
   }) {
     final applied = _applied!;
@@ -568,6 +573,7 @@ class _CfWatcher {
         optimizerSettings,
         profile,
         cooldownDue: cooldownDue,
+        stalled: stalled && cooldownDue,
         initial: initial,
       ).whenComplete(() {
         _running = false;
@@ -585,6 +591,7 @@ class _CfWatcher {
     CfOptimizerSettings optimizerSettings,
     CfProfile profile, {
     required bool cooldownDue,
+    required bool stalled,
     required bool initial,
   }) async {
     bool current() =>
@@ -601,8 +608,11 @@ class _CfWatcher {
       // Mode can be changed by a hot update without a full profile push.
       // Compare the running definition with the receipt and local choice.
       final core = ref.read(coreHandlerProvider);
+      late Map definition;
       Future<bool> matchesRunning() async {
-        final definition = await core.getProxyDefinition(plan.name);
+        final running = await core.getProxyDefinition(plan.name);
+        if (running == null) return false;
+        definition = running;
         return current() &&
             matchesCfChoice(
               definition,
@@ -642,26 +652,30 @@ class _CfWatcher {
           await budget.start(DateTime.now());
           if (!current()) return;
         }
-        final delay = await cfProxyDelay(
-          ref.container,
-          plan,
-          verifyHttps: true,
-        );
-        if (!current()) return;
-        if (delay == null || delay == 0) {
-          reason = '未取得延迟，未切换';
-          return;
-        }
-        completelyDead = delay < 0;
-        if (!completelyDead) {
-          final history = _quality[plan.name]?.baseline;
-          if (history == null || delay < history * 2 || delay < history + 150) {
-            reason = '未确认持续变慢，保留当前地址';
+        if (!stalled) {
+          final delay = await cfProxyDelay(
+            ref.container,
+            plan,
+            verifyHttps: true,
+          );
+          if (!current()) return;
+          if (delay == null || delay == 0) {
+            reason = '未取得延迟，未切换';
             return;
           }
-          if (!cooldownDue) {
-            reason = '自动复测冷却中，保留当前地址';
-            return;
+          completelyDead = delay < 0;
+          if (!completelyDead) {
+            final history = _quality[plan.name]?.baseline;
+            if (history == null ||
+                delay < history * 2 ||
+                delay < history + 150) {
+              reason = '未确认持续变慢，保留当前地址';
+              return;
+            }
+            if (!cooldownDue) {
+              reason = '自动复测冷却中，保留当前地址';
+              return;
+            }
           }
         }
         // A URL failure alone cannot establish a route failure.
@@ -672,7 +686,7 @@ class _CfWatcher {
         );
         if (!current() ||
             latest['DIRECT'] == true ||
-            latest[plan.name] != true) {
+            latest[stalled ? 'qos:${plan.name}' : plan.name] != true) {
           return;
         }
         if (!cooldownDue) {
@@ -691,7 +705,7 @@ class _CfWatcher {
       }
       final requests = CfScreen.directions(
         plan,
-        _definitions[plan.name]!,
+        definition,
         previous,
         automatic: true,
       );
@@ -709,7 +723,45 @@ class _CfWatcher {
         await budget.start(DateTime.now());
         if (!current()) return;
       }
-      final body = CfTrialBudget(first: firstAttempt, network: network);
+      final body = CfTrialBudget(
+        first: firstAttempt,
+        network: network,
+        stalled: stalled,
+      );
+      Future<void> reviewTransport() async {
+        if (!stalled ||
+            body.remaining < 180 * 1024 ||
+            !await matchesRunning()) {
+          return;
+        }
+        final result = await core.reviewCfTransport(
+          name: plan.name,
+          plan: plan.plan,
+          revision: plan.revision,
+          bodyBudget: body.remaining,
+        );
+        body.charge(result['bytes'] as int, body.remaining);
+        final token = result['id'];
+        if (token is! int ||
+            !current() ||
+            await cfNetworkCost() != network ||
+            !current() ||
+            !await matchesRunning()) {
+          return;
+        }
+        final decision = await core.reviewCfTransport(
+          name: plan.name,
+          plan: plan.plan,
+          revision: plan.revision,
+          confirm: token,
+        );
+        reason = switch (decision['action']) {
+          'temporary_h2' => '连接持续变慢，新连接暂用 H2',
+          'rebuild_h3' => '下一次连接重新建立 H3',
+          _ => reason,
+        };
+      }
+
       final evidence = CfObservationRound(
         plan,
         DateTime.now(),
@@ -748,6 +800,7 @@ class _CfWatcher {
           history.save(evidence);
           if (ips == null) return;
           if (completelyDead) await fallbackToDomain('没有通过检测的地址');
+          if (stalled) await reviewTransport();
           return;
         }
         if (screen.download) {
@@ -787,6 +840,8 @@ class _CfWatcher {
         if (trial['originalHealthy'] == true &&
             trial['previousFailed'] == true) {
           await fallbackToDomain('原域名可用，当前地址异常');
+        } else if (stalled) {
+          await reviewTransport();
         }
         return;
       }

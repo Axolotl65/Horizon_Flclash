@@ -46,6 +46,38 @@ Map<String, dynamic> _cfProxy({
 }
 
 void main() {
+  test('only a managed device sends a local override to the base merger', () {
+    const settings = CfOptimizerSettings(transport: CfTransport.h3);
+    for (final (managed, id, mode, safe, enabled) in [
+      (true, 1, 'opt_in', false, true),
+      (true, 1, 'force_global', false, true),
+      (false, 1, 'opt_in', false, false),
+      (true, 2, 'opt_in', false, false),
+      (true, 1, 'off', false, false),
+      (true, 1, 'opt_in', true, false),
+    ]) {
+      final raw = <String, dynamic>{cfTransportOverrideKey: 'h2'};
+      applyMyPlanOverlayToRawConfig(
+        overlay: MyPlanProfileOverlay(
+          managed: managed,
+          ports: const MyPlanPortSettings(
+            deviceOptimizers: {1: settings},
+            cfOptimizerSettings: settings,
+          ),
+          cfPolicyMode: mode,
+          profileId: id,
+        ),
+        safeMode: safe,
+        rawConfig: raw,
+        rules: const [],
+        realMode: Mode.rule,
+        defaultExitTarget: null,
+        resolveRuleProviderPath: (_, _) => '',
+      );
+      expect(raw[cfTransportOverrideKey], enabled ? 'h3' : null);
+    }
+  });
+
   test('CF Profile applies single pinned edge IP across all hosts, with per-host override and v4/v6 slot safety', () {
     final settings = const CfOptimizerSettings()
         .upsertProfile(

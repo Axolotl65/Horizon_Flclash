@@ -1449,12 +1449,17 @@ class MyPlanRoutingTreeNodeOption {
     final rawRole = json['role'] is String
         ? (json['role'] as String).trim().toLowerCase()
         : '';
+    final displayName = (json['display_name'] as String?)?.trim() ?? '';
     final rawCaps = json['xhttp_capabilities'];
     final rawQuality = json['komari_quality'];
     final rawDecision = json['auto_decision'];
     return MyPlanRoutingTreeNodeOption(
       nodeId: rawId,
-      name: rawName.isNotEmpty ? rawName : rawId,
+      name: displayName.isNotEmpty
+          ? displayName
+          : rawName.isNotEmpty
+          ? rawName
+          : rawId,
       role: rawRole == 'egress' ? 'egress' : 'edge',
       canActAsEntry: json['can_act_as_entry'] != false,
       canActAsEgress: json['can_act_as_egress'] as bool?,
@@ -1842,6 +1847,7 @@ class MyPlanAdminRoutingBaseline {
 }
 
 class MyPlanRoutingTree {
+  final int? devicePlanVersion;
   final RoutePreferences? preferences;
   final RouteFields? preferencePatch;
   final String defaultOutboundId;
@@ -1860,6 +1866,7 @@ class MyPlanRoutingTree {
   final String? updatedAt;
 
   const MyPlanRoutingTree({
+    this.devicePlanVersion,
     this.preferences,
     this.preferencePatch,
     this.defaultOutboundId = '',
@@ -2028,6 +2035,10 @@ class MyPlanRoutingTree {
     }
 
     return MyPlanRoutingTree(
+      devicePlanVersion: switch (json['device_plan_version']) {
+        final int v when v > 0 => v,
+        _ => null,
+      },
       preferences: json['preferences'] == null
           ? null
           : RoutePreferences(routeFields(json['preferences'])),
@@ -2094,6 +2105,7 @@ class MyPlanRoutingTree {
     String? updatedAt,
   }) {
     return MyPlanRoutingTree(
+      devicePlanVersion: devicePlanVersion,
       preferences: preferences,
       preferencePatch: preferencePatch ?? this.preferencePatch,
       defaultOutboundId: defaultOutboundId?.trim() ?? this.defaultOutboundId,
@@ -2143,6 +2155,7 @@ class MyPlanRoutingTree {
   @override
   bool operator ==(Object other) {
     return other is MyPlanRoutingTree &&
+        other.devicePlanVersion == devicePlanVersion &&
         const DeepCollectionEquality().equals(
           other.preferences?.json,
           preferences?.json,
@@ -2170,6 +2183,7 @@ class MyPlanRoutingTree {
 
   @override
   int get hashCode => Object.hash(
+    devicePlanVersion,
     const DeepCollectionEquality().hash(preferences?.json),
     defaultOutboundId,
     routingSource,

@@ -24,10 +24,14 @@ class MyPlanCfSettingsPage extends StatefulWidget {
   final bool ipv6MasterEnabled;
   final bool advanced;
   final CfPreference? Function(CfPlan plan) choiceFor;
-  final CfCandidateHistory history;
+  final CfCandidateHistory? history;
+  final CfManualRound Function()? beginRound;
   final List<String> customCidrs;
   final String? Function() issue;
   final ValueChanged<CfOptimizerSettings> onSettingsChanged;
+  final Future<CfApplyResult> Function(CfTransport previous, CfTransport next)?
+  onChangeTransport;
+  final Widget? transportStatus;
   final Future<void> Function(
     CfPlan plan,
     CfMode mode,
@@ -53,10 +57,13 @@ class MyPlanCfSettingsPage extends StatefulWidget {
     this.ipv6MasterEnabled = true,
     this.advanced = false,
     required this.choiceFor,
-    required this.history,
+    this.history,
+    this.beginRound,
     required this.customCidrs,
     required this.issue,
     required this.onSettingsChanged,
+    this.onChangeTransport,
+    this.transportStatus,
     required this.onApplyPlanSelection,
     this.onApplyOptimizerSettings,
     required this.onOpenPlanSheet,
@@ -83,6 +90,7 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
   String? _editingFixedNodeId;
   String? _fixedError;
   bool _auxiliaryTesting = false;
+  bool _changingTransport = false;
   String? _statusMessage;
 
   CfProfile get _active => _settings.activeProfile;
@@ -136,7 +144,36 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
     }
   }
 
+  Future<void> _changeTransport(CfTransport next) async {
+    if (_changingTransport || next == _settings.transport) return;
+    setState(() {
+      _changingTransport = true;
+      _statusMessage = null;
+    });
+    final result = await widget.onChangeTransport!(_settings.transport, next);
+    if (!mounted) return;
+    setState(() {
+      _changingTransport = false;
+      if (result == CfApplyResult.applied || result == CfApplyResult.unknown) {
+        _settings = _settings.copyWith(transport: next);
+      }
+      _statusMessage = switch (result) {
+        CfApplyResult.applied => null,
+        CfApplyResult.restored =>
+          _zh ? '切换失败，已恢复原协议' : 'Switch failed. Previous transport restored.',
+        CfApplyResult.restoreFailed =>
+          _zh
+              ? '原协议未确认恢复，请重新应用订阅'
+              : 'Restore unconfirmed. Reapply the subscription.',
+        CfApplyResult.unknown =>
+          _zh ? '偏好已保存，尚未确认应用' : 'Preference saved. Application unconfirmed.',
+        _ => _zh ? '配置已变化，请重新打开优选' : 'Settings changed. Reopen IP selection.',
+      };
+    });
+  }
+
   Future<void> _openSpeedtest() async {
+    CfManualRound? round;
     final picked = await showSheet<CfSpeedtestPickResult>(
       context: context,
       builder: (_) => MyPlanCfSpeedtestPage(
@@ -148,15 +185,21 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
             .firstOrNull,
         defaultRoute: widget.defaultRoute,
         targetProfile: _active,
-        settings: _settings,
+        settings: widget.onChangeTransport == null || !widget.advanced
+            ? _settings.copyWith(transport: CfTransport.preferH3)
+            : _settings,
         ipv6MasterEnabled: widget.ipv6MasterEnabled,
         history: widget.history,
         customCidrs: widget.customCidrs,
-        issue: widget.issue,
+        beginProbe: () {
+          round = widget.beginRound?.call();
+          return round?.history ?? widget.history;
+        },
+        issue: () => (round?.issue ?? widget.issue)(),
       ),
     );
     if (picked == null || !mounted) return;
-    if (widget.issue() case final message?) {
+    if ((round?.issue ?? widget.issue)() case final message?) {
       setState(() => _statusMessage = message);
       return;
     }
@@ -204,7 +247,8 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
     if (_auxiliaryTesting) return;
     final ip = _preferredPin;
     final profileId = _active.id;
-    if (widget.issue() case final message?) {
+    final round = widget.beginRound?.call();
+    if ((round?.issue ?? widget.issue)() case final message?) {
       setState(() => _statusMessage = message);
       return;
     }
@@ -242,14 +286,14 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
       );
       final rawList = (raw['results'] as List?) ?? const [];
       if (!mounted || _active.id != profileId || _preferredPin != ip) return;
-      if (widget.issue() case final message?) {
+      if ((round?.issue ?? widget.issue)() case final message?) {
         setState(() => _statusMessage = message);
         return;
       }
       if (rawList.isNotEmpty && rawList.first is Map) {
         final item = rawList.first as Map;
         if (seed != null) {
-          widget.history.downloads.manual(
+          (round?.history ?? widget.history)?.downloads.manual(
             seed,
             _settings,
             item,
@@ -546,7 +590,7 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
         .length;
 
     return Scaffold(
-      isLoading: _auxiliaryTesting,
+      isLoading: _auxiliaryTesting || _changingTransport,
       title: (_zh ? 'Cloudflare 优选' : 'Cloudflare IP selection'),
       body: Builder(
         builder: (bodyContext) => AppBarClearance(
@@ -613,6 +657,23 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
                   if (_active.pinnedIpv6 != null) _clearRow(true),
                 ],
               ),
+              if (widget.advanced && widget.onChangeTransport != null) ...[
+                ListHeader(title: _zh ? '高级设置 · 传输协议' : 'Advanced · Transport'),
+                SegmentedControl<CfTransport>(
+                  key: const Key('cf_transport'),
+                  segments: [
+                    for (final option in CfTransport.values)
+                      (option, option.label(_zh)),
+                  ],
+                  value: _settings.transport,
+                  onChanged: _changeTransport,
+                ),
+              ],
+              if (widget.advanced && widget.transportStatus != null)
+                KeyedSubtree(
+                  key: ValueKey(_settings.transport),
+                  child: widget.transportStatus!,
+                ),
               Padding(
                 padding: const EdgeInsets.only(top: 12, bottom: 4),
                 child: TonalButton(

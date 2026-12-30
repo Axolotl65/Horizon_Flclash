@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -100,8 +101,10 @@ func TestCfTransportLoopback(t *testing.T) {
 		auto, drop, reject bool
 	}{
 		{"auto", "h2", "h3", true, false, false},
+		{"trial-h3", "h2", "h3", true, false, false},
+		{"trial-h2", "h2", "h2", true, false, false},
 		{"unreachable", "h2", "h2", true, true, false},
-		{"unverified-route", "h2", "h2", true, false, false},
+		{"unverified-route", "h2", "", true, false, false},
 		{"legacy", "h2", "h2", false, false, false},
 		{"explicit", "h3", "h3", false, false, false},
 		{"http-failure", "h2", "h3", true, false, true},
@@ -143,16 +146,31 @@ func TestCfTransportLoopback(t *testing.T) {
 			if tc.auto {
 				m["x-horizon-cf"].(map[string]any)["transport"] = "auto"
 			}
+			trial, fixed := strings.CutPrefix(tc.name, "trial-")
+			if fixed {
+				m["x-horizon-cf-trial"] = cfQoSTrial(trial)
+			}
 			proxy, err := adapter.ParseProxy(m, adapter.WithDialerForAPI(cfLocalDialer{tcp.Listener.Addr().(*net.TCPAddr), tc.name == "unverified-route"}))
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer proxy.Close()
 			events := make(chan cfTransportEvent, 10)
-			ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+			budget := 6 * time.Second
+			if tc.drop {
+				// Each direction requires three real handshake failures.
+				budget += 6 * cfHandshakeTimeout
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), budget)
 			defer cancel()
 			ctx = withCFTransportTrace(ctx, func(e cfTransportEvent) { events <- e })
 			conn, err := proxy.DialContext(ctx, &C.Metadata{Host: "target.example", DstPort: 443})
+			if tc.name == "unverified-route" {
+				if err == nil || !strings.Contains(err.Error(), errCFUnverifiedQUICRoute.Error()) || calls.Load() != 0 {
+					t.Fatalf("unverified route retried: err=%v, requests=%d", err, calls.Load())
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -161,12 +179,17 @@ func TestCfTransportLoopback(t *testing.T) {
 				t.Fatal(err)
 			}
 			var bbr, responses [2]bool
+			var failures [2]int
 			for !responses[0] || !responses[1] {
 				select {
 				case e := <-events:
 					i := 0
 					if e.Download {
 						i = 1
+					}
+					if e.Unavailable {
+						failures[i]++
+						continue
 					}
 					if e.Protocol != tc.want {
 						t.Fatalf("wrong protocol: %+v", e)
@@ -179,13 +202,16 @@ func TestCfTransportLoopback(t *testing.T) {
 					if tc.reject && !e.Download {
 						status = 503
 					}
-					if e.Status != status || e.Fallback != (tc.auto && tc.want == "h2") || e.Colo != "XYZ" || e.Download != (e.Method == "GET") {
+					if e.Status != status || e.Fallback != (tc.auto && !fixed && tc.want == "h2") || e.Colo != "XYZ" || e.Download != (e.Method == "GET") {
 						t.Fatalf("wrong response: %+v", e)
 					}
 					responses[i] = true
 				case <-ctx.Done():
 					t.Fatalf("incomplete requests: %v, calls=%d", responses, calls.Load())
 				}
+			}
+			if tc.drop && failures != [2]int{3, 3} {
+				t.Fatalf("expected three failures per direction, got %v", failures)
 			}
 			if bbr[0] != (tc.want == "h3") || bbr[0] != bbr[1] || calls.Load() != 2 || m["alpn"].([]any)[0] != tc.alpn {
 				t.Fatalf("unexpected BBR or replay: %v, calls=%d", bbr, calls.Load())

@@ -330,6 +330,14 @@ void main() {
     await controller.close();
   });
 
+  test('CF header names match UTF-8 public names in the YAML', () {
+    const alias = '美国 01 · CF';
+    final wire = latin1.decode(utf8.encode(alias));
+    expect(MyPlanCfSubscriptionMetadata.proxyNamesFromHeaders([
+      wire, alias, 'Montréal, JP',
+    ]), [alias, 'Montréal', 'JP']);
+  });
+
   test('caches CF metadata by profile without reusing names across profiles', () async {
     final meta = MyPlanCfSubscriptionMetadata(
       mode: MyPlanCfSubscriptionMetadata.normalizeMode('OPT_IN'),
@@ -381,8 +389,14 @@ void main() {
     expect(find.text('Test and update "Default"'), findsOneWidget);
     await tester.tap(find.byKey(const Key('cf_open_speedtest_btn')));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Advanced options'));
+    await tester.pumpAndSettle();
     expect(find.text('Download test (1 MB)'), findsOneWidget);
-    await tester.drag(find.text('Parallel tests'), const Offset(0, -240));
+    await tester.scrollUntilVisible(
+      find.text('IPv4 only'),
+      180,
+      scrollable: find.byType(Scrollable).last,
+    );
     await tester.pumpAndSettle();
     expect(find.text('IPv4 only'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -460,7 +474,7 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
     await tapVisible(tester, find.text('跟随域名'));
-    await tapVisible(tester, find.text('立即测速'));
+    await tapVisible(tester, find.text('开始测速'));
     expect(popped, isNull);
     expect(find.text('测速结果'), findsOneWidget);
     await tapVisible(tester, find.byKey(const Key('cf_reset_btn')));
@@ -532,10 +546,11 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
 
+    await tapVisible(tester, find.text('高级选项'));
     // Default download switch is OFF, sample count is 48, stack is IPv4.
     expect(find.text('标准（48 个）'), findsOneWidget);
     expect(find.text('下载测速'), findsOneWidget);
-    expect(find.text('立即测速'), findsOneWidget);
+    expect(find.text('开始测速'), findsOneWidget);
 
     // Toggle IPv6, change sample count to 96, and enable download switch.
     await tapVisible(tester, find.text('IPv6'));

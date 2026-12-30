@@ -24,6 +24,8 @@ enum CoreMethod {
   cfProbe('probe.cfPhysical'),
   cfSweep('probe.cfSweep'),
   cfQuality('cf.quality'),
+  cfReview('cf.review'),
+  cfTransportStatus('cf.transportStatus'),
   cfCandidate('probe.cfCandidate'),
   proxyTestDelay('proxy.testDelay'),
   proxyValidate('proxy.validate'),

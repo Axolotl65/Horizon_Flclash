@@ -352,7 +352,22 @@ class CfNodeOverride {
   int get hashCode => Object.hash(mode, profileId, fixedIpv4, fixedIpv6);
 }
 
+enum CfTransport {
+  preferH3,
+  h3,
+  h2;
+
+  String get firstProtocol => this == h2 ? 'h2' : 'h3';
+
+  String label(bool zh) => switch (this) {
+    preferH3 => zh ? 'H3 优先' : 'Prefer H3',
+    h3 => zh ? '仅 H3' : 'H3 only',
+    h2 => zh ? '仅 H2' : 'H2 only',
+  };
+}
+
 class CfOptimizerSettings {
+  final CfTransport transport;
   final int autoCooldownMinutes;
   final bool enableCnameHybrid;
   final List<String> preferredCnames;
@@ -366,6 +381,7 @@ class CfOptimizerSettings {
   final Map<String, CfNodeOverride> nodeOverrides;
 
   const CfOptimizerSettings({
+    this.transport = CfTransport.preferH3,
     this.autoCooldownMinutes = defaultCfAutoCooldownMinutes,
     this.enableCnameHybrid = true,
     this.preferredCnames = defaultCloudflarePreferredCnames,
@@ -455,6 +471,7 @@ class CfOptimizerSettings {
   }
 
   CfOptimizerSettings copyWith({
+    CfTransport? transport,
     int? autoCooldownMinutes,
     bool? enableCnameHybrid,
     List<String>? preferredCnames,
@@ -504,6 +521,7 @@ class CfOptimizerSettings {
       orElse: () => baseProfiles.first,
     );
     return CfOptimizerSettings(
+      transport: transport ?? this.transport,
       autoCooldownMinutes: cfAutoCooldownMinuteOptions.contains(nextCooldown)
           ? nextCooldown
           : defaultCfAutoCooldownMinutes,
@@ -529,6 +547,7 @@ class CfOptimizerSettings {
   }
 
   Map<String, Object?> toJson() => {
+    if (transport != CfTransport.preferH3) 'transport': transport.name,
     'autoCooldownMinutes': autoCooldownMinutes,
     'enableCnameHybrid': enableCnameHybrid,
     'preferredCnames': preferredCnames,
@@ -607,6 +626,11 @@ class CfOptimizerSettings {
       }
     }
     return CfOptimizerSettings(
+      transport:
+          CfTransport.values.firstWhereOrNull(
+            (v) => v.name == json['transport'],
+          ) ??
+          CfTransport.preferH3,
       autoCooldownMinutes: cooldown,
       enableCnameHybrid: enableCname,
       preferredCnames: cnames,
@@ -628,6 +652,7 @@ class CfOptimizerSettings {
   @override
   bool operator ==(Object other) {
     return other is CfOptimizerSettings &&
+        other.transport == transport &&
         other.autoCooldownMinutes == autoCooldownMinutes &&
         other.enableCnameHybrid == enableCnameHybrid &&
         _strListEq.equals(other.preferredCnames, preferredCnames) &&
@@ -643,6 +668,7 @@ class CfOptimizerSettings {
 
   @override
   int get hashCode => Object.hash(
+    transport,
     autoCooldownMinutes,
     enableCnameHybrid,
     _strListEq.hash(preferredCnames),

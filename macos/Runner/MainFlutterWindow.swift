@@ -6,6 +6,7 @@ class MainFlutterWindow: NSWindow {
     private var hiddenAtLaunch = false
     private let cfPath = NWPathMonitor()
     private var cfPathEpoch = 0
+    private var cfInterfaces: [Int]?
 
     override func awakeFromNib() {
         let flutterViewController = FlutterViewController()
@@ -17,8 +18,19 @@ class MainFlutterWindow: NSWindow {
         let channel = FlutterMethodChannel(
             name: "fl_clash/cf_path", binaryMessenger: flutterViewController.engine.binaryMessenger
         )
-        cfPath.pathUpdateHandler = { [weak self] _ in
+        cfPath.pathUpdateHandler = { [weak self] path in
             guard let self = self else { return }
+            // Tunnel and DNS updates can notify us without changing the uplink.
+            let interfaces = path.availableInterfaces.filter {
+                ($0.type == .wifi || $0.type == .wiredEthernet || $0.type == .cellular)
+                    && path.usesInterfaceType($0.type)
+            }.map { $0.index }.sorted()
+            if path.status == .satisfied && interfaces.isEmpty && self.cfInterfaces != nil {
+                return // A tunnel-only view does not identify a new physical path.
+            }
+            let active = path.status == .satisfied ? interfaces : []
+            guard active != self.cfInterfaces else { return }
+            self.cfInterfaces = active
             self.cfPathEpoch += 1
             if self.cfPathEpoch > 1 { channel.invokeMethod("changed", arguments: nil) }
         }

@@ -212,6 +212,7 @@ RouteFields favoriteChoice(MyPlanOutboundProfile route) {
 class RouteDraft {
   final edits = <String, RouteFields>{};
   RoutePreferences? base;
+  int? devicePlanVersion;
   String scene = 'Default';
   String? expanded;
 
@@ -268,22 +269,31 @@ class RouteDraft {
     return result;
   }
 
-  void replace(RoutePreferences prefs, String id, RouteFields choice) {
+  void replace(
+    RoutePreferences prefs,
+    String id,
+    RouteFields choice, {
+    int? devicePlanVersion,
+  }) {
     if (const DeepCollectionEquality().equals(
       prefs.overrides[id] ?? const {},
       choice,
     )) {
       edits.remove(id);
     } else {
-      base ??= prefs;
+      if (base == null) {
+        base = prefs;
+        this.devicePlanVersion = devicePlanVersion;
+      }
       edits[id] = choice;
     }
-    if (edits.isEmpty) base = null;
+    if (edits.isEmpty) clear();
   }
 
   // Replay only fields edited against the original revision.
   void rebase(RoutePreferences prefs) {
     final changes = base!.patch(edits)['changes'] as List;
+    final version = devicePlanVersion;
     clear();
     for (final change in changes) {
       final id = change['scene'] as String;
@@ -299,12 +309,13 @@ class RouteDraft {
         if (set.containsKey('source')) value.remove('source_id');
         value.addAll(set);
       }
-      replace(prefs, id, value);
+      replace(prefs, id, value, devicePlanVersion: version);
     }
   }
 
   void clear() {
     edits.clear();
     base = null;
+    devicePlanVersion = null;
   }
 }

@@ -27,16 +27,24 @@ Future<CfNetworkCost?> cfNetworkCost() async {
 }
 
 class CfTrialBudget {
-  CfTrialBudget({required bool first, required this.network})
-    : large = first && network?.unmetered == true;
+  CfTrialBudget({
+    required bool first,
+    required this.network,
+    this.stalled = false,
+  }) : large = first && network?.unmetered == true;
 
   final CfNetworkCost? network;
   final bool large;
+  final bool stalled;
   int _read = 0;
   int get remaining => (large ? 25000000 : 448 * 1024) - _read;
 
   // At most 112 edge observations (two requests each) and 16 chain samples.
-  int get screenRequests => large ? 224 : 48;
+  int get screenRequests => large
+      ? 224
+      : stalled
+      ? 12
+      : 48;
 
   void charge(int bytes, int reserved) {
     if (bytes < 0 || bytes > reserved || reserved > remaining) {

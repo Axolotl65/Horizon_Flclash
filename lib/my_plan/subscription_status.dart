@@ -84,9 +84,9 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
         zh ? '已下载，请在配置页启用' : 'Downloaded. Select in Profiles.',
       _ when failed => zh ? '应用失败，请重新同步' : 'Apply failed. Sync again.',
       _ when !active => zh ? '已下载，应用待确认' : 'Downloaded. Apply unconfirmed.',
-      _ when !running => zh ? '已应用，代理未运行' : 'Applied. Proxy stopped.',
-      _ when group == null => zh ? '已应用，直连模式' : 'Applied. Direct mode.',
-      _ => zh ? '已应用' : 'Applied',
+      _ when !running => zh ? '代理未运行' : 'Proxy stopped.',
+      _ when group == null => zh ? '直连模式' : 'Direct mode.',
+      _ => null,
     };
     final source = switch (tree?.routingSource) {
       'baseline' => zh ? '跟随通用方案' : 'Following default plan',
@@ -113,12 +113,7 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
           baseline!.appliedVersion.length == 64)
         '${zh ? '上次' : 'Prev'} #${baseline.appliedVersion.substring(0, 8)}',
     ];
-    final showRoute = advanced && running && route != null && route.isNotEmpty;
-    final detail = [
-      if (advanced && !running && route != null && route.isNotEmpty)
-        zh ? '当前线路 $route' : 'Route $route',
-      if (metaParts.isNotEmpty) metaParts.join(' / '),
-    ];
+    final detail = [...metaParts];
     final check =
         running &&
             group != null &&
@@ -137,12 +132,19 @@ class MyPlanSubscriptionStatus extends ConsumerWidget {
             zh: zh,
           )
         : null;
-    final title = Text(showRoute && !failed ? route : label);
-    if (showRoute) detail.insert(0, failed ? route : label);
+    if (label == null && detail.isEmpty && check == null) {
+      return const SizedBox.shrink();
+    }
+    final title = Text(
+      label ??
+          (detail.isEmpty
+              ? (zh ? '当前线路' : 'Current route')
+              : detail.removeAt(0)),
+    );
     final subtitle = detail.isEmpty
         ? null
         : Text(
-            detail.join(showRoute ? ' / ' : '\n'),
+            detail.join(' / '),
             style: AppTextStyle.footnote.of(context).toLighter.toTabular,
           );
     const key = ValueKey('my_plan_subscription_status');

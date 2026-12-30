@@ -39,22 +39,7 @@ class CfScreen {
     final downAlpn = separate?.containsKey('alpn') == true
         ? separate!['alpn']
         : proxy['alpn'];
-    // Mirror the adapter's transport requirements. cfPlans already validated
-    // the TLS targets, host names and independent direction flags.
-    bool onlyH2(Object? value) =>
-        value is List && value.length == 1 && value.first == 'h2';
-    final auto =
-        meta['transport'] == 'auto' &&
-        const {'packet-up', 'stream-up'}.contains(opts['mode']) &&
-        (proxy['dialer-proxy']?.toString().trim().isEmpty ?? true) &&
-        proxy['skip-cert-verify'] != true &&
-        (plan.upload == null ||
-            plan.upload!.port == 443 && onlyH2(proxy['alpn'])) &&
-        (!plan.split ||
-            plan.download == null ||
-            plan.download!.port == 443 &&
-                separate?['skip-cert-verify'] != true &&
-                onlyH2(downAlpn));
+    final auto = cfAutomaticTransport(proxy, plan);
     List<String> allowed(Object? alpn) {
       if (auto) return const ['h3', 'h2'];
       // The XHTTP transport selects QUIC only for an exclusive h3 ALPN.

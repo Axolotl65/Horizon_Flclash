@@ -134,12 +134,8 @@ class _RouteScenesState extends ConsumerState<_RouteScenes> {
     final available = {...widget.available, if (widget.onDns != null) 'DNS'};
     final results = <Widget>[];
     if (query.isNotEmpty) {
-      for (final id in [
-        'Default',
-        for (final group in groups) ...group.scenes,
-      ]) {
-        if (available.contains(id) &&
-            '${widget.title(id)} $id'.toLowerCase().contains(query)) {
+      for (final id in available) {
+        if ('${widget.title(id)} $id'.toLowerCase().contains(query)) {
           results.add(scene(id));
         }
       }
@@ -253,7 +249,7 @@ class _RouteArrow extends CustomPainter {
     final paint = Paint()..color = color;
     final from = size.centerLeft(Offset.zero);
     final to = size.centerRight(Offset.zero);
-    canvas.drawCircle(from, 2, paint);
+
     paint.strokeWidth = 1.2;
     canvas.drawLine(from, to, paint);
     canvas.drawLine(to - const Offset(4, 4), to, paint);
@@ -264,53 +260,171 @@ class _RouteArrow extends CustomPainter {
   bool shouldRepaint(_RouteArrow oldDelegate) => color != oldDelegate.color;
 }
 
-class _RouteFork extends CustomPainter {
-  const _RouteFork(
-    this.colors,
-    this.part,
-    this.inset,
-    this.spacing,
-    this.cols,
-    this.gap,
-    this.selected,
-  );
-  final ColorScheme colors;
-  final int part, cols, selected;
-  final double inset, spacing, gap;
+class _ManagedScenes extends StatefulWidget {
+  const _ManagedScenes({
+    required this.wide,
+    required this.selected,
+    required this.available,
+    required this.title,
+    required this.onSelect,
+  });
+
+  final bool wide;
+  final String selected;
+  final Set<String> available;
+  final String Function(String) title;
+  final ValueChanged<String> onSelect;
+
   @override
-  void paint(Canvas canvas, Size size) {
-    final from =
-        inset +
-        (size.width - 2 * inset + spacing) * (part + .5) / 3 -
-        spacing / 2;
-    final mid = size.height * .46;
-    for (final i in [
-      for (int i = 0; i < cols; i++)
-        if (i != selected) i,
-      if (selected >= 0 && selected < cols) selected,
-    ]) {
-      final to = (size.width + gap) * (i + .5) / cols - gap / 2;
-      final radius = ((to - from) / 2).clamp(-mid * .38, mid * .38);
-      final path = Path()
-        ..moveTo(from, 0)
-        ..lineTo(from, mid - radius.abs())
-        ..quadraticBezierTo(from, mid, from + radius, mid)
-        ..lineTo(to - radius, mid)
-        ..quadraticBezierTo(to, mid, to, mid + radius.abs())
-        ..lineTo(to, size.height);
-      final paint = Paint()
-        ..color = i == selected ? colors.primary : colors.outlineVariant
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = i == selected ? 1.6 : 1.2;
-      canvas.drawPath(path, paint);
-      canvas.drawCircle(
-        Offset(to, size.height),
-        2.3,
-        paint..style = PaintingStyle.fill,
-      );
-    }
+  State<_ManagedScenes> createState() => _ManagedScenesState();
+}
+
+class _ManagedScenesState extends State<_ManagedScenes> {
+  final active = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    reveal();
   }
 
   @override
-  bool shouldRepaint(_RouteFork oldDelegate) => true;
+  void didUpdateWidget(_ManagedScenes oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selected != widget.selected ||
+        oldWidget.wide != widget.wide) {
+      reveal();
+    }
+  }
+
+  void reveal() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = active.currentContext;
+      if (context == null) return;
+      Scrollable.of(
+        context,
+      ).position.ensureVisible(context.findRenderObject()!, alignment: .5);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = context.colorScheme;
+    final wide = widget.wide;
+    final strings = myPlanRoutingStrings(context);
+    final available = widget.available;
+    final children = <Widget>[];
+
+    Widget tile(String id) {
+      final selected = id == widget.selected;
+      final color = !selected
+          ? cs.onSurface
+          : wide
+          ? cs.primary
+          : cs.onPrimary;
+      final label = Text(
+        widget.title(id),
+        style: (wide ? AppTextStyle.subheadline : AppTextStyle.footnote)
+            .of(context, emphasized: selected)
+            .copyWith(color: color),
+      );
+      return PressSurface(
+        key: Key('scene_$id'),
+        selected: selected,
+        minimum: BoxConstraints(minHeight: wide ? 45 : 36),
+        shape: wide
+            ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))
+            : const StadiumBorder(),
+        fill: !selected
+            ? const Color(0x00000000)
+            : wide
+            ? cs.primary.withValues(alpha: .10)
+            : cs.primary,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        onPressed: () => widget.onSelect(id),
+        child: KeyedSubtree(
+          key: selected ? active : null,
+          child: wide
+              ? Row(
+                  spacing: 10,
+                  children: [
+                    GlyphIcon(
+                      switch (id) {
+                        'Default' => AppGlyphs.split,
+                        'DNS' => AppGlyphs.dns,
+                        'AdBlock' => AppGlyphs.block,
+                        'AI-Gemini' => AppGlyphs.star,
+                        'AI-Anthropic' || 'AI-Others' => AppGlyphs.sparkle,
+                        'GitHub' => AppGlyphs.code,
+                        'Media' || 'YouTube' => AppGlyphs.devices,
+                        'Telegram' => AppGlyphs.send,
+                        'Games' => AppGlyphs.puzzle,
+                        _ => AppGlyphs.language,
+                      },
+                      size: 16,
+                      color: color,
+                    ),
+                    Expanded(child: label),
+                  ],
+                )
+              : label,
+        ),
+      );
+    }
+
+    if (widget.available.contains('Default')) children.add(tile('Default'));
+    final groups = _routingGroups(strings);
+    final extra = available.difference({
+      'Default',
+      for (final group in groups) ...group.scenes,
+    });
+    for (final group in [
+      ...groups.skip(1),
+      groups.first,
+      if (extra.isNotEmpty)
+        (
+          id: 'other',
+          title: strings.advancedGroupOther,
+          scenes: extra.toList(),
+        ),
+    ]) {
+      final ids = group.scenes.where(available.contains).toList();
+      if (ids.isEmpty) continue;
+      if (wide) {
+        children.add(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 16, 4, 4),
+            child: Text(
+              group.title,
+              style: AppTextStyle.caption1
+                  .of(context, emphasized: true)
+                  .copyWith(color: cs.onSurfaceVariant),
+            ),
+          ),
+        );
+      }
+      children.addAll(ids.map(tile));
+    }
+    final scroll = SingleChildScrollView(
+      key: const Key('route_scene_scroll'),
+      primary: false,
+      scrollDirection: wide ? Axis.vertical : Axis.horizontal,
+      child: wide
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
+            )
+          : Row(spacing: 4, children: children),
+    );
+    if (!wide) return scroll;
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: (MediaQuery.sizeOf(context).height - 214).clamp(
+          240.0,
+          780.0,
+        ),
+      ),
+      child: scroll,
+    );
+  }
 }

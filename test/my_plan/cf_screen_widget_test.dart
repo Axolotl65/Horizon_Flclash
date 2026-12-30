@@ -7,11 +7,15 @@ import 'package:fl_clash/core/method.dart';
 import 'package:fl_clash/core/spill.dart';
 import 'package:fl_clash/my_plan/cf_screen.dart';
 import 'package:fl_clash/my_plan/cf_snapshot.dart';
+import 'package:fl_clash/my_plan/cf_transport_status.dart';
 import 'package:fl_clash/my_plan/cf_auto_probe.dart';
 import 'package:fl_clash/my_plan/cf_optimizer.dart';
+import 'package:fl_clash/my_plan/cf_optimizer_sheet.dart';
 import 'package:fl_clash/my_plan/cf_settings.dart';
 import 'package:fl_clash/my_plan/cf_settings_page.dart';
 import 'package:fl_clash/my_plan/cf_speedtest_page.dart';
+import 'package:fl_clash/my_plan/port_state.dart';
+import 'package:fl_clash/my_plan/ports.dart' show MyPlanPortSettings;
 import 'package:fl_clash/ui/ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show FontLoader;
@@ -54,11 +58,17 @@ class _ManualSweep extends CoreHandlerInterface {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-const _output = String.fromEnvironment('CF_SCREENSHOTS');
-const _font = String.fromEnvironment('CF_FONT');
+const _output = String.fromEnvironment(
+  'CF_SCREENSHOTS',
+  defaultValue: String.fromEnvironment('ROUTE_SCREENSHOTS'),
+);
+const _font = String.fromEnvironment(
+  'CF_FONT',
+  defaultValue: String.fromEnvironment('ROUTE_FONT'),
+);
 final _boundary = GlobalKey();
 const CfPlan _plan = (
-  name: '东京 · 接入',
+  name: '日本 01',
   plan: 'edge/main',
   revision: 1,
   split: false,
@@ -138,6 +148,88 @@ void main() {
       await cache.remove(9);
     },
   );
+  testWidgets('only advanced devices can change the saved transport', (
+    tester,
+  ) async {
+    var ports = const MyPlanPortSettings();
+    final splitPlan = (
+      name: _plan.name,
+      plan: _plan.plan,
+      revision: _plan.revision,
+      split: true,
+      server: _plan.server,
+      endpoints: null,
+      downloadServer: 'down.example.org',
+      upload: _plan.upload,
+      download: (sni: 'down.example.org', host: 'down.example.org', port: 443),
+    );
+    Future<void> show(bool advanced) => _show(
+      tester,
+      MyPlanCfSettingsPage(
+        key: ValueKey(advanced),
+        profileId: 7,
+        plans: [splitPlan],
+        advanced: advanced,
+        initialSettings: ports.optimizerFor(7),
+        issue: () => null,
+        choiceFor: (_) => null,
+        customCidrs: const [],
+        onSettingsChanged: (_) {},
+        onApplyPlanSelection: (_, _, _, _) async {},
+        onOpenPlanSheet: (_) async {},
+        transportStatus: CfTransportStatus(
+          plan: splitPlan,
+          read: () async => {
+            'upload': ports.optimizerFor(7).transport == CfTransport.h2
+                ? {'protocol': 'h2', 'ageSeconds': 10, 'colo': 'NRT'}
+                : {
+                    'protocol': 'h3',
+                    'ageSeconds': 12,
+                    'colo': 'HKG',
+                    'bbr': true,
+                  },
+            if (ports.optimizerFor(7).transport == CfTransport.preferH3)
+              'download': {
+                'protocol': 'h2',
+                'ageSeconds': 5,
+                'reason': 'handshake-timeout',
+                'retrySeconds': 245,
+              },
+          },
+        ),
+        onChangeTransport: (previous, next) async {
+          expect(previous, ports.optimizerFor(7).transport);
+          ports = ports.withOptimizer(
+            7,
+            ports.optimizerFor(7).copyWith(transport: next),
+          );
+          await saveMyPlanPortSettings(ports);
+          return CfApplyResult.applied;
+        },
+      ),
+      width: advanced ? 320 : 820,
+    );
+    await show(true);
+    expect(find.textContaining('上行 · H3 · HKG · BBR'), findsOneWidget);
+    expect(find.textContaining('下行 · H2'), findsOneWidget);
+    expect(find.textContaining('握手超时 · 245 秒后可重试 H3'), findsOneWidget);
+    await _capture(tester, 'cf-transport-320');
+    await tester.tap(find.text('仅 H2'));
+    await tester.pumpAndSettle();
+    ports = await loadMyPlanPortSettings();
+    expect(ports.optimizerFor(7).transport, CfTransport.h2);
+    expect(ports.optimizerFor(8).transport, CfTransport.preferH3);
+    expect(ports.optimizerFor(null).transport, CfTransport.preferH3);
+    tester.view.physicalSize = const Size(820, 844);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('H2 · NRT'), findsOneWidget);
+    expect(find.textContaining('握手超时'), findsNothing);
+    await _capture(tester, 'cf-transport-820');
+    await show(false);
+    expect(find.byKey(const Key('cf_transport')), findsNothing);
+    expect(find.byType(CfTransportStatus), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
   testWidgets(
     'clearing one pin keeps the other and host policy gates advanced selection',
     (tester) async {
@@ -234,6 +326,26 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets('quick selection keeps download budget visible when collapsed', (
+    tester,
+  ) async {
+    await _show(tester, MyPlanCfOptimizerSheet(plan: _plan, issue: () => null));
+    expect(find.text('测速并优选').hitTestable(), findsOneWidget);
+    await _capture(tester, 'cf-quick-390');
+    await tester.tap(find.text('高级选项'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('下载测速'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下载测速'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('高级选项'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('最多下载 3 MiB'), findsOneWidget);
+    expect(find.text('下载测速'), findsNothing);
+    tester.view.physicalSize = const Size(820, 1180);
+    await tester.pumpAndSettle();
+    await _capture(tester, 'cf-quick-820');
+  });
   testWidgets(
     'managed and legacy screens probe one selected protocol and reject downgrades',
     (tester) async {
@@ -266,9 +378,11 @@ void main() {
         {'ip': '192.0.2.3', 'expires_at': '2099-01-01T00:00:00Z'},
         {'ip': '192.0.2.4', 'expires_at': '2020-01-01T00:00:00Z'},
       ]);
-      expect(find.text('边缘初筛'), findsOneWidget);
-      expect(find.textContaining('代理复核自动选择协议'), findsOneWidget);
-      await tester.tap(find.text('开始扫描'));
+      expect(find.text('初筛协议'), findsNothing);
+      await tester.tap(find.text('高级选项'));
+      await tester.pumpAndSettle();
+      expect(find.text('初筛协议'), findsOneWidget);
+      await tester.tap(find.text('开始测速'));
       await tester.pumpAndSettle();
       expect(api.request['protocols'], ['h3']);
       expect(api.request['enableH3Probe'], true);
@@ -284,21 +398,47 @@ void main() {
       expect(api.request['candidateIps'], isEmpty);
       expect(find.text('192.0.2.3'), findsNothing);
       await showManaged([]);
+      await tester.tap(find.text('高级选项'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('H2'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('H2'));
       await tester.pumpAndSettle();
       expect(find.textContaining('H3 42 ms NRT'), findsNothing);
-      await tester.tap(find.text('开始扫描'));
+      await tester.tap(find.text('开始测速'));
       await tester.pumpAndSettle();
       expect(api.request['protocols'], ['h2']);
       expect(api.request['enableH3Probe'], false);
       expect(api.request['candidateIps'], isEmpty);
+      await tester.tap(find.text('高级选项'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('网段扫描'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('网段扫描'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('开始扫描'));
+      await tester.tap(find.text('开始测速'));
       await tester.pumpAndSettle();
       expect(api.request.containsKey('candidateIps'), isFalse);
       expect(tester.takeException(), isNull);
 
+      await _show(
+        tester,
+        MyPlanCfSpeedtestPage(
+          key: const Key('managed-h2'),
+          plans: const [_plan],
+          screens: managedScreens,
+          settings: const CfOptimizerSettings(transport: CfTransport.h2),
+          issue: () => null,
+        ),
+        dark: true,
+      );
+      await tester.tap(find.text('高级选项'));
+      await tester.pumpAndSettle();
+      await _capture(tester, 'cf-screen-h2-dark');
+      await tester.tap(find.text('开始测速'));
+      await tester.pumpAndSettle();
+      expect(api.request['protocols'], ['h2']);
+      expect(api.request['enableH3Probe'], false);
       final plan = (
         name: _plan.name,
         plan: _plan.plan,
@@ -333,17 +473,20 @@ void main() {
         ),
       );
       Future<void> tap(String text) async {
+        await tester.ensureVisible(find.text(text));
+        await tester.pumpAndSettle();
         await tester.tap(find.text(text));
         await tester.pumpAndSettle();
       }
 
-      await _capture(tester, 'protocol-auto');
+      await _capture(tester, 'cf-manual-390');
+      await tap('高级选项');
       await tap('H3');
       expect(
         find.byKey(const Key('cf_speedtest_download_toggle')),
         findsNothing,
       );
-      await tap('开始扫描');
+      await tap('开始测速');
       expect(api.request['protocols'], ['h3']);
       expect(api.request['enableH3Probe'], true);
       expect(api.request['sni'], 'down.example.org');
@@ -355,13 +498,15 @@ void main() {
       await _capture(tester, 'protocol-h3');
       await tap('复测');
       expect(api.request['candidateIps'], ['192.0.2.3']);
+      await tap('高级选项');
       await tap('H2');
       expect(find.text('192.0.2.3'), findsNothing);
-      await tap('开始扫描');
+      await tap('开始测速');
       expect(api.request['protocols'], ['h2']);
       expect(api.request['sni'], 'edge.example.org');
+      await tap('高级选项');
       await tap('自动');
-      await tap('开始扫描');
+      await tap('开始测速');
       expect(api.request.containsKey('protocols'), isFalse);
       expect(api.request['enableDownload'], isTrue);
       await _show(
@@ -381,9 +526,13 @@ void main() {
         width: 1600,
         dark: true,
       );
+      tester.view.physicalSize = const Size(820, 1180);
+      await tester.pumpAndSettle();
+      await _capture(tester, 'cf-manual-820');
+      await tap('高级选项');
       expect(find.text('H3'), findsNothing);
       expect(find.textContaining('订阅仅提供 H2'), findsOneWidget);
-      expect(find.textContaining('默认线路仍为 Direct choice'), findsOneWidget);
+      expect(find.textContaining('当前使用 Direct choice'), findsOneWidget);
       expect(find.byKey(const Key('cf_speedtest_plan')), findsOneWidget);
       expect(find.text('H2'), findsOneWidget);
       await _capture(tester, 'protocol-single');
@@ -449,9 +598,11 @@ void main() {
           tester.getBottomLeft(find.text('Cloudflare 测速')).dy,
         ),
       );
-      await Scrollable.ensureVisible(
-        tester.element(find.byKey(const Key('cf_speedtest_sample_count'))),
-      );
+      await _capture(tester, 'cf-results-390');
+      tester.view.physicalSize = const Size(820, 1180);
+      await tester.pumpAndSettle();
+      await _capture(tester, 'cf-results-820');
+      await tester.tap(find.text('高级选项'));
       await tester.pumpAndSettle();
       await _capture(tester, 'results');
       await tester.ensureVisible(find.text('IPv6'));

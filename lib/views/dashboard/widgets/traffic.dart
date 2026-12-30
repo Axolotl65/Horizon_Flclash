@@ -98,7 +98,14 @@ class _SpeedChart extends StatelessWidget {
 
 /// The upload or the download on its own desktop card.
 class SpeedCard extends ConsumerWidget {
-  const SpeedCard({super.key, required this.direction});
+  const SpeedCard({
+    super.key,
+    required this.direction,
+    this.small = false,
+    this.hidePeak = false,
+  });
+
+  final bool small, hidePeak;
 
   final TrafficDirection direction;
 
@@ -107,7 +114,9 @@ class SpeedCard extends ConsumerWidget {
     final density = DashboardDensityScope.of(context);
     final compact = density.isCompact;
     final scale = DashboardDensityScope.scaleOf(context);
-    final padding = dashboardCardPadding(density);
+    final padding = small
+        ? const EdgeInsets.symmetric(horizontal: 14, vertical: 10)
+        : dashboardCardPadding(density);
     final appLocalizations = context.appLocalizations;
     final traffics = ref.watch(trafficsProvider);
     final total = ref.watch(
@@ -129,7 +138,11 @@ class SpeedCard extends ConsumerWidget {
             left: -_chartBleed,
             right: -_chartBleed,
             bottom: -_chartBleed,
-            height: compact ? 62 : 88,
+            height: small
+                ? 40
+                : compact
+                ? 62
+                : 88,
             child: RepaintBoundary(
               child: _SpeedChart(direction: direction, traffics: traffics),
             ),
@@ -154,35 +167,49 @@ class SpeedCard extends ConsumerWidget {
                         maxLines: 1,
                         style: DashboardText.cardTitle(context),
                       ),
-                      Expanded(
-                        child: Text(
-                          appLocalizations.trafficPeak(
-                            '${dashboardTraffic(peak)}/s',
+                      if (!small && !hidePeak)
+                        Expanded(
+                          child: Text(
+                            appLocalizations.trafficPeak(
+                              '${dashboardTraffic(peak)}/s',
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.end,
+                            style: DashboardText.label(context),
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.end,
-                          style: DashboardText.label(context),
                         ),
-                      ),
                     ],
                   ),
                 ),
-                SizedBox(height: compact ? 6 : 10),
-                _Figure(
-                  show: speed,
-                  unit: _speedUnit(speed),
-                  style: compact
-                      ? AppTextStyle.largeTitle
-                      : AppTextStyle.display,
-                  unitStyle: AppTextStyle.subheadline,
+                SizedBox(
+                  height: small
+                      ? 3
+                      : compact
+                      ? 6
+                      : 10,
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  appLocalizations.trafficTotal(dashboardTraffic(total)),
-                  maxLines: 1,
-                  style: DashboardText.label(context),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: _Figure(
+                    show: speed,
+                    unit: _speedUnit(speed),
+                    style: small
+                        ? AppTextStyle.title2
+                        : compact
+                        ? AppTextStyle.largeTitle
+                        : AppTextStyle.display,
+                    unitStyle: AppTextStyle.subheadline,
+                  ),
                 ),
+                if (!small) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    appLocalizations.trafficTotal(dashboardTraffic(total)),
+                    maxLines: 1,
+                    style: DashboardText.label(context),
+                  ),
+                ],
               ],
             ),
           ),

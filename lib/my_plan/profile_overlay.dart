@@ -147,11 +147,18 @@ Future<MyPlanSetupContext> readMyPlanSetupContext(
     profileId,
     url: profileUrl,
   );
+  final optimizer = ports.optimizerFor(device);
+  final allowTransport =
+      device != null &&
+      ref.read(currentProfileIdProvider) == profileId &&
+      ref.read(horizonAdvancedProvider);
   return MyPlanSetupContext(
     ports: device == null
         ? ports
         : ports.copyWith(
-            cfOptimizerSettings: ports.optimizerFor(device),
+            cfOptimizerSettings: allowTransport
+                ? optimizer
+                : optimizer.copyWith(transport: CfTransport.preferH3),
             nodeIpVersionOverrides: ports.nodeVersionsFor(device),
             localRouting: ports.localRouting.withActiveProfile(
               null,
@@ -194,6 +201,8 @@ List<String> applyMyPlanOverlayToRawConfig({
   required String? defaultExitTarget,
   required String Function(String name, String url) resolveRuleProviderPath,
 }) {
+  // This private merge instruction may only originate in local settings.
+  rawConfig.remove(cfTransportOverrideKey);
   if (safeMode ||
       overlay == null ||
       (!overlay.managed &&
@@ -222,6 +231,9 @@ List<String> applyMyPlanOverlayToRawConfig({
       profileId: id,
       effectiveCfMode: overlay.cfPolicyMode,
       cfSettings: myPlanPorts.cfOptimizerSettings,
+      transport: overlay.managed && myPlanPorts.deviceOptimizers.containsKey(id)
+          ? myPlanPorts.cfOptimizerSettings.transport
+          : CfTransport.preferH3,
       ipv6MasterEnabled: overlay.ipv6MasterEnabled,
     );
   }
