@@ -224,6 +224,139 @@ class _RouteScenesState extends ConsumerState<_RouteScenes> {
   }
 }
 
+class _DestinationMap extends StatelessWidget {
+  const _DestinationMap({
+    required this.scene,
+    required this.options,
+    required this.saving,
+  });
+
+  final String scene;
+  final List<(String, String, bool, VoidCallback)> options;
+  final bool saving;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = context.colorScheme;
+    return Padding(
+      key: const Key('route_destinations'),
+      padding: const EdgeInsets.fromLTRB(6, 16, 6, 0),
+      child: Column(
+        children: [
+          Text(scene, style: AppTextStyle.headline.of(context)),
+          SizedBox(
+            height: 34,
+            width: double.infinity,
+            child: CustomPaint(
+              painter: _BranchLines(
+                options.length,
+                options.indexWhere((item) => item.$3),
+                cs.primary,
+                cs.outlineVariant,
+              ),
+            ),
+          ),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (id, label, selected, action) in options)
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: PressSurface(
+                        key: Key(id),
+                        selected: selected,
+                        shape: _routeShape,
+                        side: BorderSide(
+                          color: selected ? cs.primary : cs.outlineVariant,
+                        ),
+                        fill: selected
+                            ? cs.primary
+                            : SurfaceLevel.card.colorOf(cs),
+                        minimum: const BoxConstraints(minHeight: 50),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 8,
+                        ),
+                        onPressed: saving ? null : action,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          spacing: 4,
+                          children: [
+                            if (selected)
+                              GlyphIcon(
+                                AppGlyphs.check,
+                                size: 14,
+                                color: cs.onPrimary,
+                              ),
+                            Flexible(
+                              child: Text(
+                                label,
+                                textAlign: TextAlign.center,
+                                style: AppTextStyle.subheadline
+                                    .of(context, emphasized: selected)
+                                    .copyWith(
+                                      color: selected
+                                          ? cs.onPrimary
+                                          : cs.onSurface,
+                                    ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BranchLines extends CustomPainter {
+  const _BranchLines(this.count, this.selected, this.active, this.inactive);
+
+  final int count, selected;
+  final Color active, inactive;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.width / 2;
+    final pen = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    void branch(int index, Color color, double stroke) {
+      final x = size.width * (index + .5) / count;
+      final line = Path()
+        ..moveTo(center, 5)
+        ..cubicTo(center, 24, x, 9, x, size.height);
+      canvas.drawPath(
+        line,
+        pen
+          ..color = color
+          ..strokeWidth = stroke,
+      );
+    }
+
+    for (var i = 0; i < count; i++) {
+      if (i != selected) branch(i, inactive, 1.5);
+    }
+    if (selected >= 0) branch(selected, active, 2.2);
+  }
+
+  @override
+  bool shouldRepaint(_BranchLines old) =>
+      old.selected != selected ||
+      old.count != count ||
+      old.active != active ||
+      old.inactive != inactive;
+}
+
 class _RouteDots extends CustomPainter {
   const _RouteDots(this.color);
   final Color color;

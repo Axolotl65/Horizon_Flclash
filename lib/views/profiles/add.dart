@@ -124,9 +124,12 @@ class AddProfileMenu extends ConsumerWidget {
             PopupMenuItem(
               glyph: AppGlyphs.link,
               label: Localizations.localeOf(context).languageCode == 'zh'
-                  ? '连接订阅服务'
-                  : 'Connect subscription service',
-              onPressed: () => openSubscriptionService(context, ref),
+                  ? '连接 Horizon'
+                  : 'Connect Horizon',
+              onPressed: () => BaseNavigator.push(
+                context,
+                const SubscriptionGuide(reopened: true),
+              ),
             ),
           PopupMenuItem(
             glyph: AppGlyphs.qrCode,

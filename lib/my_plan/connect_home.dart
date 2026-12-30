@@ -121,36 +121,57 @@ class SubscriptionGuide extends ConsumerWidget {
                     ),
                     const SizedBox(height: 16),
                     Text(
-                      zh ? '添加订阅' : 'Add subscription',
+                      zh ? '连接 Horizon' : 'Connect Horizon',
                       textAlign: TextAlign.center,
                       style: AppTextStyle.title2.of(context, emphasized: true),
                     ),
                     const SizedBox(height: 12),
                     Text(
                       zh
-                          ? '在订阅服务网页选择「连接 FlClash」，按提示在这里输入六位配对码。'
-                          : 'Select Connect FlClash on the service website and enter the six-digit code here if prompted.',
+                          ? '登录网页后选择「连接 FlClash」，再打开应用，按提示输入六位配对码。'
+                          : 'Sign in on the service website, select Connect FlClash, then open the app and enter the six-digit code shown on the website.',
                       textAlign: TextAlign.center,
                     ),
                     const SizedBox(height: 24),
                     FilledButton(
-                      onPressed: () => scanSubscription(context, ref),
-                      child: Text(zh ? '扫码添加' : 'Scan QR code'),
+                      onPressed: () => openSubscriptionService(context, ref),
+                      child: Text(zh ? '打开登录网页' : 'Open sign-in website'),
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      zh
+                          ? '不知道服务地址？请向管理员获取登录网页。'
+                          : 'Ask your administrator for the sign-in website if you do not know its address.',
+                      textAlign: TextAlign.center,
+                      style: AppTextStyle.footnote.of(context).toLighter,
                     ),
                     const SizedBox(height: 16),
                     generateSection(
                       atTop: true,
                       items: [
                         ListItem(
+                          leading: const GlyphIcon(AppGlyphs.qrCode),
+                          title: Text(zh ? '扫码添加' : 'Scan QR code'),
+                          onTap: () => scanSubscription(context, ref),
+                        ),
+                        ListItem(
                           leading: const GlyphIcon(AppGlyphs.paste),
-                          title: Text(zh ? '从剪贴板添加' : 'Paste from clipboard'),
+                          title: Text(
+                            zh ? '粘贴订阅链接' : 'Paste subscription link',
+                          ),
                           onTap: () => _paste(context, ref),
                         ),
                         ListItem(
                           leading: const GlyphIcon(AppGlyphs.keyboard),
-                          title: Text(zh ? '手动输入' : 'Enter manually'),
+                          title: Text(
+                            zh ? '旧版浏览器授权' : 'Legacy browser authorization',
+                          ),
                           trailing: const GlyphIcon(AppGlyphs.chevronForward),
-                          onTap: () => openSubscriptionService(context, ref),
+                          onTap: () => openSubscriptionService(
+                            context,
+                            ref,
+                            legacy: true,
+                          ),
                         ),
                       ],
                     ),

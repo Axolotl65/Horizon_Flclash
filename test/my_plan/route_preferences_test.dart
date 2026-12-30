@@ -63,7 +63,7 @@ class _DashboardIp extends OutboundIpProbe {
 
 const profile = Profile(
   id: 1,
-  label: 'Horizon',
+  label: 'Horizon · panel.example.test',
   url: 'https://panel.example.test/api/v1/connect/profiles/test/mihomo',
   type: ProfileType.url,
   autoUpdateDuration: Duration.zero,
@@ -322,7 +322,10 @@ void main() {
       expect(find.byType(DashboardView), findsOneWidget);
       await mount();
       expect(find.text('扫码添加'), findsOneWidget);
+      expect(find.text('打开登录网页'), findsOneWidget);
       await capture(tester, 'guide-390');
+      await tester.ensureVisible(find.text('使用经典版 FlClash'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('使用经典版 FlClash'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
@@ -357,6 +360,12 @@ void main() {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(390, 844);
       addTearDown(tester.view.reset);
+      final uncertain = profile.copyWith(
+        id: 3,
+        label: '旧订阅',
+        url: 'https://panel.example.test/sub/example',
+      );
+      final profiles = [other, profile, uncertain];
       final store = MyPlanProfileIntegrityStore();
       MyPlanProfileBaseline baseline(String mode) => MyPlanProfileBaseline(
         devicePlan: (name: '工作', mode: mode, source: 'device'),
@@ -504,7 +513,7 @@ void main() {
               asn: 64500,
             ),
           ),
-          profilesProvider.overrideWith(() => TestProfiles([other, profile])),
+          profilesProvider.overrideWith(() => TestProfiles(profiles)),
           currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
           myPlanProfileIntegrityStoreProvider.overrideWithValue(store),
           myPlanProfileBytesReaderProvider.overrideWithValue((_) async => null),
@@ -681,6 +690,13 @@ void main() {
       container.read(currentProfileIdProvider.notifier).value = profile.id;
       await tester.pump();
       expect(find.byType(ManagedSubscriptionCard), findsOneWidget);
+      await render(const ProfilesView());
+      expect(find.text('其他配置'), findsOneWidget);
+      expect(find.text('panel.example.test'), findsOneWidget);
+      expect(find.text('来源待核实'), findsOneWidget);
+      expect(find.text('Local'), findsOneWidget);
+      await capture(tester, 'profiles-signed-in');
+      await render(const ConnectHome());
       container.read(myPlanSessionProvider.notifier).signOut();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
@@ -690,19 +706,21 @@ void main() {
       await capture(tester, 'restricted-390');
       await render(const ProfilesView(picker: true));
       expect(find.text('其他配置'), findsOneWidget);
-      expect(container.read(profilesProvider), [other, profile]);
+      expect(container.read(profilesProvider), profiles);
       expect(find.text('未授权的本地副本'), findsOneWidget);
       await capture(tester, 'profiles-390');
       await render(const ProfilesView());
       await tester.tap(find.byTooltip('添加配置'));
       await tester.pumpAndSettle();
-      expect(find.text('连接订阅服务'), findsOneWidget);
+      expect(find.text('连接 Horizon'), findsOneWidget);
       expect(find.text('文件'), findsOneWidget);
       expect(find.text('链接'), findsOneWidget);
-      await tester.tap(find.text('连接订阅服务'));
+      await tester.tap(find.text('连接 Horizon'));
       await tester.pumpAndSettle();
-      expect(find.text('订阅服务地址'), findsOneWidget);
-      expect(container.read(profilesProvider), [other, profile]);
+      await tester.tap(find.text('打开登录网页'));
+      await tester.pumpAndSettle();
+      expect(find.text('Horizon 服务地址'), findsOneWidget);
+      expect(container.read(profilesProvider), profiles);
     },
   );
 
@@ -1146,6 +1164,109 @@ x-horizon-routes:
       await capture(tester, 'comparison-list-390');
     },
   );
+
+  testWidgets('managed ad choices share a draft and honor the policy lock', (
+    tester,
+  ) async {
+    final draft = RouteDraft()..scene = 'AdBlock';
+    MyPlanRoutingTree? saved;
+    Future<void> render({bool editable = true, int? version = 7}) async {
+      await tester.pumpWidget(
+        TestApp(
+          wrapInProviderScope: true,
+          locale: const Locale('zh', 'CN'),
+          theme: ThemeData(
+            fontFamily: fontPath.isEmpty ? null : 'Preview',
+            colorScheme: seededColorScheme(
+              seedColor: const Color(0xff007aff),
+              brightness: Brightness.light,
+            ),
+          ),
+          child: RepaintBoundary(
+            key: boundary,
+            child: Scaffold(
+              title: 'Horizon',
+              body: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 80, 16, 16),
+                children: [
+                  MyPlanRoutingTreeSection(
+                    tree: MyPlanRoutingTree(
+                      devicePlanVersion: version,
+                      nodeOptions: tree.nodeOptions,
+                      preferences: editable
+                          ? tree.preferences
+                          : RoutePreferences({
+                              ...tree.preferences!.json,
+                              'candidates': {
+                                'AdBlock': {'editable': false, 'actions': []},
+                              },
+                            }),
+                    ),
+                    draft: draft,
+                    nodes: const [],
+                    isAdvancedMode: true,
+                    onOpenWeb: () {},
+                    onSaveTree: (next) async {
+                      saved = next;
+                      return true;
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await render();
+    expect(find.byKey(const Key('part_entry')), findsNothing);
+    expect(find.byKey(const Key('route_destinations')), findsOneWidget);
+    await capture(tester, 'managed-ads-map');
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    await tester.pumpAndSettle();
+    await capture(tester, 'managed-ads-phone');
+    await tester.tap(find.byKey(const Key('direct')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('列表'));
+    await tester.pumpAndSettle();
+    expect(draft.edits['AdBlock'], {'action': 'direct'});
+    await capture(tester, 'managed-ads');
+    await tester.tap(find.byKey(const Key('routing_save')));
+    await tester.pumpAndSettle();
+    expect(saved?.preferencePatch?['changes'], [
+      {
+        'scene': 'AdBlock',
+        'set': {'action': 'direct'},
+      },
+    ]);
+    await tester.tap(find.byKey(const Key('reject')));
+    await tester.pumpAndSettle();
+    expect(draft.edits['AdBlock'], {'action': 'reject'});
+    draft.clear();
+    draft.scene = 'Media';
+    tester.view.physicalSize = const Size(1000, 760);
+    await render();
+    await tester.tap(find.text('导图'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('route_proxy')), findsOneWidget);
+    await capture(tester, 'managed-media-map');
+    await tester.tap(find.byKey(const Key('reject')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('part_entry')), findsNothing);
+    await tester.tap(find.byKey(const Key('route_proxy')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('part_entry')), findsOneWidget);
+    draft.clear();
+    draft.scene = 'AdBlock';
+    await render(editable: false);
+    expect(find.byKey(const Key('direct')), findsNothing);
+    await render(version: null);
+    expect(find.byKey(const Key('reject')), findsNothing);
+  });
 
   testWidgets(
     'managed device saves its current profile and fences a version change',

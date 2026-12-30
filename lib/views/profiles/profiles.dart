@@ -27,6 +27,15 @@ double get _profileItemHeight {
   );
 }
 
+String _displayProfileTitle(Profile profile, HorizonOwnership ownership) {
+  if (ownership != HorizonOwnership.current) return profile.realLabel;
+  final host = Uri.tryParse(profile.url)?.host;
+  if (host != null && host.isNotEmpty && profile.label == 'Horizon · $host') {
+    return host;
+  }
+  return profile.realLabel;
+}
+
 class ProfilesView extends ConsumerStatefulWidget {
   const ProfilesView({super.key, this.picker = false});
 
@@ -214,12 +223,14 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
   Iterable<(String, List<Profile>)> get _groups sync* {
     final groups = <String, List<Profile>>{
       'Horizon': [],
+      '来源待核实': [],
       '其他配置': [],
       '未授权的本地副本': [],
     };
     for (final profile in widget.profiles) {
       final group = switch (widget.managed[profile.id]) {
         HorizonOwnership.current => 'Horizon',
+        HorizonOwnership.unverified => '来源待核实',
         HorizonOwnership.bound => '未授权的本地副本',
         _ => '其他配置',
       };
@@ -634,13 +645,13 @@ class ProfileItem extends ConsumerWidget {
             ],
           ),
           title: ChipTitle(
-            title: profile.realLabel,
+            title: _displayProfileTitle(profile, ownership),
             expire: subscriptionInfo?.expireDate,
             style: AppTextStyle.headline.of(context),
           ),
           subtitle: Text(
             switch (ownership) {
-              HorizonOwnership.unverified => '来源待核实',
+              HorizonOwnership.unverified => '请从网页连接以确认账号',
               HorizonOwnership.bound => '已停止同步 · 请从网页重新授权',
               _ => _subtitle(context),
             },

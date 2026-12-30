@@ -602,6 +602,10 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
               () => source('favorite', ob.id),
             ),
     ],
+    ...terminalOptions,
+  ];
+
+  List<(String, String, bool, VoidCallback)> get terminalOptions => [
     if (prefs.allowsAction(scene, 'direct'))
       (
         'direct',
@@ -985,7 +989,7 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
     );
   }
 
-  Widget pathDiagram(double width) {
+  Widget pathDiagram(double width, {_DestinationMap? branches}) {
     final cs = context.colorScheme;
     final small = width < 550;
     final large = width >= 800;
@@ -1097,10 +1101,18 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  ?branches,
+                  if (branches != null)
+                    Align(
+                      alignment: Alignment(1 / branches.options.length - 1, 0),
+                      child: Container(width: 2, height: 18, color: cs.primary),
+                    ),
                   Padding(
                     padding: EdgeInsets.fromLTRB(
                       inset,
-                      small
+                      branches != null
+                          ? 0
+                          : small
                           ? 15
                           : large
                           ? 26
@@ -1168,7 +1180,32 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
 
   Widget managedView(double width) {
     final wide = width >= 680;
+    final actions = !widget.readOnly && prefs.editable(scene)
+        ? terminalOptions
+        : const <(String, String, bool, VoidCallback)>[];
     final zh = myPlanRoutingStrings(context).isZh;
+    final branches = widget.list || actions.isEmpty
+        ? null
+        : _DestinationMap(
+            scene: title(scene),
+            saving: saving,
+            options: [
+              if (canProxy)
+                (
+                  'route_proxy',
+                  terminal ? '跟随默认' : '代理线路',
+                  !terminal,
+                  () {
+                    if (terminal) {
+                      source('default');
+                    } else {
+                      setState(() => draft.expanded = 'exit');
+                    }
+                  },
+                ),
+              ...actions,
+            ],
+          );
     final nav = _ManagedScenes(
       wide: wide,
       selected: scene,
@@ -1185,7 +1222,7 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
         if (!wide) nav,
         Row(
           children: [
-            if (wide)
+            if (wide && branches == null)
               Expanded(
                 child: Text(
                   title(scene),
@@ -1198,7 +1235,14 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
               icon: const GlyphIcon(AppGlyphs.search, size: 17),
               onPressed: chooseScene,
             ),
-            if (!wide) const Spacer(),
+            if (!wide || branches != null) const Spacer(),
+            if (actions.isNotEmpty &&
+                (intent['action'] == 'direct' || intent['action'] == 'reject'))
+              TextButton(
+                key: const Key('route_reset'),
+                onPressed: saving ? null : () => change({}),
+                child: const Text('恢复推荐'),
+              ),
             TextButton.icon(
               key: const Key('routing_open_web'),
               icon: const GlyphIcon(AppGlyphs.openExternal, size: 15),
@@ -1212,12 +1256,53 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
         ),
         if (!widget.readOnly) ...draftActions(),
         const SizedBox(height: 16),
-        if (terminal) Text(summary(scene)),
-        if (!terminal || !readOnly)
-          if (widget.list)
-            listParts()
-          else
-            LayoutBuilder(builder: (_, box) => pathDiagram(box.maxWidth)),
+        if (branches != null && terminal)
+          ClipRRect(
+            borderRadius: BorderRadius.circular(19),
+            child: ColoredBox(
+              color: SurfaceLevel.card
+                  .colorOf(context.colorScheme)
+                  .withValues(alpha: .65),
+              child: CustomPaint(
+                painter: _RouteDots(
+                  context.colorScheme.primary.withValues(alpha: .16),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 18),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 540),
+                      child: branches,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          )
+        else ...[
+          if (widget.list && actions.isNotEmpty)
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final (id, label, selected, action) in actions)
+                  SizedBox(
+                    width: 130,
+                    child: item(id, label, action, selected: selected),
+                  ),
+              ],
+            )
+          else if (terminal)
+            Text(summary(scene)),
+          if (!terminal || !readOnly)
+            if (widget.list)
+              listParts()
+            else
+              LayoutBuilder(
+                builder: (_, box) =>
+                    pathDiagram(box.maxWidth, branches: branches),
+              ),
+        ],
         if (!terminal && activePart == 'access') ?widget.cfShortcut,
       ],
     );
@@ -1269,7 +1354,12 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
           (edit) =>
               !visible(edit.key) ||
               !prefs.editable(edit.key) ||
-              widget.managed && !prefs.allowsAction(edit.key, 'custom') ||
+              widget.managed &&
+                  edit.value.isNotEmpty &&
+                  !prefs.allowsAction(
+                    edit.key,
+                    edit.value['action'] ?? 'custom',
+                  ) ||
               prefs.deniedNode(edit.key, edit.value) != null,
         )
         .firstOrNull;

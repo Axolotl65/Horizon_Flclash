@@ -879,8 +879,8 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
                     ),
                     subtitle: Text(
                       myPlanRoutingStrings(context).isZh
-                          ? '登录网页首页，点击「打开 FlClash」。也可点此手动输入服务地址。'
-                          : 'Sign in on the website and select Open FlClash, or tap here to enter the address.',
+                          ? '登录后选择「连接 FlClash」，按提示输入六位配对码。'
+                          : 'Sign in, select Connect FlClash and enter the six-digit code if prompted.',
                     ),
                     trailing: const GlyphIcon(AppGlyphs.chevronForward),
                     onTap: () => openSubscriptionService(context, ref),

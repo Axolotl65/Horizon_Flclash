@@ -8,6 +8,7 @@ import 'package:fl_clash/common/window.dart';
 import 'package:fl_clash/ui/ui.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'cf_optimizer.dart';
 import 'connect_access.dart';
@@ -22,26 +23,47 @@ import 'subscription_sync.dart';
 
 Future<void> openSubscriptionService(
   BuildContext context,
-  WidgetRef ref,
-) async {
+  WidgetRef ref, {
+  bool legacy = false,
+}) async {
+  final zh = Localizations.localeOf(context).languageCode == 'zh';
+  ConnectIntent parse(String input) {
+    final host = input.trim().replaceFirst(RegExp(r'/app/?$|/$'), '');
+    return ConnectIntent.manual(host.contains('://') ? host : 'https://$host');
+  }
+
   final origin = await showFloatingDialog<String>(
     context: context,
     child: InputDialog(
-      title: '订阅服务地址',
-      value: 'https://',
+      title: zh ? 'Horizon 服务地址' : 'Horizon service address',
+      value: '',
       keyboardType: TextInputType.url,
       validator: (text) {
         try {
-          ConnectIntent.manual(text ?? '');
+          parse(text ?? '');
           return null;
         } on FormatException {
-          return '请输入 HTTPS 服务地址，不含路径';
+          return zh
+              ? '请输入 HTTPS 服务地址或登录首页网址'
+              : 'Enter the HTTPS service or sign-in URL';
         }
       },
     ),
   );
   if (!context.mounted || origin == null) return;
-  await _connect(ref, ConnectIntent.manual(origin));
+  final intent = parse(origin);
+  if (legacy) return _connect(ref, intent);
+  final opened = await launchUrl(
+    Uri.parse(intent.issuer).replace(path: '/app/'),
+    mode: LaunchMode.externalApplication,
+  );
+  if (!opened && context.mounted) {
+    await dialogs.showAlert(
+      message: TextSpan(
+        text: zh ? '无法打开登录网页' : 'Could not open the sign-in page',
+      ),
+    );
+  }
 }
 
 Future<void> handleSubscriptionLink(
