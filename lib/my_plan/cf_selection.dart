@@ -28,6 +28,54 @@ import 'subscription_sync.dart';
 // did not change. updateLocalIp also publishes null while reading interfaces.
 class _CfNetworkEpoch extends Notifier<int> {
   String? address;
+  bool offline = false;
+  String? _wifiAtLoss;
+  bool _waitingForWifi = false;
+  Completer<void>? _pending;
+  Timer? _deadline, _settle;
+  Future<void>? get pending => _pending?.future;
+
+  void _finish({required bool changed}) {
+    _deadline?.cancel();
+    _settle?.cancel();
+    _settle = null;
+    _wifiAtLoss = null;
+    _waitingForWifi = false;
+    _pending?.complete();
+    _pending = null;
+    if (changed && ref.mounted) state++;
+  }
+
+  // Keep automatic selection and an in-progress apply on strict invalidation.
+  void _checkRecovery() {
+    if (_pending == null) {
+      _pending = Completer<void>();
+      _deadline = Timer(
+        const Duration(seconds: 2),
+        () => _finish(changed: true),
+      );
+    }
+    _settle?.cancel();
+    _settle = null;
+    if (offline || _waitingForWifi || ref.read(localIpProvider) != address) {
+      return;
+    }
+    _settle = Timer(const Duration(milliseconds: 350), () async {
+      final timer = _settle;
+      // The app's address can still be cached when NWPathMonitor recovers.
+      try {
+        final actual = await getLocalIpAddress();
+        if (timer == _settle) _finish(changed: actual != address);
+      } on SocketException {
+        if (timer == _settle) _finish(changed: true);
+      }
+    });
+  }
+
+  bool get _canPause {
+    final session = ref.read(cfSelectionSessionProvider);
+    return session.manual && !session.applying && address?.isNotEmpty == true;
+  }
 
   @override
   int build() {
@@ -39,23 +87,58 @@ class _CfNetworkEpoch extends Notifier<int> {
       return 0;
     }
     cfPathChannel.setMethodCallHandler((call) async {
-      if (call.method == 'changed' && ref.mounted) state++;
+      if (call.method != 'changed' || !ref.mounted) return;
+      offline = call.arguments == 'offline';
+      if (offline && _canPause) {
+        _wifiAtLoss = ref.read(currentSSIDProvider);
+      } else if (call.arguments == 'restoredWifi' &&
+          _pending != null &&
+          _wifiAtLoss?.isNotEmpty == true) {
+        // The same adapter and DHCP address can belong to another Wi-Fi.
+        // A cached SSID is insufficient until the app publishes it again.
+        _waitingForWifi = true;
+      } else if (call.arguments == 'restored' && _pending != null) {
+        _wifiAtLoss = null;
+        _waitingForWifi = false;
+      } else {
+        _finish(changed: true);
+        return;
+      }
+      _checkRecovery();
     });
-    ref.onDispose(() => cfPathChannel.setMethodCallHandler(null));
+    ref.onDispose(() {
+      _finish(changed: false);
+      cfPathChannel.setMethodCallHandler(null);
+    });
     address = ref.read(localIpProvider);
     ref.listen(localIpProvider, (_, next) {
-      if (next == null || next.isEmpty) return;
+      if (next == null || next.isEmpty) {
+        if (_pending != null || (next == '' && _canPause)) _checkRecovery();
+        return;
+      }
       final old = address;
       address = next;
-      if (old != null && old.isNotEmpty && old != next) state++;
+      if (old != null && old.isNotEmpty && old != next) {
+        _finish(changed: true);
+      } else if (_pending != null) {
+        _checkRecovery();
+      }
     });
     // Only use an SSID already supplied by the app. Never request access.
     var ssid = ref.read(currentSSIDProvider);
     ref.listen(currentSSIDProvider, (_, next) {
-      if (next == null || next.isEmpty) return;
-      final old = ssid;
-      ssid = next;
-      if (old != null && old.isNotEmpty && old != next) state++;
+      if (next != null && next.isNotEmpty) {
+        final old = ssid;
+        ssid = next;
+        if (old != null && old.isNotEmpty && old != next) {
+          _finish(changed: true);
+          return;
+        }
+      }
+      if (!offline && _wifiAtLoss != null) {
+        _waitingForWifi = next != _wifiAtLoss;
+        _checkRecovery();
+      }
     });
     return 0;
   }
@@ -160,9 +243,12 @@ CfManualRound cfManualRound(
   return (
     epoch: epoch,
     history: history,
+    pending: () => container.read(cfNetworkEpochProvider.notifier).pending,
     issue: () {
       if (issue() case final message?) return message;
       if (container.read(cfNetworkEpochProvider) != epoch) return '网络已变化，请重新测速';
+      final network = container.read(cfNetworkEpochProvider.notifier);
+      if (network.offline || network.pending != null) return '网络尚未恢复，请联网后重测';
       if (container.read(cfCandidateHistoryProvider) != history) {
         return '账号或订阅已切换，请重新打开优选';
       }
@@ -178,14 +264,13 @@ Future<void> openCfOptimizer(
   required List<String> customCidrs,
   bool quick = false,
 }) async {
-  final work = ProviderScope.containerOf(
-    context,
-    listen: false,
-  ).read(cfSelectionSessionProvider);
+  final container = ProviderScope.containerOf(context, listen: false);
+  final work = container.read(cfSelectionSessionProvider);
   if (work.manual || work.applying) {
     dialogs.showBanner('正在处理地址选择，请稍后再试');
     return;
   }
+  final network = container.read(cfNetworkEpochProvider.notifier);
   work.manual = true;
   try {
     await _showCfOptimizer(
@@ -196,6 +281,8 @@ Future<void> openCfOptimizer(
       quick: quick,
     );
   } finally {
+    // Closing the sheet must not release automatic work into an uncertain path.
+    if (network.pending case final wait?) await wait;
     work.manual = false;
   }
 }
@@ -356,6 +443,7 @@ Future<void> _showCfOptimizer(
         advanced: advanced,
         independentAuto: work.independent.contains(key),
         beginProbe: beginProbe,
+        pending: () => round.pending(),
         currentPreference: () => previous,
         customCidrs: customCidrs,
         issue: selectionIssue,

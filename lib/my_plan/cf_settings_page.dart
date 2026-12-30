@@ -196,6 +196,7 @@ class _MyPlanCfSettingsPageState extends State<MyPlanCfSettingsPage> {
           return round?.history ?? widget.history;
         },
         issue: () => (round?.issue ?? widget.issue)(),
+        pending: () => round?.pending(),
       ),
     );
     if (picked == null || !mounted) return;

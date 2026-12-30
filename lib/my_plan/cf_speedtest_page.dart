@@ -42,6 +42,7 @@ class MyPlanCfSpeedtestPage extends StatefulWidget {
   final bool ipv6MasterEnabled;
   final CfCandidateHistory? history;
   final CfCandidateHistory? Function()? beginProbe;
+  final Future<void>? Function()? pending;
   final List<String> customCidrs;
   final String? Function() issue;
   final MyPlanCfTwoStageProbeRunner? twoStageProbeRunner;
@@ -59,6 +60,7 @@ class MyPlanCfSpeedtestPage extends StatefulWidget {
     required this.issue,
     this.history,
     this.beginProbe,
+    this.pending,
     this.customCidrs = const [],
     this.twoStageProbeRunner,
   });
@@ -368,8 +370,8 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
     });
 
     bool current() => mounted && widget.issue() == null;
+    var results = const <MyPlanCfProbeResult>[];
     try {
-      List<MyPlanCfProbeResult> results;
       if (widget.twoStageProbeRunner != null) {
         results = await widget.twoStageProbeRunner!(
           ipv6: useIpv6,
@@ -389,6 +391,9 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
         );
       } else {
         final rawList = await _sweep(useIpv6);
+        results = rawList.map(CfSpeedtestMeasurement.fromSweep).toList();
+        if (!mounted) return;
+        if (widget.pending?.call() case final wait?) await wait;
         if (!current()) throw const FormatException('测速已停止');
         if (_screen case final screen?) {
           final round = CfObservationRound(screen.plan, DateTime.now());
@@ -406,7 +411,6 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
             );
           }
         }
-        results = rawList.map(CfSpeedtestMeasurement.fromSweep).toList();
       }
       if (!current()) throw const FormatException('测速已停止');
       final seedPlan = _seedPlan;
@@ -427,7 +431,7 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
             (_zh
                 ? '测速中断，请检查网络后重试'
                 : 'Test interrupted. Check your connection and retry.');
-        _results = widget.issue() == null ? _partial.values.toList() : const [];
+        _results = results.isEmpty ? _partial.values.toList() : results;
         _running = false;
         _stage = null;
       });
@@ -439,7 +443,7 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
     if (index < 0 || index >= _results.length) return;
     if (widget.issue() case final message?) {
       setState(() {
-        _clearResults();
+        _finished = false;
         _error = message;
       });
       return;
@@ -455,9 +459,11 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
         ip: currentItem.ip,
       );
       if (!mounted) return;
+      if (widget.pending?.call() case final wait?) await wait;
+      if (!mounted) return;
       if (widget.issue() case final message?) {
         setState(() {
-          _clearResults();
+          _finished = false;
           _error = message;
         });
         return;
@@ -814,9 +820,11 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
               ],
               if (_results.isNotEmpty) ...[
                 generateSection(
-                  title: (_zh
-                      ? '为「${_profile.name}」固定地址'
-                      : 'Pin an address for "${cfProfileLabel(_profile, false)}"'),
+                  title: !_finished
+                      ? (_zh ? '已测结果，仅供参考' : 'Partial results • View only')
+                      : (_zh
+                            ? '为「${_profile.name}」固定地址'
+                            : 'Pin an address for "${cfProfileLabel(_profile, false)}"'),
                   items: [
                     for (var i = 0; i < _results.length; i++)
                       Builder(
@@ -826,13 +834,14 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
                           return ListItem(
                             key: Key('cf_speedtest_result_${item.ip}'),
                             onTap:
-                                !_running &&
+                                _finished &&
+                                    !_running &&
                                     _retestingIp == null &&
                                     item.reachable
                                 ? () {
                                     if (widget.issue() case final message?) {
                                       setState(() {
-                                        _clearResults();
+                                        _finished = false;
                                         _error = message;
                                       });
                                       return;
@@ -875,7 +884,8 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
                                 ? Text(
                                     item.error ?? (_zh ? '不可达' : 'Unreachable'),
                                   )
-                                : widget.twoStageProbeRunner != null
+                                : !_finished ||
+                                      widget.twoStageProbeRunner != null
                                 ? null
                                 : TextButton(
                                     key: Key('cf_speedtest_retest_${item.ip}'),

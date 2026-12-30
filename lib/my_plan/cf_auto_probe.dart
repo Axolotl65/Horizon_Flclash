@@ -5,6 +5,7 @@ import 'cf_optimizer.dart';
 
 typedef CfManualRound = ({
   int epoch,
+  Future<void>? Function() pending,
   CfCandidateHistory history,
   String? Function() issue,
 });
@@ -364,11 +365,14 @@ Future<QualityDrivenCfResult> runQualityDrivenCfSelection({
   );
 }
 
-MyPlanCfProbeFn cfTargetProbe(Set<CfTarget> targets, bool Function() current) {
+MyPlanCfProbeFn cfTargetProbe(
+  Set<CfTarget> targets,
+  Future<bool> Function() current,
+) {
   return (ip, cidr, _, timeout) async {
     MyPlanCfProbeResult? slowest;
     for (final target in targets) {
-      if (!current()) {
+      if (!await current()) {
         throw const FormatException('测速已停止，请重新检测');
       }
       final result = await defaultCloudflareHttpsProbe(

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:fl_clash/common/network.dart';
 import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/enum/enum.dart';
@@ -30,6 +31,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../helpers/app_paths.dart';
 import '../helpers/test_app.dart';
 import '../helpers/test_profiles.dart';
+
+class _Interface extends Mock implements NetworkInterface {}
+
+class _Address extends Mock implements InterfaceAddress {}
 
 class _Core extends Mock implements CoreHandlerInterface {}
 
@@ -219,6 +224,99 @@ void main() {
     expect(container.read(cfNetworkEpochProvider), initial);
     wifi.value = 'second';
     expect(container.read(cfNetworkEpochProvider), initial + 1);
+  });
+
+  testWidgets('manual recovery verifies the uplink and expires a long outage', (
+    tester,
+  ) async {
+    if (!Platform.isMacOS) return;
+    final container = ProviderContainer(
+      overrides: [
+        localIpProvider.overrideWithBuild((_, _) => '192.0.2.1'),
+        cfCandidateHistoryProvider.overrideWithValue(CfCandidateHistory()),
+      ],
+    );
+    addTearDown(container.dispose);
+    final previous = listNetworkInterfaces;
+    addTearDown(() => listNetworkInterfaces = previous);
+    final interface = _Interface();
+    final address = _Address();
+    when(() => interface.addresses).thenReturn([address]);
+    when(() => address.address).thenReturn('192.0.2.1');
+    listNetworkInterfaces = ({bool includeLoopback = false}) async => [
+      interface,
+    ];
+    Future<void> event(String kind) async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'fl_clash/cf_path',
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('changed', kind),
+        ),
+        (_) {},
+      );
+    }
+
+    final session = container.read(cfSelectionSessionProvider)..manual = true;
+    final before = container.read(cfNetworkEpochProvider);
+    final network = container.read(cfNetworkEpochProvider.notifier);
+    final ip = container.read(localIpProvider.notifier);
+    final round = cfManualRound(container, () => null);
+    await event('offline');
+    ip.value = '';
+    await event('restored');
+    ip.value = '192.0.2.1';
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(round.pending(), isNotNull);
+    expect(round.issue(), isNotNull);
+    expect(cfManualRound(container, () => null).issue(), isNotNull);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(round.issue(), isNull);
+    expect(network.pending, isNull);
+    expect(container.read(cfNetworkEpochProvider), before);
+    // Re-reading only the address needs no Wi-Fi permission.
+    ip.value = '';
+    ip.value = '192.0.2.1';
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(network.pending, isNull);
+    expect(container.read(cfNetworkEpochProvider), before);
+    final wifi = container.read(currentSSIDProvider.notifier);
+    await event('offline');
+    await event('restoredWifi');
+    expect(network.pending, isNull);
+    expect(container.read(cfNetworkEpochProvider), before + 1);
+    expect(round.issue(), isNotNull);
+    expect(cfManualRound(container, () => null).issue(), isNull);
+    wifi.value = 'first';
+    await event('offline');
+    await event('restoredWifi');
+    await tester.pump(const Duration(seconds: 2));
+    expect(container.read(cfNetworkEpochProvider), before + 2);
+    await event('offline');
+    wifi.value = null;
+    await event('restoredWifi');
+    expect(network.pending, isNotNull);
+    wifi.value = 'first';
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(network.pending, isNull);
+    expect(container.read(cfNetworkEpochProvider), before + 2);
+    await event('offline');
+    await event('switched');
+    expect(network.pending, isNull);
+    expect(container.read(cfNetworkEpochProvider), before + 3);
+    await event('offline');
+    await tester.pump(const Duration(seconds: 2));
+    expect(network.pending, isNull);
+    expect(container.read(cfNetworkEpochProvider), before + 4);
+    await event('restored');
+    when(() => address.address).thenReturn('192.0.2.2');
+    await event('offline');
+    await event('restored');
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(container.read(cfNetworkEpochProvider), before + 6);
+    session.manual = false;
+    await event('offline');
+    expect(network.pending, isNull);
+    expect(container.read(cfNetworkEpochProvider), before + 7);
   });
 
   testWidgets('applied refresh keeps eligible edge hints only', (tester) async {

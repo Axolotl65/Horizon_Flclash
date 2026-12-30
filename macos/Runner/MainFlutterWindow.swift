@@ -7,6 +7,7 @@ class MainFlutterWindow: NSWindow {
     private let cfPath = NWPathMonitor()
     private var cfPathEpoch = 0
     private var cfInterfaces: [Int]?
+    private var cfLastUplink: [Int]?
 
     override func awakeFromNib() {
         let flutterViewController = FlutterViewController()
@@ -32,7 +33,11 @@ class MainFlutterWindow: NSWindow {
             guard active != self.cfInterfaces else { return }
             self.cfInterfaces = active
             self.cfPathEpoch += 1
-            if self.cfPathEpoch > 1 { channel.invokeMethod("changed", arguments: nil) }
+            let restored = path.usesInterfaceType(.wifi) ? "restoredWifi" : "restored"
+            let change = active.isEmpty ? "offline" :
+                (active == self.cfLastUplink ? restored : "switched")
+            if !active.isEmpty { self.cfLastUplink = active }
+            if self.cfPathEpoch > 1 { channel.invokeMethod("changed", arguments: change) }
         }
         cfPath.start(queue: .main)
         channel.setMethodCallHandler { [weak self] call, result in

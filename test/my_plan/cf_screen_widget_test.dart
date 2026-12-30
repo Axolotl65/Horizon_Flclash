@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -544,6 +545,44 @@ void main() {
       await _capture(tester, 'protocol-single');
     },
   );
+  testWidgets(
+    'a switch during a sweep leaves view-only results until a fresh test',
+    (tester) async {
+      CoreController.test(_ManualSweep());
+      addTearDown(CoreController.resetInstance);
+      final recovery = Completer<void>();
+      String? issue;
+      await _show(
+        tester,
+        MyPlanCfSpeedtestPage(
+          plans: const [_plan],
+          settings: const CfOptimizerSettings(),
+          issue: () => issue,
+          pending: () => recovery.future,
+        ),
+      );
+      final start = find.byKey(const Key('cf_speedtest_start_btn'));
+      await tester.tap(start);
+      await tester.pump();
+      expect(find.text('192.0.2.3'), findsNothing);
+      issue = '网络已变化，请重新测速';
+      recovery.complete();
+      await tester.pumpAndSettle();
+      expect(find.text(issue), findsOneWidget);
+      expect(find.text('已测结果，仅供参考'), findsOneWidget);
+      expect(
+        find.byKey(const Key('cf_speedtest_retest_192.0.2.3')),
+        findsNothing,
+      );
+      final item = find.byKey(const Key('cf_speedtest_result_192.0.2.3'));
+      expect(tester.widget<ListItem>(item).onTap, isNull);
+      issue = null;
+      await tester.tap(start);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ListItem>(item).onTap, isNotNull);
+    },
+  );
+
   testWidgets(
     'scan separates missing and unknown regions and clears stale results on family switch',
     (tester) async {

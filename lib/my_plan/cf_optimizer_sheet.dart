@@ -55,6 +55,7 @@ class MyPlanCfOptimizerSheet extends StatefulWidget {
   final String? Function() issue;
   final CfCandidateHistory? history;
   final CfCandidateHistory Function()? beginProbe;
+  final Future<void>? Function()? pending;
   final CfPreference? Function()? currentPreference;
   final List<String> customCidrs;
   final MyPlanCfProbeRunner? probeRunner;
@@ -70,6 +71,7 @@ class MyPlanCfOptimizerSheet extends StatefulWidget {
     this.independentAuto = false,
     this.history,
     this.beginProbe,
+    this.pending,
     this.currentPreference,
     this.customCidrs = const [],
     this.probeRunner,
@@ -184,13 +186,18 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
     });
     var results = const <MyPlanCfProbeResult>[];
     var first = true;
-    bool current() => mounted && widget.issue() == null;
+    Future<bool> current() async {
+      if (!mounted) return false;
+      if (widget.pending?.call() case final wait?) await wait;
+      return mounted && widget.issue() == null;
+    }
+
     Future<String?> pick(
       Set<CfTarget> targets,
       String? existing,
       CfProbeDirection direction,
     ) async {
-      if (!current()) throw const FormatException('测速已停止');
+      if (!await current()) throw const FormatException('测速已停止');
       _direction = direction;
       final sni = targets.first.sni;
       // The manual download allowance is shared across both directions.
@@ -217,8 +224,8 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
             current: existing,
             customCidrs: widget.customCidrs,
           ),
-          bandwidthProbeFn: (ip, host, timeout, limit) {
-            if (!current()) throw const FormatException('测速已停止');
+          bandwidthProbeFn: (ip, host, timeout, limit) async {
+            if (!await current()) throw const FormatException('测速已停止');
             return defaultCloudflareBandwidthProbe(ip, host, timeout, limit);
           },
           probeFn: cfTargetProbe(targets, current),
@@ -230,7 +237,7 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
       for (final result in results) {
         _completed[(direction, result.ip)] = result;
       }
-      if (!current()) throw const FormatException('测速已停止');
+      if (!await current()) throw const FormatException('测速已停止');
       history?.remember(widget.plan, direction, _ipv6, results);
       // A responsive edge can still be unusable through the tunnel. The
       // current address is a control in the following proxy comparison.
@@ -252,8 +259,8 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
         independent: _mode == CfMode.auto && _independentAuto,
         pick: pick,
       );
+      if (!await current()) throw const FormatException('测速已停止');
       if (!mounted) return;
-      if (!current()) throw const FormatException('测速已停止');
       if (_mode == CfMode.auto && pair != null) {
         Navigator.of(context).pop<MyPlanCfSelectionResult>((
           mode: CfMode.auto,
