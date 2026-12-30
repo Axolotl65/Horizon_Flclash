@@ -21,6 +21,8 @@ type cfPolicySnapshot struct {
 type cfTransportPolicy struct {
 	mu                  sync.Mutex
 	runtime             *cfRuntime
+	pin                 *xhttpAddress
+	target              *xhttpTarget
 	auto                bool
 	initial             string
 	network, next, last uint64
@@ -36,8 +38,12 @@ func newCFPolicy(auto bool, protocol string) *cfTransportPolicy {
 
 func (p *cfTransportPolicy) lock() {
 	p.mu.Lock()
-	if network := cfNetworkGeneration.Load(); network != p.network {
-		p.network = network
+	var target *xhttpTarget
+	if p.pin != nil {
+		target = p.pin.current.Load()
+	}
+	if network := cfNetworkGeneration.Load(); network != p.network || target != p.target {
+		p.network, p.target = network, target
 		p.reset("")
 	}
 }
@@ -87,9 +93,14 @@ type cfAttempt struct {
 	probe                bool
 }
 
-func (p *cfTransportPolicy) begin(now time.Time) cfAttempt {
+func (p *cfTransportPolicy) begin(now time.Time, target *xhttpTarget) cfAttempt {
 	p.lock()
 	defer p.mu.Unlock()
+	// A late leg of an old session uses a private pool and cannot report
+	// results against the new target.
+	if target != p.target {
+		return cfAttempt{protocol: p.initial}
+	}
 	p.next++
 	a := cfAttempt{generation: p.state.Generation, sequence: p.next, protocol: p.state.Protocol}
 	if !p.probing && !p.state.RetryAt.IsZero() && !now.Before(p.state.RetryAt) {

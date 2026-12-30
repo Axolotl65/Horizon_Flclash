@@ -30,6 +30,8 @@ func main() {
 			count := 1
 			if c[0] == "context.WithCancel(c.ctx)" {
 				count = 4 // XHTTP request and packet writer lifetimes
+			} else if c[0] == "err := c.getTransport()" {
+				count = 3 // one session per stream-one, stream-up and packet-up dial
 			}
 			if strings.Count(source, c[0]) != count {
 				panic(fmt.Sprintf("review core overlay for %s: expected %d occurrences of %q", name, count, c[0]))
@@ -56,11 +58,16 @@ func main() {
 }
 
 type TransportFactory = func(xhttp.DialRawFunc, xhttp.WrapTLSFunc, xhttp.DialQUICFunc, []string, time.Duration) http.RoundTripper
+var XHTTPDialAddress = func(_ context.Context, addr string) string { return addr }
 var CFTransports = func(map[string]any) [2]TransportFactory {
 	return [2]TransportFactory{xhttp.NewTransport, xhttp.NewTransport}
 }
 
 func NewVlessWithMapping(option VlessOption, mapping map[string]any) (*Vless, error) {`},
+		[2]string{"\t\t\t\t\treturn v.dialer.DialContext(ctx, \"tcp\", v.addr)", "\t\t\t\t\treturn v.dialer.DialContext(ctx, \"tcp\", XHTTPDialAddress(ctx, v.addr))"},
+		[2]string{"return v.dialer.DialContext(ctx, \"tcp\", downloadAddr)", "return v.dialer.DialContext(ctx, \"tcp\", XHTTPDialAddress(ctx, downloadAddr))"},
+		[2]string{"common.DialQuic(ctx, v.addr,", "common.DialQuic(ctx, XHTTPDialAddress(ctx, v.addr),"},
+		[2]string{"common.DialQuic(ctx, downloadAddr,", "common.DialQuic(ctx, XHTTPDialAddress(ctx, downloadAddr),"},
 		[2]string{"makeTransport := func() http.RoundTripper {\n\t\t\treturn xhttp.NewTransport(", `factories := CFTransports(mapping)
 		makeTransport := func() http.RoundTripper {
 			return factories[0](`},
@@ -70,12 +77,14 @@ func NewVlessWithMapping(option VlessOption, mapping map[string]any) (*Vless, er
 	// observer into the long-lived requests, never the caller's deadline.
 	patch("Clash.Meta/transport/xhttp/client.go",
 		[2]string{"type Client struct {", "var CFRequestContext = func(parent, _ context.Context) context.Context { return parent }\n\ntype Client struct {"},
-		[2]string{"context.WithCancel(c.ctx)", "context.WithCancel(CFRequestContext(c.ctx, ctx))"})
+		[2]string{"err := c.getTransport()", "err := c.getTransport()\n\tsession := CFRequestContext(c.ctx, ctx)"},
+		[2]string{"context.WithCancel(c.ctx)", "context.WithCancel(session)"})
 	patch("hooks.go",
 		[2]string{"import (", `import (
 	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/transport/xhttp"`},
 		[2]string{"func init() {", `func init() {
+	outbound.XHTTPDialAddress = xhttpDialAddress
 	outbound.CFTransports = cfTransports
 	xhttp.CFRequestContext = cfRequestContext
 	tunnel.TCPDialFinished = recordCFDial

@@ -192,6 +192,14 @@ func (plan cfTrialPlan) withCandidates(p cfCandidateParams, meta map[string]any)
 		len(plan.uploads) > 0 && meta["upload"] != true || len(plan.downloads) > 0 && meta["download"] != true {
 		return plan, errCfTrialPlan
 	}
+	if meta["same_address"] == true {
+		if !slices.Equal(plan.uploads, plan.downloads) || plan.current.up != plan.current.down {
+			return plan, errCfTrialPlan
+		}
+		// Both settings are written by pair.definition, but there is only one
+		// address to screen. Do not cross the leaders of independent lists.
+		plan.split = false
+	}
 	if plan.split {
 		// When both legs can change, a one-leg result is a screening sample only.
 		plan.partial = meta["upload"] == true && meta["download"] == true &&
@@ -304,8 +312,8 @@ func handleCfCandidate(p cfCandidateParams) (cfCandidateCheck, error) {
 }
 
 func cfTrialProxy(m map[string]any, current C.Proxy) (C.Proxy, error) {
-	if runtime.GOOS == "darwin" {
-		return cfMacProxy(m, cfEndpoints(m), current)
+	if targets := cfEndpoints(m); runtime.GOOS == "darwin" && hasCFEndpoint(targets) {
+		return cfMacProxy(m, targets, current)
 	}
 	return adapter.ParseProxy(m, adapter.WithTunnelForAPI(tunnel.Tunnel))
 }
@@ -319,29 +327,33 @@ type cfTrialTarget struct {
 }
 
 type cfTrialSample struct {
-	quicUnavailable                    bool
-	bodyMbps                           float64
-	startedAt                          time.Time
-	uploadTransport, downloadTransport cfTransportEvent
-	pair                               cfTrialPair
-	delay                              time.Duration
-	downloaded, uploaded               int64
-	payloadVerified                    bool
-	downloadVerified                   bool
-	outcome                            string
-	first, gap                         time.Duration
-	err                                error
+	uploadUnavailable, downloadUnavailable bool
+	bodyMbps                               float64
+	startedAt                              time.Time
+	uploadTransport, downloadTransport     cfTransportEvent
+	pair                                   cfTrialPair
+	delay                                  time.Duration
+	downloaded, uploaded                   int64
+	payloadVerified                        bool
+	downloadVerified                       bool
+	outcome                                string
+	first, gap                             time.Duration
+	err                                    error
 }
 
 func (target cfTrialTarget) measureProxy(ctx context.Context, proxy C.Proxy) cfTrialSample {
 	var mu sync.Mutex
 	var up, down cfTransportEvent
-	var unavailable bool
+	var uploadUnavailable, downloadUnavailable bool
 	ctx = withCFTransportTrace(ctx, func(e cfTransportEvent) {
 		mu.Lock()
 		defer mu.Unlock()
 		if e.Status == 0 {
-			unavailable = unavailable || e.Unavailable
+			if e.Download {
+				downloadUnavailable = downloadUnavailable || e.Unavailable
+			} else {
+				uploadUnavailable = uploadUnavailable || e.Unavailable
+			}
 			return
 		}
 		if e.Download {
@@ -353,7 +365,7 @@ func (target cfTrialTarget) measureProxy(ctx context.Context, proxy C.Proxy) cfT
 	sample := target.measure(ctx, cfRouteTransport(ctx, proxy))
 	mu.Lock()
 	sample.uploadTransport, sample.downloadTransport = up, down
-	sample.quicUnavailable = unavailable
+	sample.uploadUnavailable, sample.downloadUnavailable = uploadUnavailable, downloadUnavailable
 	mu.Unlock()
 	return sample
 }

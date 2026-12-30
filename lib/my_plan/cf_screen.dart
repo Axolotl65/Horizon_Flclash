@@ -39,9 +39,9 @@ class CfScreen {
     final downAlpn = separate?.containsKey('alpn') == true
         ? separate!['alpn']
         : proxy['alpn'];
-    final auto = cfAutomaticTransport(proxy, plan);
-    List<String> allowed(Object? alpn) {
-      if (auto) return const ['h3', 'h2'];
+    final auto = cfAutomaticDirections(proxy, plan);
+    List<String> allowed(Object? alpn, bool automaticLeg) {
+      if (automaticLeg) return const ['h3', 'h2'];
       // The XHTTP transport selects QUIC only for an exclusive h3 ALPN.
       if (alpn == null) return const ['h2'];
       if (alpn is! List) return const [];
@@ -57,23 +57,23 @@ class CfScreen {
           plan,
           target,
           origin('upload_origin_region'),
-          allowed(proxy['alpn']),
+          allowed(proxy['alpn'], auto.upload),
           current?.upload,
           false,
-          automaticTransport: auto,
+          automaticTransport: auto.upload,
         ),
-      if (plan.split && plan.download != null)
+      if (plan.separateAddresses && plan.download != null)
         CfScreen(
           plan,
           plan.download!,
           origin('download_origin_region'),
-          allowed(downAlpn),
+          allowed(downAlpn, auto.download),
           current?.download,
           true,
-          automaticTransport: auto,
+          automaticTransport: auto.download,
         ),
     ];
-    if (!auto || automatic) return screens;
+    if (automatic) return screens;
     // A manual action runs one trace protocol on one endpoint.
     return [
       for (final screen in screens)
@@ -85,7 +85,7 @@ class CfScreen {
             [protocol],
             screen.currentIp,
             screen.download,
-            automaticTransport: true,
+            automaticTransport: screen.automaticTransport,
           ),
     ];
   }

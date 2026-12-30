@@ -22,6 +22,7 @@ void main() {
 
   const fullCaps = MyPlanNodeXhttpCapabilities(
     hasReality: true,
+    sameAddress: true,
     hasDirectTls: true,
     hasCf: true,
     canRelayIngress: false,
@@ -74,10 +75,7 @@ void main() {
                 'relay_node_id': 'relay-1',
                 'alpn': 'h3', // forced to h2
               },
-              'downlink': {
-                'kind': 'direct_tls',
-                'alpn': 'h3',
-              },
+              'downlink': {'kind': 'direct_tls', 'alpn': 'h3'},
             },
             'exit_mode': 'direct',
           },
@@ -92,7 +90,10 @@ void main() {
       expect(node.xhttpCapabilities?.canRelayIngress, isFalse);
       expect(node.xhttpCapabilities?.directDomain, 'cdn.example.test');
       expect(node.xhttpCapabilities?.availableRelayUplinks, hasLength(2));
-      expect(node.xhttpCapabilities?.availableRelayUplinks.last.l4Ready, isFalse);
+      expect(
+        node.xhttpCapabilities?.availableRelayUplinks.last.l4Ready,
+        isFalse,
+      );
 
       final profile = tree.outboundProfiles.single;
       expect(profile.protocol, 'auto');
@@ -121,10 +122,7 @@ void main() {
           'relay_node_id': 'relay-1',
           'alpn': 'h2',
         },
-        'downlink': {
-          'kind': 'direct_tls',
-          'alpn': 'h3',
-        },
+        'downlink': {'kind': 'direct_tls', 'alpn': 'h3'},
       });
     });
 
@@ -138,10 +136,7 @@ void main() {
       expect(reality.alpn, 'h2');
       expect(reality.effectiveAlpn, 'h2');
       expect(reality.relayNodeId, isEmpty);
-      expect(reality.toJson(), {
-        'kind': 'direct_reality',
-        'alpn': 'h2',
-      });
+      expect(reality.toJson(), {'kind': 'direct_reality', 'alpn': 'h2'});
 
       const relay = MyPlanXhttpTransportEndpoint(
         kind: 'relay_node',
@@ -366,7 +361,10 @@ void main() {
         onChanged: (v) => latest = v,
       );
 
-      expect(find.byKey(const Key('xhttp_transport_split_toggle')), findsNothing);
+      expect(
+        find.byKey(const Key('xhttp_transport_connections')),
+        findsNothing,
+      );
       await tap(tester, find.byKey(const Key('xhttp_transport_preset')));
       expect(find.text('自动推荐'), findsWidgets);
       expect(find.text('直连'), findsOneWidget);
@@ -396,7 +394,10 @@ void main() {
         onChanged: (v) => latest = v,
       );
 
-      expect(find.byKey(const Key('xhttp_transport_split_toggle')), findsOneWidget);
+      expect(
+        find.byKey(const Key('xhttp_transport_connections')),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('xhttp_transport_channel')), findsOneWidget);
       expect(
         find.byKey(const Key('xhttp_transport_alpn_locked')),
@@ -407,8 +408,8 @@ void main() {
 
       await tap(tester, find.byKey(const Key('xhttp_transport_channel')));
       await tap(tester, find.text('直连 TLS').last);
-      expect(latest?.downlink?.kind, 'direct_tls');
-      expect(latest?.downlink?.alpn, 'auto');
+      expect(latest?.uplink?.kind, 'direct_tls');
+      expect(latest?.uplink?.alpn, 'auto');
       expect(find.byKey(const Key('xhttp_transport_alpn')), findsOneWidget);
       expect(find.text('REALITY 仅支持 H2'), findsNothing);
 
@@ -417,10 +418,10 @@ void main() {
       expect(find.text('HTTP/2'), findsOneWidget);
       expect(find.text('HTTP/3 (QUIC)'), findsOneWidget);
       await tap(tester, find.text('HTTP/3 (QUIC)'));
-      expect(latest?.downlink?.alpn, 'h3');
+      expect(latest?.uplink?.alpn, 'h3');
     });
 
-    testWidgets('advanced split mode lists relays with L4 status and locks H2', (
+    testWidgets('same address uses one endpoint and preserves explicit ALPN', (
       tester,
     ) async {
       MyPlanXhttpTransport? latest;
@@ -428,49 +429,97 @@ void main() {
         tester,
         capabilities: fullCaps,
         advanced: true,
-        initial: MyPlanXhttpTransport.single(kind: 'direct_tls', alpn: 'h3'),
+        initial: MyPlanXhttpTransport.single(kind: 'direct_tls'),
         onChanged: (v) => latest = v,
       );
-
-      await tap(tester, find.byKey(const Key('xhttp_transport_split_toggle')));
-      expect(latest?.split, isTrue);
-      expect(latest?.uplink?.kind, 'relay_node');
-      expect(latest?.uplink?.relayNodeId, 'relay-1');
-      expect(latest?.uplink?.alpn, 'h2');
-      expect(latest?.downlink?.kind, 'direct_tls');
-      expect(latest?.downlink?.alpn, 'h3');
-
+      await tap(tester, find.byKey(const Key('xhttp_transport_connections')));
+      await tap(tester, find.text('同址双连接').last);
+      expect(find.byKey(const Key('xhttp_transport_downlink')), findsNothing);
+      await tap(tester, find.byKey(const Key('xhttp_transport_alpn')));
+      await tap(tester, find.text('HTTP/2').last);
+      final json = latest!.toJson();
+      expect(json, {
+        'preset': 'custom',
+        'split': false,
+        'same_address': true,
+        'uplink': {'kind': 'direct_tls', 'alpn': 'h2'},
+      });
+      expect(MyPlanXhttpTransport.fromJson(json), latest);
+      expect(fullCaps.validateXhttpTransport(latest, zh: true), isNull);
       expect(
-        find.byKey(const Key('xhttp_transport_uplink_alpn_locked')),
-        findsOneWidget,
+        const MyPlanNodeXhttpCapabilities(
+          hasDirectTls: true,
+        ).validateXhttpTransport(latest, zh: true),
+        isNotNull,
       );
-      expect(find.text('中转入口仅支持 H2'), findsOneWidget);
-      expect(
-        find.byKey(const Key('xhttp_transport_downlink_alpn')),
-        findsOneWidget,
-      );
-
-      await tap(tester, find.byKey(const Key('xhttp_transport_uplink')));
-      expect(find.text('HK'), findsWidgets);
-      expect(find.text('SG Relay (L4 未就绪)'), findsOneWidget);
-      expect(find.text('直连 REALITY'), findsOneWidget);
-      expect(find.text('Cloudflare 优选'), findsOneWidget);
-      await tap(tester, find.text('SG Relay (L4 未就绪)'));
-      expect(latest?.uplink?.relayNodeId, 'relay-2');
-      expect(latest?.uplink?.alpn, 'h2');
-
-      await tap(tester, find.byKey(const Key('xhttp_transport_downlink')));
-      expect(find.text('HK'), findsNothing);
+      await tap(tester, find.byKey(const Key('xhttp_transport_channel')));
+      expect(find.text('直连 REALITY'), findsNothing);
       await tap(tester, find.text('Cloudflare 优选').last);
-      expect(latest?.downlink?.kind, 'cf');
-
-      await tap(tester, find.byKey(const Key('xhttp_transport_downlink_alpn')));
-      expect(find.text('自动'), findsOneWidget);
-      expect(find.text('H2'), findsWidgets);
-      expect(find.text('H3'), findsWidgets);
-      await tap(tester, find.text('自动'));
-      expect(latest?.downlink?.alpn, 'auto');
+      expect(latest!.sameAddress, isTrue);
+      await tap(tester, find.byKey(const Key('xhttp_transport_connections')));
+      await tap(tester, find.text('共享连接').last);
+      expect(
+        latest!.toJson().keys,
+        unorderedEquals(['preset', 'split', 'uplink']),
+      );
     });
+
+    testWidgets(
+      'advanced split mode lists relays with L4 status and locks H2',
+      (tester) async {
+        MyPlanXhttpTransport? latest;
+        await pumpSection(
+          tester,
+          capabilities: fullCaps,
+          advanced: true,
+          initial: MyPlanXhttpTransport.single(kind: 'direct_tls', alpn: 'h3'),
+          onChanged: (v) => latest = v,
+        );
+
+        await tap(tester, find.byKey(const Key('xhttp_transport_connections')));
+        await tap(tester, find.text('分别配置').last);
+        expect(latest?.split, isTrue);
+        expect(latest?.uplink?.kind, 'relay_node');
+        expect(latest?.uplink?.relayNodeId, 'relay-1');
+        expect(latest?.uplink?.alpn, 'h2');
+        expect(latest?.downlink?.kind, 'direct_tls');
+        expect(latest?.downlink?.alpn, 'h3');
+
+        expect(
+          find.byKey(const Key('xhttp_transport_uplink_alpn_locked')),
+          findsOneWidget,
+        );
+        expect(find.text('中转入口仅支持 H2'), findsOneWidget);
+        expect(
+          find.byKey(const Key('xhttp_transport_downlink_alpn')),
+          findsOneWidget,
+        );
+
+        await tap(tester, find.byKey(const Key('xhttp_transport_uplink')));
+        expect(find.text('HK'), findsWidgets);
+        expect(find.text('SG Relay (L4 未就绪)'), findsOneWidget);
+        expect(find.text('直连 REALITY'), findsOneWidget);
+        expect(find.text('Cloudflare 优选'), findsOneWidget);
+        await tap(tester, find.text('SG Relay (L4 未就绪)'));
+        expect(latest?.uplink?.relayNodeId, 'relay-2');
+        expect(latest?.uplink?.alpn, 'h2');
+
+        await tap(tester, find.byKey(const Key('xhttp_transport_downlink')));
+        expect(find.text('HK'), findsNothing);
+        await tap(tester, find.text('Cloudflare 优选').last);
+        expect(latest?.downlink?.kind, 'cf');
+
+        await tap(
+          tester,
+          find.byKey(const Key('xhttp_transport_downlink_alpn')),
+        );
+        expect(find.text('自动'), findsOneWidget);
+        expect(find.text('H2'), findsWidgets);
+        expect(find.text('H3'), findsWidgets);
+        await tap(tester, find.text('自动'));
+        expect(latest?.downlink?.alpn, 'auto');
+      },
+    );
 
     testWidgets('sheet saves orthogonal xhttp_transport and renders summary', (
       tester,
@@ -548,7 +597,8 @@ void main() {
 
       await tap(tester, find.byKey(const Key('xhttp_transport_preset')));
       await tap(tester, find.text('自定义'));
-      await tap(tester, find.byKey(const Key('xhttp_transport_split_toggle')));
+      await tap(tester, find.byKey(const Key('xhttp_transport_connections')));
+      await tap(tester, find.text('分别配置').last);
       await tap(tester, find.byKey(const Key('xhttp_transport_downlink')));
       await tap(tester, find.text('直连 TLS').last);
       await tap(tester, find.byKey(const Key('xhttp_transport_downlink_alpn')));

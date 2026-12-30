@@ -28,6 +28,11 @@ type cfTransportEvent struct {
 
 type cfTraceKey struct{}
 type cfSessionKey struct{}
+type cfSession struct {
+	network uint64
+	target  *xhttpTarget // guarded by the adapter address mutex
+	legs    [2]atomic.Pointer[cfSessionLeg]
+}
 
 func withCFTransportTrace(ctx context.Context, observe func(cfTransportEvent)) context.Context {
 	return context.WithValue(ctx, cfTraceKey{}, observe)
@@ -37,7 +42,7 @@ func cfRequestContext(parent, dial context.Context) context.Context {
 	if observe, ok := dial.Value(cfTraceKey{}).(func(cfTransportEvent)); ok {
 		parent = withCFTransportTrace(parent, observe)
 	}
-	return context.WithValue(parent, cfSessionKey{}, new([2]atomic.Pointer[cfSessionLeg]))
+	return context.WithValue(parent, cfSessionKey{}, &cfSession{network: cfNetworkGeneration.Load()})
 }
 
 type cfTransportFactory = func(xhttp.DialRawFunc, xhttp.WrapTLSFunc, xhttp.DialQUICFunc, []string, time.Duration) http.RoundTripper
@@ -46,33 +51,59 @@ func cfTransports(mapping map[string]any) [2]cfTransportFactory {
 	factories := [2]cfTransportFactory{xhttp.NewTransport, xhttp.NewTransport}
 	endpoints := cfEndpoints(mapping)
 	trial, _ := mapping["x-horizon-cf-trial"].(cfQoSTrial)
+	var pin *xhttpAddress
+	if len(endpoints) > 0 && endpoints[0].sameAddress {
+		pin, _ = mapping["x-horizon-address"].(*xhttpAddress)
+		if pin == nil {
+			pin = new(xhttpAddress)
+		}
+		if r, ok := mapping["x-horizon-runtime"].(*cfRuntime); ok {
+			r.address = pin
+		}
+	}
+	family := cfText(mapping, "ip-version")
 	for i, endpoint := range endpoints {
-		if !endpoint.cf {
+		if !endpoint.cf && !endpoint.auto && !endpoint.sameAddress {
 			continue
 		}
 		protocol := "h2"
 		if endpoint.quic {
 			protocol = "h3"
 		}
-		if endpoint.auto && (trial == "h3" || trial == "h2") {
-			protocol = string(trial)
+		if endpoint.auto && trial != "" {
+			protocol = trial.protocol(i)
 		}
 		policy := newCFPolicy(endpoint.auto && trial == "", protocol)
+		policy.pin = pin
 		if trial == "" {
 			registerCFPolicy(mapping, i, policy)
 		}
 		factories[i] = func(raw xhttp.DialRawFunc, tls xhttp.WrapTLSFunc, dial xhttp.DialQUICFunc, alpn []string, keep time.Duration) http.RoundTripper {
-			t := &cfTransport{index: i, shared: len(endpoints) == 1, policy: policy}
-			t.makeTransport = func(protocol string) http.RoundTripper {
+			t := &cfTransport{index: i, shared: len(endpoints) == 1, policy: policy, endpoint: endpoint, family: family}
+			t.makeTransport = func(protocol string, target *xhttpTarget) http.RoundTripper {
+				dialContext := func(ctx context.Context) context.Context {
+					ctx = context.WithValue(ctx, cfQUICEndpointKey{}, endpoint)
+					if target != nil {
+						ctx = context.WithValue(ctx, xhttpAddressKey{}, target)
+					}
+					return ctx
+				}
 				protocols := alpn
 				if endpoint.auto {
 					protocols = []string{protocol}
 				}
-				return xhttp.NewTransport(raw, tls, func(ctx context.Context, cfg *quic.Config) (*quic.Conn, error) {
-					var conn *quic.Conn
+				return xhttp.NewTransport(func(ctx context.Context) (net.Conn, error) {
+					conn, err := raw(dialContext(ctx))
+					if err != nil && target != nil && trial == "" && protocol == "h2" && ctx.Err() == nil {
+						pin.tcpFailed(target, err)
+					}
+					return conn, err
+				}, tls, func(ctx context.Context, cfg *quic.Config) (*quic.Conn, error) {
+					ctx = dialContext(ctx)
 					var err error
+					var conn *quic.Conn
 					if endpoint.auto {
-						conn, err = dialCFQUIC(context.WithValue(ctx, cfQUICEndpointKey{}, endpoint), cfg, dial)
+						conn, err = dialCFQUIC(ctx, cfg, dial)
 					} else {
 						conn, err = dial(ctx, cfg)
 					}
@@ -180,7 +211,9 @@ type cfTransport struct {
 	index         int
 	shared        bool
 	policy        *cfTransportPolicy
-	makeTransport func(string) http.RoundTripper
+	endpoint      cfEndpoint
+	family        string
+	makeTransport func(string, *xhttpTarget) http.RoundTripper
 	mu            sync.Mutex
 	pools         map[string]*cfPool
 }
@@ -188,6 +221,7 @@ type cfTransport struct {
 type cfPool struct {
 	http.RoundTripper
 	generation uint64
+	target     *xhttpTarget
 	users      int
 }
 
@@ -198,7 +232,7 @@ type cfSessionLeg struct {
 
 // A new generation gets a fresh connection pool. The previous pool remains
 // usable until its last XHTTP session releases it, including packet-up POSTs.
-func (t *cfTransport) acquire(a cfAttempt) *cfPool {
+func (t *cfTransport) acquire(a cfAttempt, target *xhttpTarget) *cfPool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.pools == nil {
@@ -209,9 +243,9 @@ func (t *cfTransport) acquire(a cfAttempt) *cfPool {
 		generation++
 	}
 	pool := t.pools[a.protocol]
-	if pool == nil || pool.generation != generation {
-		next := &cfPool{RoundTripper: t.makeTransport(a.protocol), generation: generation}
-		if pool == nil || pool.generation < generation {
+	if pool == nil || pool.generation != generation || pool.target != target {
+		next := &cfPool{RoundTripper: t.makeTransport(a.protocol, target), generation: generation, target: target}
+		if generation != 0 && (pool == nil || pool.generation <= generation) {
 			t.pools[a.protocol] = next
 			if pool != nil && pool.users == 0 {
 				httputils.CloseTransport(pool.RoundTripper)
@@ -261,8 +295,8 @@ func (t *cfTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	observe, _ := ctx.Value(cfTraceKey{}).(func(cfTransportEvent))
 	download := t.index == 1 || t.shared && req.Method == http.MethodGet
 	var slot *atomic.Pointer[cfSessionLeg]
-	if sessions, ok := ctx.Value(cfSessionKey{}).(*[2]atomic.Pointer[cfSessionLeg]); ok {
-		slot = &sessions[t.index]
+	if sessions, ok := ctx.Value(cfSessionKey{}).(*cfSession); ok {
+		slot = &sessions.legs[t.index]
 	}
 	for {
 		var leg *cfSessionLeg
@@ -274,8 +308,18 @@ func (t *cfTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if leg != nil {
 			res, err = leg.pool.RoundTrip(req)
 		} else {
-			a := t.policy.begin(time.Now())
-			leg = &cfSessionLeg{pool: t.acquire(a), attempt: a}
+			var target *xhttpTarget
+			if t.policy.pin != nil {
+				target, err = t.policy.pin.bind(ctx, t.endpoint, t.family)
+				if err != nil {
+					if req.Body != nil {
+						_ = req.Body.Close()
+					}
+					return nil, err
+				}
+			}
+			a := t.policy.begin(time.Now(), target)
+			leg = &cfSessionLeg{pool: t.acquire(a, target), attempt: a}
 			body := &cfPendingBody{ReadCloser: req.Body}
 			attempt := req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 				GotConn: func(httptrace.GotConnInfo) {

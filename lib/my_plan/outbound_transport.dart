@@ -126,6 +126,8 @@ class MyPlanRelayUplinkOption {
 class MyPlanNodeXhttpCapabilities {
   final bool hasReality;
   final bool hasDirectTls;
+  final bool sameAddress;
+  final bool? directTlsH3;
   final bool hasCf;
   final bool canRelayIngress;
   final String directDomain;
@@ -134,6 +136,8 @@ class MyPlanNodeXhttpCapabilities {
   const MyPlanNodeXhttpCapabilities({
     this.hasReality = false,
     this.hasDirectTls = false,
+    this.sameAddress = false,
+    this.directTlsH3,
     this.hasCf = false,
     this.canRelayIngress = false,
     this.directDomain = '',
@@ -212,6 +216,22 @@ class MyPlanNodeXhttpCapabilities {
                   ? '当前节点暂无中转或加速通道'
                   : 'No relay or Cloudflare option available.');
       case 'custom':
+        if (transport.sameAddress &&
+            (!sameAddress ||
+                transport.split ||
+                transport.downlink != null ||
+                !const ['cf', 'direct_tls'].contains(transport.uplink?.kind))) {
+          return zh
+              ? '当前通道不支持同址双连接'
+              : 'Same-address connections are unavailable.';
+        }
+        if (directTlsH3 == false &&
+            [
+              transport.uplink,
+              transport.downlink,
+            ].any((ep) => ep?.kind == 'direct_tls' && ep?.alpn == 'h3')) {
+          return zh ? '直连 TLS 未启用 H3' : 'H3 is unavailable on direct TLS.';
+        }
         if (!transport.split) {
           final endpoint = transport.downlink ?? transport.uplink;
           if (endpoint == null ||
@@ -264,6 +284,8 @@ class MyPlanNodeXhttpCapabilities {
     return MyPlanNodeXhttpCapabilities(
       hasReality: json['has_reality'] == true,
       hasDirectTls: json['has_direct_tls'] == true,
+      sameAddress: json['same_address'] == true,
+      directTlsH3: json['direct_tls_h3'] as bool?,
       hasCf: json['has_cf'] == true,
       canRelayIngress: json['can_relay_ingress'] == true,
       directDomain: rawDomain is String ? rawDomain.trim() : '',
@@ -274,6 +296,8 @@ class MyPlanNodeXhttpCapabilities {
   Map<String, Object?> toJson() => {
     'has_reality': hasReality,
     'has_direct_tls': hasDirectTls,
+    if (sameAddress) 'same_address': true,
+    if (directTlsH3 != null) 'direct_tls_h3': directTlsH3,
     'has_cf': hasCf,
     'can_relay_ingress': canRelayIngress,
     if (directDomain.isNotEmpty) 'direct_domain': directDomain,
@@ -293,6 +317,8 @@ class MyPlanNodeXhttpCapabilities {
     return MyPlanNodeXhttpCapabilities(
       hasReality: hasReality ?? this.hasReality,
       hasDirectTls: hasDirectTls ?? this.hasDirectTls,
+      sameAddress: sameAddress,
+      directTlsH3: directTlsH3,
       hasCf: hasCf ?? this.hasCf,
       canRelayIngress: canRelayIngress ?? this.canRelayIngress,
       directDomain: (directDomain ?? this.directDomain).trim(),
@@ -307,6 +333,8 @@ class MyPlanNodeXhttpCapabilities {
     return other is MyPlanNodeXhttpCapabilities &&
         other.hasReality == hasReality &&
         other.hasDirectTls == hasDirectTls &&
+        other.sameAddress == sameAddress &&
+        other.directTlsH3 == directTlsH3 &&
         other.hasCf == hasCf &&
         other.canRelayIngress == canRelayIngress &&
         other.directDomain == directDomain &&
@@ -320,6 +348,8 @@ class MyPlanNodeXhttpCapabilities {
   int get hashCode => Object.hash(
     hasReality,
     hasDirectTls,
+    sameAddress,
+    directTlsH3,
     hasCf,
     canRelayIngress,
     directDomain,
@@ -401,26 +431,26 @@ class MyPlanXhttpTransportEndpoint {
 class MyPlanXhttpTransport {
   final String preset;
   final bool split;
+  final bool sameAddress;
   final MyPlanXhttpTransportEndpoint? uplink;
   final MyPlanXhttpTransportEndpoint? downlink;
 
   const MyPlanXhttpTransport({
     this.preset = 'auto',
     this.split = false,
+    this.sameAddress = false,
     this.uplink,
     this.downlink,
   });
 
   factory MyPlanXhttpTransport.preset(String preset) {
     final normalized = normalizeMyPlanXhttpPreset(preset);
-    return MyPlanXhttpTransport(
-      preset: normalized,
-      split: false,
-    );
+    return MyPlanXhttpTransport(preset: normalized, split: false);
   }
 
   factory MyPlanXhttpTransport.single({
     required String kind,
+    bool sameAddress = false,
     String alpn = 'auto',
   }) {
     final endpoint = MyPlanXhttpTransportEndpoint(
@@ -431,7 +461,7 @@ class MyPlanXhttpTransport {
       preset: 'custom',
       split: false,
       uplink: endpoint,
-      downlink: endpoint,
+      sameAddress: sameAddress,
     );
   }
 
@@ -481,6 +511,7 @@ class MyPlanXhttpTransport {
     return MyPlanXhttpTransport(
       preset: preset,
       split: split,
+      sameAddress: json['same_address'] == true,
       uplink: uplink,
       downlink: downlink,
     );
@@ -489,8 +520,9 @@ class MyPlanXhttpTransport {
   Map<String, Object?> toJson() => {
     'preset': preset,
     'split': split,
+    if (sameAddress) 'same_address': true,
     if (uplink case final up?) 'uplink': up.toJson(),
-    if (downlink case final down?) 'downlink': down.toJson(),
+    if (split && downlink != null) 'downlink': downlink!.toJson(),
   };
 
   MyPlanXhttpTransport copyWith({
@@ -508,6 +540,7 @@ class MyPlanXhttpTransport {
     return MyPlanXhttpTransport(
       preset: nextPreset,
       split: nextSplit,
+      sameAddress: nextPreset == 'custom' && !nextSplit && sameAddress,
       uplink: clearUplink ? null : (uplink ?? this.uplink),
       downlink: clearDownlink ? null : (downlink ?? this.downlink),
     );
@@ -518,12 +551,13 @@ class MyPlanXhttpTransport {
     return other is MyPlanXhttpTransport &&
         other.preset == preset &&
         other.split == split &&
+        other.sameAddress == sameAddress &&
         other.uplink == uplink &&
         other.downlink == downlink;
   }
 
   @override
-  int get hashCode => Object.hash(preset, split, uplink, downlink);
+  int get hashCode => Object.hash(preset, split, sameAddress, uplink, downlink);
 }
 
 bool isEntryPlanIntent(String id) =>
@@ -582,7 +616,9 @@ extension MyPlanEntrySources on List<MyPlanEntryPlan> {
     if (directions == null) {
       if (choice.planId.isEmpty) return null;
       if (choice.planId == entryPlanIntentAuto) {
-        return isNotEmpty ? null : (zh ? '原方案已不可用，请重新选择' : 'Select an available plan.');
+        return isNotEmpty
+            ? null
+            : (zh ? '原方案已不可用，请重新选择' : 'Select an available plan.');
       }
       if (choice.planId == entryPlanIntentDirect) {
         return any((plan) => entryPlanCategory(plan) == 'direct')

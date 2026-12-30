@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'cf_screen.dart';
 import 'cf_trial_budget.dart';
+import 'cf_transport_status.dart';
 import 'cf_download_history.dart';
 import 'cf_snapshot.dart';
 import 'cf_auto_quality.dart';
@@ -106,6 +107,34 @@ final _cfAutoProvider = Provider<_CfWatcher?>((ref) {
   return watcher;
 });
 
+class XhttpStatusShortcut extends ConsumerWidget {
+  const XhttpStatusShortcut({super.key, required this.profile});
+  final Profile profile;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final watcher = ref.watch(_cfAutoProvider);
+    final applied = ref.watch(myPlanAppliedSubscriptionProvider);
+    final plan = watcher?._plans[watcher.route.name];
+    if (watcher == null ||
+        applied == null ||
+        watcher.id != profile.id ||
+        plan == null ||
+        !watcher._current(applied)) {
+      return const SizedBox.shrink();
+    }
+    final core = ref.watch(coreHandlerProvider);
+    return CfTransportStatus(
+      key: ValueKey((plan, applied, watcher.route)),
+      plan: plan,
+      read: () async {
+        final result = await core.getCfTransportStatus(plan.name);
+        return watcher._current(applied) ? result : {};
+      },
+    );
+  }
+}
+
 class CfShortcut extends ConsumerWidget {
   const CfShortcut({
     super.key,
@@ -120,6 +149,8 @@ class CfShortcut extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final active = ref.watch(currentProfileIdProvider) == profile.id;
+    final watcher = active ? ref.watch(_cfAutoProvider) : null;
+    final plan = watcher?._plans[watcher.route.name];
     final activity = active ? ref.watch(cfActivityProvider) : null;
     final status = !active
         ? '请先切换到此订阅'
@@ -140,7 +171,7 @@ class CfShortcut extends ConsumerWidget {
                 loading: () => '正在核对当前接入地址',
                 error: (_, _) => '无法确认当前接入地址',
               );
-    return ListItem(
+    final shortcut = ListItem(
       key: const Key('overview_cf'),
       leading: const GlyphIcon(AppGlyphs.bolt),
       title: const Text('接入方式 · CF 优选'),
@@ -166,6 +197,14 @@ class CfShortcut extends ConsumerWidget {
             )
           : null,
     );
+    if (!advanced || plan == null) return shortcut;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (watcher!._plans.values.any((p) => p.hasCf)) shortcut,
+        XhttpStatusShortcut(profile: profile),
+      ],
+    );
   }
 }
 
@@ -175,7 +214,7 @@ final _cfStatusProvider = FutureProvider.autoDispose<String>((ref) async {
   final plans = watcher._plans;
   if (plans.isEmpty) return watcher.waiting;
   final plan = plans[watcher.route.name];
-  if (plan == null) {
+  if (plan == null || !plan.hasCf) {
     return watcher.route.mode == Mode.global
         ? '当前全局线路不使用 CF 优选'
         : '分流命中 CF 线路后，连接持续异常时自动复测';
@@ -229,6 +268,10 @@ class _CfWatcher {
   Timer? _expiry;
   late CfSnapshot _snapshot;
   String waiting = '正在读取优选设置';
+  bool get _cfEnabled =>
+      (MyPlanCfHeaderCache.instance.getMemoryByProfileId(id)?.mode ?? 'off') !=
+      'off';
+
   bool _reading = false;
   bool _running = false;
   bool _pendingPreparation = false;
@@ -266,7 +309,8 @@ class _CfWatcher {
         final proxies = raw['proxies'];
         if (!_current(applied)) return;
         if (proxies is! List) throw const FormatException('Missing proxies');
-        final plans = cfPlans(proxies);
+        final plans = cfPlans(proxies, includeDirect: true);
+        if (!_cfEnabled) plans.removeWhere((_, plan) => plan.hasCf);
         if (plans.isEmpty) {
           waiting = '订阅没有可优选的方向';
           ref.notifyListeners();
@@ -308,15 +352,14 @@ class _CfWatcher {
   bool _current(MyPlanAppliedSubscription applied) =>
       _live &&
       _applied == applied &&
-      ref.read(myPlanAppliedSubscriptionProvider) == applied &&
-      (MyPlanCfHeaderCache.instance.getMemoryByProfileId(id)?.mode ?? 'off') !=
-          'off';
+      ref.read(myPlanAppliedSubscriptionProvider) == applied;
 
   void _watchExpiry(MyPlanAppliedSubscription applied) {
     _expiry?.cancel();
     final ports = ref.read(myPlanPortSettingsProvider);
     final expiries = <DateTime>[];
     for (final plan in _plans.values) {
+      if (!plan.hasCf) continue;
       final choice = ports.choiceFor(id, plan);
       if (choice == null || choice.mode != CfMode.auto) continue;
       if (!_snapshot.allows(choice.upload, choice.download)) {
@@ -329,7 +372,7 @@ class _CfWatcher {
     if (expiries.isEmpty) return;
     expiries.sort();
     _expiry = Timer(expiries.first.difference(DateTime.now()), () {
-      if (!_current(applied)) return;
+      if (!_current(applied) || !_cfEnabled) return;
       final settings = ref.read(myPlanPortSettingsProvider);
       final keep = settings.cfPreferences
           .where(
@@ -495,6 +538,7 @@ class _CfWatcher {
       }
       final selected = _plans[route.name];
       if (selected != null &&
+          degraded['qos:${selected.name}'] != true &&
           ref.read(localIpProvider) != null &&
           CfAutoBudget(_prefs, id, selected).lastAttempt == null) {
         _consider(selected, initial: true);
@@ -534,7 +578,7 @@ class _CfWatcher {
     if (work.manual || work.applying) return;
     final settings = ref.read(myPlanPortSettingsProvider);
     final previous = settings.choiceFor(id, plan);
-    if (previous != null && previous.mode != CfMode.auto) return;
+    if (plan.hasCf && !_cfEnabled) return;
     final optimizerSettings = ref.read(_optimizerProvider);
     final nodeId = cfNodeIdOfPlan(plan.plan);
     final override = optimizerSettings.nodeOverrides[nodeId];
@@ -542,12 +586,14 @@ class _CfWatcher {
         ? optimizerSettings.profileById(override?.profileId) ??
               optimizerSettings.activeProfile
         : optimizerSettings.activeProfile;
-    if (override?.mode == CfNodeOverrideMode.domain ||
-        override?.mode == CfNodeOverrideMode.fixed ||
-        profile.hasPinnedIp ||
-        (!_snapshot.hasDomains && _snapshot.active?.isEmpty == true)) {
-      return;
-    }
+    final selectAddress =
+        plan.hasCf &&
+        (previous == null || previous.mode == CfMode.auto) &&
+        override?.mode != CfNodeOverrideMode.domain &&
+        override?.mode != CfNodeOverrideMode.fixed &&
+        !profile.hasPinnedIp &&
+        (_snapshot.hasDomains || _snapshot.active?.isEmpty != true);
+    if (!selectAddress && (!stalled || !plan.automatic.download)) return;
     final budget = CfAutoBudget(
       _prefs,
       id,
@@ -556,6 +602,7 @@ class _CfWatcher {
     );
     final cooldownDue = budget.due(DateTime.now(), degraded: true);
     final canFallback =
+        selectAddress &&
         isDelayAlarm &&
         optimizerSettings.autoFallbackEnabled &&
         previous != null &&
@@ -572,6 +619,7 @@ class _CfWatcher {
         work,
         optimizerSettings,
         profile,
+        selectAddress: selectAddress,
         cooldownDue: cooldownDue,
         stalled: stalled && cooldownDue,
         initial: initial,
@@ -590,35 +638,46 @@ class _CfWatcher {
     CfSelectionSession work,
     CfOptimizerSettings optimizerSettings,
     CfProfile profile, {
+    required bool selectAddress,
     required bool cooldownDue,
     required bool stalled,
     required bool initial,
   }) async {
     bool current() =>
         _current(applied) &&
+        (!plan.hasCf || _cfEnabled) &&
         !work.manual &&
         !work.applying &&
         ref.read(myPlanPortSettingsProvider).choiceFor(id, plan) == previous;
     final activity = ref.read(cfActivityProvider.notifier);
     var reason = '线路或设置变化，已停止测速';
     final started = DateTime.now();
-    final action = initial ? '首次自动优选' : '自动复测';
+    final action = !selectAddress
+        ? '协议复核'
+        : initial
+        ? '首次自动优选'
+        : '自动复测';
     activity.record('${plan.name} · 已开始$action', at: started);
     try {
       // Mode can be changed by a hot update without a full profile push.
       // Compare the running definition with the receipt and local choice.
       final core = ref.read(coreHandlerProvider);
+      final local = plan.hasCf
+          ? resolveCfOverrideForNode(
+              settings: optimizerSettings,
+              nodeId: cfNodeIdOfPlan(plan.plan),
+              ipv6MasterEnabled: ref.read(patchClashConfigProvider).ipv6,
+            )
+          : null;
+      final expected = local?.override == true
+          ? cfChoice(id, plan, CfMode.fixed, local!.ip)
+          : previous ?? cfChoice(id, plan, CfMode.auto, null);
       late Map definition;
       Future<bool> matchesRunning() async {
         final running = await core.getProxyDefinition(plan.name);
         if (running == null) return false;
         definition = running;
-        return current() &&
-            matchesCfChoice(
-              definition,
-              plan,
-              previous ?? cfChoice(id, plan, CfMode.auto, null),
-            );
+        return current() && matchesCfChoice(definition, plan, expected);
       }
 
       Future<void> fallbackToDomain(String banner) async {
@@ -695,20 +754,17 @@ class _CfWatcher {
         }
       }
       var snapshot = _snapshot;
-      if (snapshot.hasDomains) {
+      if (selectAddress && snapshot.hasDomains) {
         final raw = await core.readConfig(id);
         if (!current()) return;
         final proxies = raw['proxies'];
         if (proxies is! List || cfPlans(proxies)[plan.name] != plan) return;
         snapshot = CfSnapshot.fromConfig(raw);
-        if (snapshot.active?.isEmpty != false) return;
+        if (snapshot.active?.isEmpty != false && !stalled) return;
       }
-      final requests = CfScreen.directions(
-        plan,
-        definition,
-        previous,
-        automatic: true,
-      );
+      final requests = !selectAddress || snapshot.active?.isEmpty == true
+          ? const <CfScreen>[]
+          : CfScreen.directions(plan, definition, previous, automatic: true);
       final network = await cfNetworkCost();
       if (!current()) return;
       if (initial) {
@@ -724,7 +780,7 @@ class _CfWatcher {
         if (!current()) return;
       }
       final body = CfTrialBudget(
-        first: firstAttempt,
+        first: initial && firstAttempt,
         network: network,
         stalled: stalled,
       );
@@ -760,6 +816,12 @@ class _CfWatcher {
           'rebuild_h3' => '下一次连接重新建立 H3',
           _ => reason,
         };
+      }
+
+      if (requests.isEmpty) {
+        reason = '保留当前协议';
+        await reviewTransport();
+        return;
       }
 
       final evidence = CfObservationRound(
@@ -807,6 +869,7 @@ class _CfWatcher {
           downloads = ips;
         } else {
           uploads = ips;
+          if (plan.sameAddress) downloads = ips;
         }
       }
       if (!await matchesRunning()) return;
@@ -851,7 +914,7 @@ class _CfWatcher {
           (plan.split &&
               plan.download != null &&
               downloads?.contains(down) != true) ||
-          (!plan.split && up != down) ||
+          (!plan.separateAddresses && up != down) ||
           !snapshot.allows(up, down) ||
           !await matchesRunning()) {
         return;

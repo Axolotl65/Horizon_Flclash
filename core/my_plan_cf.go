@@ -66,7 +66,7 @@ func decodeCfProfile(buf []byte) (*cfProfileConfig, error) {
 	set := cfCandidatesFrom(root)
 	if set != nil && len(set.Domains) != 0 {
 		for _, proxy := range raw.Proxy {
-			if len(cfEndpoints(proxy)) > 0 {
+			if hasCFEndpoint(cfEndpoints(proxy)) {
 				set.expandDomains(time.Now(), cfManagedDNS)
 				break
 			}
@@ -198,7 +198,8 @@ func applyProxyServerOverrides(proxiesNode, overridesNode *yaml.Node, candidates
 		}
 		opts, _ := raw["xhttp-opts"].(map[string]any)
 		dl, split := opts["download-settings"]
-		if meta["split"] != split || (!split && choice.Upload != choice.Download) {
+		same := meta["same_address"] == true
+		if meta["split"] != split || (!split || same) && choice.Upload != choice.Download || same && len(cfEndpoints(raw)) == 0 {
 			continue
 		}
 		if choice.Upload != "" && !cfTLSEndpoint(raw, cfText(opts, "host"), nil) {

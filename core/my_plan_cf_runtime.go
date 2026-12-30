@@ -1,6 +1,7 @@
 package core
 
 import (
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -11,19 +12,29 @@ import (
 // A typed, process-local marker ties only the applied adapter to its policies.
 // Parsed subscriptions and temporary candidate adapters cannot register here.
 type cfRuntime struct {
-	proxy    C.Proxy
-	legs     [2]*cfTransportPolicy
-	mu       sync.Mutex
-	alarm    time.Time
-	baseline float64
-	network  uint64
-	pending  cfQoSDecision
+	proxy           C.Proxy
+	address         *xhttpAddress
+	definition      map[string]any
+	alarmGeneration uint64
+	reviewing       bool
+	legs            [2]*cfTransportPolicy
+	mu              sync.Mutex
+	alarm           time.Time
+	baseline        float64
+	network         uint64
+	pending         cfQoSDecision
 }
 
 var cfRuntimes atomic.Pointer[map[string]*cfRuntime]
 
 func registerCFPolicy(m map[string]any, index int, policy *cfTransportPolicy) {
 	if r, ok := m["x-horizon-runtime"].(*cfRuntime); ok {
+		if r.definition == nil {
+			// Keep the applied definition. The profile file can already contain
+			// the next revision while this adapter is still serving connections.
+			r.definition = maps.Clone(m)
+			delete(r.definition, "x-horizon-runtime")
+		}
 		r.legs[index] = policy
 		policy.runtime = r
 	}

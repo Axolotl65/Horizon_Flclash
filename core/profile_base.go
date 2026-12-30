@@ -326,8 +326,13 @@ func applyCfTransportOverride(node *yaml.Node, protocol string) error {
 // not advertise an automatic transport on its managed CF endpoints.
 func cfTransportProxy(raw map[string]any, protocol string) map[string]any {
 	legs := cfEndpoints(raw)
-	if len(legs) == 0 || !legs[0].auto && !legs[len(legs)-1].auto ||
+	if len(legs) == 0 ||
 		cfText(raw, "name") == "" || cfText(raw, "server") == "" {
+		return nil
+	}
+	up := legs[0].cf && legs[0].auto
+	downAuto := len(legs) == 2 && legs[1].cf && legs[1].auto
+	if !up && !downAuto {
 		return nil
 	}
 	opts := raw["xhttp-opts"].(map[string]any)
@@ -340,16 +345,21 @@ func cfTransportProxy(raw map[string]any, protocol string) map[string]any {
 	meta := maps.Clone(raw["x-horizon-cf"].(map[string]any))
 	delete(meta, "transport")
 	m["x-horizon-cf"] = meta
-	if legs[0].auto {
+	if up {
+		delete(meta, "auto_upload")
+		if !split {
+			delete(meta, "auto_download")
+		}
 		m["alpn"] = []any{protocol}
 	}
 	if split {
 		_, explicit := dl["alpn"]
-		if legs[1].auto || protocol == "h3" && !explicit {
+		if downAuto || up && protocol == "h3" && !explicit {
 			opts, dl = maps.Clone(opts), maps.Clone(dl)
 			// Preserve the inherited protocol of a non-CF download.
 			dl["alpn"] = raw["alpn"]
-			if legs[1].auto {
+			if downAuto {
+				delete(meta, "auto_download")
 				dl["alpn"] = []any{protocol}
 			}
 			opts["download-settings"] = dl

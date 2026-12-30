@@ -33,18 +33,18 @@ func TestCfPolicyRecovery(t *testing.T) {
 	p := newCFPolicy(true, "h3")
 	now := time.Now()
 	for i := 1; i <= 3; i++ {
-		retry, fallback := p.failed(p.begin(now), "handshake-timeout", now)
+		retry, fallback := p.failed(p.begin(now, nil), "handshake-timeout", now)
 		if retry != (i < 3) || fallback != (i == 3) {
 			t.Fatalf("failure %d: retry %v, fallback %v", i, retry, fallback)
 		}
 	}
 	for i, wait := range []time.Duration{5, 15, 30, 60, 60} {
 		now = now.Add(wait * time.Minute)
-		if p.snapshot().RetryAt != now || p.begin(now.Add(-time.Second)).protocol != "h2" {
+		if p.snapshot().RetryAt != now || p.begin(now.Add(-time.Second), nil).protocol != "h2" {
 			t.Fatal("wrong deadline")
 		}
-		probe := p.begin(now)
-		other := p.begin(now)
+		probe := p.begin(now, nil)
+		other := p.begin(now, nil)
 		if !probe.probe || probe.protocol != "h3" || other.protocol != "h2" {
 			t.Fatal("must allow a single passive probe")
 		}
@@ -65,16 +65,16 @@ func TestCfPolicyRecovery(t *testing.T) {
 func TestCfPolicyStaleResults(t *testing.T) {
 	p := newCFPolicy(true, "h3")
 	now := time.Now()
-	late := p.begin(now)
-	p.connected(p.begin(now), now)
+	late := p.begin(now, nil)
+	p.connected(p.begin(now, nil), now)
 	if _, fallback := p.failed(late, "udp-unavailable", now); fallback {
 		t.Fatal("late failure replaced newer success")
 	}
 	if !p.rebuildH3(late.generation) || p.degradeQoS(late.generation) {
 		t.Fatal("stale QoS result accepted")
 	}
-	fresh := p.begin(now)
-	if !p.degradeQoS(fresh.generation) || p.begin(now).protocol != "h2" {
+	fresh := p.begin(now, nil)
+	if !p.degradeQoS(fresh.generation) || p.begin(now, nil).protocol != "h2" {
 		t.Fatal("QoS did not trigger temporary H2")
 	}
 	p.connected(fresh, now)
@@ -87,7 +87,7 @@ func TestCfPolicyStaleResults(t *testing.T) {
 	}
 	for _, protocol := range []string{"h2", "h3"} {
 		fixed := newCFPolicy(false, protocol)
-		if fixed.degradeQoS(1) || fixed.rebuildH3(1) || fixed.begin(now).protocol != protocol {
+		if fixed.degradeQoS(1) || fixed.rebuildH3(1) || fixed.begin(now, nil).protocol != protocol {
 			t.Fatal("explicit protocol overridden")
 		}
 	}

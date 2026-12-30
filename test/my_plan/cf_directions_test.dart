@@ -40,6 +40,61 @@ void main() {
   };
   const ip1 = '192.0.2.1';
   const ip2 = '192.0.2.2';
+  test('same-address pins are atomic while explicit split retains independent pins', () {
+    final item = proxy(true, true, true);
+    item['x-horizon-cf']['same_address'] = true;
+    expect(cfPlans([item]), isEmpty);
+    item['xhttp-opts']['download-settings'] = {
+      'server': item['server'],
+      'port': item['port'],
+      'tls': true,
+      'servername': item['servername'],
+      'host': 'up.example',
+      'path': '/up',
+    };
+    for (final same in [true, false]) {
+      item['x-horizon-cf']['same_address'] = same;
+      final plan = cfPlans([item]).values.single;
+      for (final down in [ip1, ip2]) {
+        final raw = <String, dynamic>{
+          'proxies': [item],
+        };
+        applyCloudflareServerOverridesToRawConfig(
+          rawConfig: raw,
+          profileId: 1,
+          effectiveCfMode: 'opt_in',
+          preferences: [cfChoice(1, plan, CfMode.fixed, ip1, downloadIp: down)],
+        );
+        final result = raw['proxies'].single;
+        final rejected = same && down != ip1;
+        expect(result['server'], rejected ? item['server'] : ip1);
+        expect(
+          result['xhttp-opts']['download-settings']['server'],
+          rejected ? item['server'] : down,
+        );
+      }
+    }
+  });
+
+  test('manual CF transport preserves automatic direct download', () {
+    final item = proxy(true, false, true)
+      ..remove('dialer-proxy')
+      ..['port'] = 443
+      ..['alpn'] = ['h2'];
+    item['x-horizon-cf'].addAll({
+      'auto_upload': true,
+      'auto_download': true,
+      'transport': 'auto',
+    });
+    final plan = cfPlans([item]).values.single;
+    final forced = cfTransportProxy(item, plan, CfTransport.h3);
+    expect(forced['alpn'], ['h3']);
+    expect(forced['xhttp-opts']['download-settings']['alpn'], ['h2']);
+    expect(forced['x-horizon-cf']['auto_download'], isTrue);
+    expect(forced['x-horizon-cf']['auto_upload'], isNull);
+    expect(matchesCfTransport(forced, plan, CfTransport.h3), isTrue);
+  });
+
   test(
     'transport renders each eligible CF leg without changing the source',
     () {

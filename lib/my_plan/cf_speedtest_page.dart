@@ -179,7 +179,7 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
   CfPlan? get _seedPlan => _plan;
 
   CfProbeDirection get _direction => switch (_screen) {
-    final screen? when screen.plan.split =>
+    final screen? when screen.plan.separateAddresses =>
       screen.download ? CfProbeDirection.download : CfProbeDirection.upload,
     _ => CfProbeDirection.shared,
   };
@@ -501,7 +501,7 @@ class _MyPlanCfSpeedtestPageState extends State<MyPlanCfSpeedtestPage> {
     final managed = _defaultScreen != null;
     final both =
         managed &&
-        _plan!.split &&
+        _plan!.separateAddresses &&
         _plan!.upload != null &&
         _plan!.download != null;
     final options = {

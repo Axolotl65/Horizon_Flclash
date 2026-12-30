@@ -155,11 +155,18 @@ typedef CfPlan = ({
   String plan,
   int revision,
   bool split,
+  bool sameAddress,
+  ({bool upload, bool download}) automatic,
   String server,
   String? downloadServer,
   CfTarget? upload,
   CfTarget? download,
 });
+
+extension XhttpDirections on CfPlan {
+  bool get hasCf => upload != null || download != null;
+  bool get separateAddresses => split && !sameAddress;
+}
 
 // Only a direct edge observation can follow a direction across deployments.
 // The full CfPlan remains the identity for checks, preferences and proxy trials.
@@ -169,6 +176,7 @@ Object cfEdgeKey(CfPlan plan, bool download) {
   return (
     plan.plan,
     plan.split,
+    plan.sameAddress,
     download,
     download ? endpoints.download : endpoints.upload,
     download ? plan.downloadServer : plan.server,
@@ -245,6 +253,11 @@ bool _hasServer(Map endpoint) =>
     endpoint['server'] is String &&
     (endpoint['server'] as String).trim().isNotEmpty;
 
+bool _legacyCfAuto(Map meta) =>
+    meta['transport'] == 'auto' &&
+    !meta.containsKey('auto_upload') &&
+    !meta.containsKey('auto_download');
+
 CfPlan? _cfPlan(Map proxy) {
   final name = proxy['name'];
   final meta = proxy['x-horizon-cf'];
@@ -266,6 +279,10 @@ CfPlan? _cfPlan(Map proxy) {
   final up = meta['upload'];
   final down = meta['download'];
   final split = meta['split'];
+  final same = meta['same_address'] == true;
+  final legacy = _legacyCfAuto(meta);
+  final autoUp = legacy ? up == true : meta['auto_upload'] == true;
+  final autoDown = legacy ? down == true : meta['auto_download'] == true;
   final ds = opts['download-settings'];
   if (plan is! String ||
       plan.trim().isEmpty ||
@@ -273,7 +290,7 @@ CfPlan? _cfPlan(Map proxy) {
       revision <= 0 ||
       up is! bool ||
       down is! bool ||
-      (!up && !down) ||
+      (!up && !down && !autoUp && !autoDown && !same) ||
       split is! bool ||
       split != opts.containsKey('download-settings')) {
     return null;
@@ -285,19 +302,31 @@ CfPlan? _cfPlan(Map proxy) {
         !const {'packet-up', 'stream-up'}.contains(opts['mode'])) {
       return null;
     }
-  } else if (up != down) {
+    if (same &&
+        (up != down ||
+            ds['server'] != proxy['server'] ||
+            ds['port'] != proxy['port'] ||
+            ds['servername'] != proxy['servername'] ||
+            ds['host'] != opts['host'] ||
+            ds['path'] != opts['path'])) {
+      return null;
+    }
+  } else if (same || up != down || autoUp != autoDown) {
     return null;
   }
 
-  final upload = up
+  final upload = up || same || autoUp
       ? _target(proxy, opts['host'], proxy['reality-opts'])
       : null;
   final download = !split
       ? upload
-      : down
+      : down || same || autoDown
       ? _target(ds, ds['host'], ds['reality-opts'] ?? proxy['reality-opts'])
       : null;
-  if (up && upload == null || down && download == null) return null;
+  if ((up || same || autoUp) && upload == null ||
+      (down || same || autoDown) && download == null) {
+    return null;
+  }
   CfEndpointPair? endpoints;
   if (meta.containsKey('endpoints')) {
     final legs = meta['endpoints'];
@@ -335,11 +364,13 @@ CfPlan? _cfPlan(Map proxy) {
     plan: plan,
     revision: revision,
     split: split,
+    sameAddress: same,
+    automatic: (upload: autoUp, download: autoDown),
     server: proxy['server'] as String,
     endpoints: endpoints,
     downloadServer: split ? ds['server'] as String : null,
-    upload: upload,
-    download: download,
+    upload: up ? upload : null,
+    download: down ? download : null,
   );
 }
 
@@ -354,12 +385,17 @@ bool matchesCfChoice(Map? proxy, CfPlan original, CfPreference choice) {
       applied.upload == original.upload &&
       applied.download == original.download &&
       applied.split == original.split &&
+      applied.sameAddress == original.sameAddress &&
+      (original.upload != null ||
+          applied.automatic.upload == original.automatic.upload) &&
+      (original.download != null ||
+          applied.automatic.download == original.automatic.download) &&
       applied.server == (choice.upload ?? original.server) &&
       applied.downloadServer ==
           (original.split ? choice.download ?? original.downloadServer : null);
 }
 
-Map<String, CfPlan> cfPlans(List proxies) {
+Map<String, CfPlan> cfPlans(List proxies, {bool includeDirect = false}) {
   final plans = <String, CfPlan>{};
   final names = <String>{};
   final ambiguous = <String>{};
@@ -368,14 +404,14 @@ Map<String, CfPlan> cfPlans(List proxies) {
     if (name is! String) continue;
     if (!names.add(name)) ambiguous.add(name);
     final plan = _cfPlan(proxy);
-    if (plan != null) plans[name] = plan;
+    if (plan != null && (includeDirect || plan.hasCf)) plans[name] = plan;
   }
   plans.removeWhere((name, _) => ambiguous.contains(name));
   return plans;
 }
 
 // cfPlans validates the TLS endpoints and direction flags first.
-bool cfAutomaticTransport(Map proxy, CfPlan plan) {
+({bool upload, bool download}) cfAutomaticDirections(Map proxy, CfPlan plan) {
   final meta = proxy['x-horizon-cf'] as Map;
   final opts = proxy['xhttp-opts'] as Map;
   final separate = opts['download-settings'] as Map?;
@@ -384,39 +420,57 @@ bool cfAutomaticTransport(Map proxy, CfPlan plan) {
       : proxy['alpn'];
   bool onlyH2(Object? value) =>
       value is List && value.length == 1 && value.first == 'h2';
-  return meta['transport'] == 'auto' &&
-      const {'packet-up', 'stream-up'}.contains(opts['mode']) &&
-      (proxy['dialer-proxy']?.toString().trim().isEmpty ?? true) &&
-      proxy['skip-cert-verify'] != true &&
-      (plan.upload == null ||
-          plan.upload!.port == 443 && onlyH2(proxy['alpn'])) &&
-      (!plan.split ||
-          plan.download == null ||
-          plan.download!.port == 443 &&
-              separate?['skip-cert-verify'] != true &&
-              onlyH2(downAlpn));
+  const disabled = (upload: false, download: false);
+  if (!const {'packet-up', 'stream-up'}.contains(opts['mode']) ||
+      (proxy['dialer-proxy']?.toString().trim().isNotEmpty ?? false) ||
+      proxy['skip-cert-verify'] == true) {
+    return disabled;
+  }
+  final legacy = _legacyCfAuto(meta);
+  bool wrapped(Map? endpoint) => const [
+    'shadow-tls-opts',
+    'restls-opts',
+    'jls-opts',
+  ].any((key) => endpoint?[key] != null);
+  if (wrapped(proxy)) return disabled;
+  final up = plan.upload?.port == 443 && onlyH2(proxy['alpn']);
+  final down = !plan.split
+      ? up
+      : plan.download?.port == 443 &&
+            !wrapped(separate) &&
+            separate?['skip-cert-verify'] != true &&
+            onlyH2(downAlpn);
+  if (legacy && (plan.upload != null && !up || plan.download != null && !down)) {
+    return disabled;
+  }
+  return (
+    upload: up && (legacy || meta['auto_upload'] == true),
+    download: down && (legacy || meta['auto_download'] == true),
+  );
 }
 
 Map cfTransportProxy(Map proxy, CfPlan plan, CfTransport transport) {
-  if (transport == CfTransport.preferH3 || !cfAutomaticTransport(proxy, plan)) {
-    return proxy;
-  }
+  if (transport == CfTransport.preferH3) return proxy;
+  final auto = cfAutomaticDirections(proxy, plan);
+  if (!auto.upload && !auto.download) return proxy;
   final meta = Map<String, dynamic>.from(proxy['x-horizon-cf'] as Map)
     ..remove('transport');
+  if (auto.upload) meta.remove('auto_upload');
+  if (auto.download) meta.remove('auto_download');
   final copy = Map<String, dynamic>.from(proxy)..['x-horizon-cf'] = meta;
   final protocols = [transport.name];
-  if (plan.upload != null) copy['alpn'] = protocols;
+  if (auto.upload) copy['alpn'] = protocols;
   if (plan.split) {
     final opts = proxy['xhttp-opts'] as Map;
     final down = opts['download-settings'] as Map;
     // A non-CF download may inherit the original upload ALPN.
-    if (plan.download != null ||
+    if (auto.download ||
         transport == CfTransport.h3 && !down.containsKey('alpn')) {
       copy['xhttp-opts'] = {
         ...opts,
         'download-settings': {
           ...down,
-          'alpn': plan.download == null ? proxy['alpn'] : protocols,
+          'alpn': auto.download ? protocols : proxy['alpn'],
         },
       };
     }
@@ -539,7 +593,7 @@ void applyCloudflareServerOverridesToRawConfig({
           target.revision != choice.revision ||
           (target.upload == null) != (choice.upload == null) ||
           (target.download == null) != (choice.download == null) ||
-          (!target.split && choice.upload != choice.download)) {
+          (!target.separateAddresses && choice.upload != choice.download)) {
         continue;
       }
       uploadIp = choice.upload;
@@ -584,19 +638,28 @@ bool matchesCfTransport(Map? proxy, CfPlan original, CfTransport transport) {
       plan.plan != original.plan ||
       plan.revision != original.revision ||
       plan.split != original.split ||
+      plan.sameAddress != original.sameAddress ||
       plan.upload != original.upload ||
       plan.download != original.download) {
     return false;
   }
   if (transport == CfTransport.preferH3) {
-    return cfAutomaticTransport(proxy, plan);
+    final auto = cfAutomaticDirections(proxy, plan);
+    return (auto.upload || auto.download) &&
+        plan.automatic == original.automatic;
   }
-  if ((proxy['x-horizon-cf'] as Map).containsKey('transport')) return false;
+  if (plan.upload != null && plan.automatic.upload ||
+      plan.download != null && plan.automatic.download) {
+    return false;
+  }
   bool matches(Object? value) =>
       value is List && value.length == 1 && value.single == transport.name;
-  return (plan.upload == null || matches(proxy['alpn'])) &&
+  return (plan.upload == null ||
+          !original.automatic.upload ||
+          matches(proxy['alpn'])) &&
       (!plan.split ||
           plan.download == null ||
+          !original.automatic.download ||
           matches(proxy['xhttp-opts']['download-settings']['alpn']));
 }
 

@@ -179,7 +179,7 @@ Future<CfAddressPair?> chooseAutomaticCfPair({
 }) async {
   final current = previous?.mode == CfMode.auto ? previous : null;
   if (independent &&
-      plan.split &&
+      plan.separateAddresses &&
       plan.upload != null &&
       plan.download != null) {
     final up = await pick(

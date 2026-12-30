@@ -1,7 +1,6 @@
 package core
 
 import (
-	"context"
 	"io"
 	"sync/atomic"
 	"time"
@@ -74,6 +73,7 @@ func (b *cfFlowReader) observe(start, now time.Time, n int) {
 		}
 		b.runtime.mu.Lock()
 		b.runtime.alarm = now
+		b.runtime.alarmGeneration = b.generation
 		b.runtime.baseline = b.baseline
 		b.runtime.network = b.network
 		b.runtime.mu.Unlock()
@@ -94,14 +94,18 @@ type cfQoSDecision struct {
 	Action     string `json:"action"`
 	Bytes      int64  `json:"bytes"`
 	generation [2]uint64
+	network    uint64
+	download   int
 	until      time.Time
 }
 
 var cfDecisionID atomic.Uint64
 
 type cfReviewParams struct {
-	cfCandidateParams
-	Confirm uint64
+	Name, Plan, URL   string
+	Revision, Timeout int
+	BodyBudget        *int64
+	Confirm           uint64
 }
 
 func handleCfReview(p cfReviewParams) (cfQoSDecision, error) {
@@ -109,40 +113,66 @@ func handleCfReview(p cfReviewParams) (cfQoSDecision, error) {
 	if r == nil {
 		return cfQoSDecision{}, errCfTrialPlan
 	}
+	meta, _ := r.definition["x-horizon-cf"].(map[string]any)
+	if meta["plan"] != p.Plan || meta["revision"] != p.Revision || p.URL != "" && p.URL != cfTrialDownloadURL {
+		return cfQoSDecision{}, errCfTrialPlan
+	}
 	if p.Confirm != 0 {
 		return r.confirm(p.Confirm, time.Now())
 	}
+	return r.review(p, r.checkQoS)
+}
+
+func (r *cfRuntime) review(p cfReviewParams, check func(cfReviewParams, xhttpReviewPath, float64) (cfQoSCheck, error)) (cfQoSDecision, error) {
 	d := cfQoSDecision{Action: "keep"}
-	if p.BodyBudget == nil || *p.BodyBudget < 180<<10 {
+	if p.BodyBudget == nil || *p.BodyBudget < 5*xhttpReviewBytes {
+		return d, nil
+	}
+	meta, _ := r.definition["x-horizon-cf"].(map[string]any)
+	if meta["split"] == true {
+		d.download = 1
+	}
+	target := r.legs[d.download]
+	if target == nil || !target.auto {
 		return d, nil
 	}
 	r.mu.Lock()
-	if r.network != cfNetworkGeneration.Load() || time.Since(r.alarm) >= time.Minute {
+	if r.reviewing || r.network != cfNetworkGeneration.Load() || time.Since(r.alarm) >= time.Minute {
 		r.mu.Unlock()
 		return d, nil
 	}
 	baseline := r.baseline
-	epoch := r.network
+	d.network = r.network
+	alarmGeneration := r.alarmGeneration
 	r.alarm = time.Time{}
+	r.pending = cfQoSDecision{}
+	r.reviewing = true
 	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.reviewing = false
+		r.mu.Unlock()
+	}()
+
+	path := xhttpReviewPath{split: d.download == 1}
 	for i, l := range r.legs {
 		if l == nil {
 			continue
 		}
 		s := l.snapshot()
-		if !l.auto || s.Protocol != "h3" {
-			return d, nil
-		}
 		d.generation[i] = s.Generation
+		if i == d.download {
+			if s.Protocol != "h3" || s.Generation != alarmGeneration {
+				return d, nil
+			}
+		} else {
+			path.upload = s.Protocol
+		}
 	}
-	*p.BodyBudget = 180 << 10
-	result, err := checkCfQoS(context.Background(), p.cfCandidateParams, r.proxy, baseline)
-	if err != nil {
-		return d, err
-	}
+	result, err := check(p, path, baseline)
 	d.Bytes = result.Bytes
-	if result.Action == "keep" || result.BudgetExhausted || epoch != cfNetworkGeneration.Load() || runningCF(p.Name) != r {
-		return d, nil
+	if err != nil || result.Action == "keep" || result.BudgetExhausted || !r.current(d) || runningCF(p.Name) != r {
+		return d, err
 	}
 	d.ID = cfDecisionID.Add(1)
 	d.Action = result.Action
@@ -153,33 +183,36 @@ func handleCfReview(p cfReviewParams) (cfQoSDecision, error) {
 	return d, nil
 }
 
+func (r *cfRuntime) current(d cfQoSDecision) bool {
+	if d.network != cfNetworkGeneration.Load() {
+		return false
+	}
+	for i, l := range r.legs {
+		if l != nil && l.snapshot().Generation != d.generation[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *cfRuntime) confirm(id uint64, now time.Time) (cfQoSDecision, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	d := r.pending
-	if id == 0 || d.ID != id || !now.Before(d.until) {
+	if id == 0 || d.ID != id {
 		return cfQoSDecision{}, errCfTrialPlan
 	}
 	r.pending = cfQoSDecision{}
-	for i, l := range r.legs {
-		if l != nil && l.snapshot().Generation != d.generation[i] {
-			return cfQoSDecision{}, errCfTrialPlan
-		}
+	if !now.Before(d.until) || !r.current(d) {
+		return cfQoSDecision{}, errCfTrialPlan
 	}
-	for i, l := range r.legs {
-		if l == nil {
-			continue
-		}
-		switch d.Action {
-		case "rebuild_h3":
-			if !l.rebuildH3(d.generation[i]) {
-				return cfQoSDecision{}, errCfTrialPlan
-			}
-		case "temporary_h2":
-			if !l.degradeQoS(d.generation[i]) {
-				return cfQoSDecision{}, errCfTrialPlan
-			}
-		}
+	// The GET body supplies evidence for the download pool only. A shared
+	// transport has just one pool, registered at index zero.
+	l := r.legs[d.download]
+	generation := d.generation[d.download]
+	if d.Action == "rebuild_h3" && l.rebuildH3(generation) ||
+		d.Action == "temporary_h2" && l.degradeQoS(generation) {
+		return d, nil
 	}
-	return d, nil
+	return cfQoSDecision{}, errCfTrialPlan
 }

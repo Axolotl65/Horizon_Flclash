@@ -23,10 +23,11 @@ import (
 )
 
 type cfEndpoint struct {
-	address string
-	cf      bool
-	quic    bool
-	auto    bool
+	address     string
+	cf          bool
+	quic        bool
+	auto        bool
+	sameAddress bool
 }
 
 // Keep the subscription's direction contract even when the two transports
@@ -43,38 +44,75 @@ func cfEndpoints(m map[string]any) []cfEndpoint {
 	split, sok := meta["split"].(bool)
 	dl, hasDownload := opts["download-settings"].(map[string]any)
 	revision, _ := meta["revision"].(int)
-	if m["type"] != "vless" || m["network"] != "xhttp" || meta["version"] != 1 || cfText(meta, "plan") == "" || revision <= 0 || !uok || !dok || !sok || !up && !down || split != hasDownload || !split && up != down {
+	same := meta["same_address"] == true
+	if m["type"] != "vless" || m["network"] != "xhttp" || meta["version"] != 1 || cfText(meta, "plan") == "" || revision <= 0 || !uok || !dok || !sok || split != hasDownload {
 		return nil
 	}
-	if up && !cfTLSEndpoint(m, cfText(opts, "host"), nil) || split && down && !cfTLSEndpoint(dl, cfText(dl, "host"), m["reality-opts"]) {
+	if !split && (up != down || (meta["auto_upload"] == true) != (meta["auto_download"] == true)) {
 		return nil
 	}
-	auto := meta["transport"] == "auto" && (opts["mode"] == "packet-up" || opts["mode"] == "stream-up") && m["skip-cert-verify"] != true
-	endpoint := func(m map[string]any, cf bool, fallback map[string]any) cfEndpoint {
-		port, _ := m["port"].(int)
-		alpn, ok := m["alpn"]
+	modeOK := opts["mode"] == "packet-up" || opts["mode"] == "stream-up"
+	if same && (!split || !modeOK || up != down || cfText(m, "server") == "" ||
+		cfText(m, "servername") != cfText(dl, "servername") || cfText(opts, "host") != cfText(dl, "host") || cfText(opts, "path") != cfText(dl, "path")) {
+		return nil
+	}
+	legacy := meta["transport"] == "auto" && meta["auto_upload"] == nil && meta["auto_download"] == nil
+	targets := make([]cfEndpoint, 0, 2)
+	for i, raw := range []map[string]any{m, dl} {
+		cf, flag, host := up, "auto_upload", cfText(opts, "host")
+		var inherited any
+		if i == 1 {
+			if !split {
+				break
+			}
+			cf, flag, host, inherited = down, "auto_download", cfText(dl, "host"), m["reality-opts"]
+		}
+		tls := cfTLSEndpoint(raw, host, inherited)
+		if (cf || same) && !tls {
+			return nil
+		}
+		alpn, ok := raw["alpn"]
 		if !ok {
-			alpn = fallback["alpn"]
+			alpn = m["alpn"]
 		}
 		protocols, _ := alpn.([]any)
-		if cf && (port != 443 || len(protocols) != 1 || protocols[0] != "h2" || cfText(m, "server") == "" || m["skip-cert-verify"] == true) {
-			auto = false
-		}
-		return cfEndpoint{address: net.JoinHostPort(cfText(m, "server"), strconv.Itoa(port)), cf: cf,
-			quic: len(protocols) == 1 && protocols[0] == "h3"}
-	}
-	targets := []cfEndpoint{endpoint(m, up, nil)}
-	if split {
-		targets = append(targets, endpoint(dl, down, m))
-	}
-	if auto {
-		for i := range targets {
-			if targets[i].cf {
-				targets[i].auto, targets[i].quic = true, true
+		port, _ := raw["port"].(int)
+		server := cfText(raw, "server")
+		eligible := modeOK && tls && port == 443 && server != "" && len(protocols) == 1 && protocols[0] == "h2" && m["skip-cert-verify"] != true && raw["skip-cert-verify"] != true
+		for _, key := range []string{"shadow-tls-opts", "restls-opts", "jls-opts"} {
+			if m[key] != nil || raw[key] != nil {
+				eligible = false
 			}
 		}
+		auto := eligible && (meta[flag] == true || legacy && cf)
+		// Older subscriptions advertise the capability for all CF legs together.
+		if legacy && cf && !eligible {
+			legacy = false
+			for j := range targets {
+				targets[j].auto = false
+			}
+		}
+		targets = append(targets, cfEndpoint{address: net.JoinHostPort(server, strconv.Itoa(port)), cf: cf, auto: auto, quic: len(protocols) == 1 && protocols[0] == "h3", sameAddress: same})
+	}
+	if same && targets[0].address != targets[1].address {
+		return nil
+	}
+	if !up && !down && !same && !targets[0].auto && !targets[len(targets)-1].auto {
+		return nil
+	}
+	for i := range targets {
+		targets[i].quic = targets[i].quic || targets[i].auto
 	}
 	return targets
+}
+
+func hasCFEndpoint(targets []cfEndpoint) bool {
+	for _, target := range targets {
+		if target.cf {
+			return true
+		}
+	}
+	return false
 }
 
 func parseCfConfig(raw *config.RawConfig) (*config.Config, error) {
@@ -97,7 +135,7 @@ func parseCfConfig(raw *config.RawConfig) (*config.Config, error) {
 	}
 	for _, m := range raw.Proxy {
 		targets := cfEndpoints(m)
-		if len(targets) == 0 || runtime.GOOS != "darwin" {
+		if !hasCFEndpoint(targets) || runtime.GOOS != "darwin" {
 			continue
 		}
 		name, _ := m["name"].(string)
@@ -145,6 +183,12 @@ type cfMacDialer struct {
 }
 
 func (d cfMacDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if endpoint, ok := ctx.Value(cfQUICEndpointKey{}).(cfEndpoint); ok {
+		if !endpoint.cf {
+			return d.ordinary.DialContext(ctx, network, address)
+		}
+		return cfPhysicalDial(ctx, network, address)
+	}
 	for _, e := range d.targets {
 		if e.cf && e.address == address {
 			return cfPhysicalDial(ctx, network, address)
@@ -159,6 +203,9 @@ func (d cfMacDialer) ListenPacket(ctx context.Context, network, address string, 
 	if endpoint, ok := ctx.Value(cfQUICEndpointKey{}).(cfEndpoint); ok {
 		// Only this leg can verify the address. The other leg may be a
 		// non-CF endpoint sharing the same IP and port.
+		if !endpoint.cf {
+			return d.ordinary.ListenPacket(ctx, network, address, remote)
+		}
 		if !cfPublicIP(remote.Addr()) {
 			return nil, errCFUnverifiedQUICRoute
 		}

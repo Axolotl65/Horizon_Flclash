@@ -154,6 +154,11 @@ class _RouteComposerState extends ConsumerState<_RouteComposer> {
       }
       return plans.where((p) => p.id == plan).firstOrNull?.label ?? '方案不可用';
     }
+    if (value['xhttp_transport']?['same_address'] == true) {
+      return myPlanRoutingStrings(context).isZh
+          ? 'XHTTP 同址双连接'
+          : 'XHTTP · Same address';
+    }
     if (value['xhttp_transport'] != null || value['xhttp_directions'] != null) {
       return 'XHTTP ↕';
     }

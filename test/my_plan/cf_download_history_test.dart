@@ -11,6 +11,8 @@ const CfPlan plan = (
   split: false,
   server: 'edge.example.test',
   endpoints: null,
+  sameAddress: false,
+  automatic: (upload: false, download: false),
   downloadServer: null,
   upload: target,
   download: target,

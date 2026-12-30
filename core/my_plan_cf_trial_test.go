@@ -523,3 +523,28 @@ func TestCfTimeoutRecoveryBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestXHTTPAddressPairing(t *testing.T) {
+	m := cfTransportFixture(443)
+	m["server"] = "up.example"
+	dl := m["xhttp-opts"].(map[string]any)["download-settings"].(map[string]any)
+	dl["server"], dl["servername"], dl["host"], dl["path"] = "up.example", "up.example", "up.example", "/up"
+	m["x-horizon-cf"].(map[string]any)["same_address"] = true
+	ip := netip.MustParsePrefix(cfOfficialIPv4CIDRs[0]).Addr().Next()
+	ips := []string{ip.String(), ip.Next().String()}
+	p := cfCandidateParams{Plan: "test", Revision: 7, UploadCandidates: ips, DownloadCandidates: ips}
+	plan, err := prepareCfTrial(p, m, m)
+	if err != nil || len(plan.pairs()) != 2 {
+		t.Fatalf("same-address screening: %v %+v", err, plan.pairs())
+	}
+	for _, pair := range plan.pairs() {
+		legs := cfEndpoints(pair.definition(m))
+		if pair.up != pair.down || len(legs) != 2 || legs[0].address != legs[1].address {
+			t.Fatal("split destination")
+		}
+	}
+	p.DownloadCandidates = ips[:1]
+	if _, err := prepareCfTrial(p, m, m); err == nil {
+		t.Fatal("accepted mismatched candidates")
+	}
+}

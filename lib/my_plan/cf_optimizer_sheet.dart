@@ -91,7 +91,7 @@ class _MyPlanCfOptimizerSheetState extends State<MyPlanCfOptimizerSheet> {
   String? get _currentIp =>
       widget.previous?.upload ?? widget.previous?.download;
   bool get _canSplit =>
-      widget.plan.split &&
+      widget.plan.separateAddresses &&
       widget.plan.upload != null &&
       widget.plan.download != null;
   List<MyPlanCfProbeResult> _results = const [];

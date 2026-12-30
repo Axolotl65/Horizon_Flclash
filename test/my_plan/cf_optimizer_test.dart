@@ -18,6 +18,8 @@ void main() {
   const CfPlan plan = (
     name: 'demo', plan: 'demo/main', revision: 7, split: true,
     endpoints: null,
+    sameAddress: false,
+    automatic: (upload: false, download: false),
     server:'origin.example', downloadServer:'down.example',
     upload: null, download:(sni:'down.example',host:'down.example',port:8443),
   );

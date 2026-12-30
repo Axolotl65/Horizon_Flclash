@@ -122,7 +122,9 @@ String formatMyPlanXhttpTransportSummary(
     if (endpoint == null) {
       return isZh ? '自定义' : 'Custom';
     }
-    return formatEndpoint(endpoint, isUplink: false);
+    final label = formatEndpoint(endpoint, isUplink: false);
+    if (!transport.sameAddress) return label;
+    return isZh ? '同址双连接 · $label' : 'Same address · $label';
   }
 
   final parts = <String>[

@@ -1268,6 +1268,8 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
                           advanced: isAdvancedMode,
                           cidrs: cfMeta!.customCidrs,
                         )
+                      : isAdvancedMode && matchedProfile != null
+                      ? XhttpStatusShortcut(profile: matchedProfile)
                       : null,
                   tabs: tabs,
                   session: session,

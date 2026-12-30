@@ -511,6 +511,11 @@ void main() {
     'changed-address',
     'qos',
     'qos-background',
+    'qos-direct',
+    'qos-direct-network',
+    'qos-pinned',
+    'qos-empty',
+    'qos-same',
   ]) {
     testWidgets('uses effective groups, discards stale results on $change', (
       tester,
@@ -530,17 +535,47 @@ void main() {
             );
       }
       final id = profile.id;
-      await MyPlanCfHeaderCache.instance.save(
-        profileId: id,
-        metadata: const MyPlanCfSubscriptionMetadata(mode: 'opt_in'),
-      );
+      final direct = change.startsWith('qos-direct');
+      final same = change == 'qos-same';
+      final single = direct || change == 'qos-empty' || change == 'qos-pinned';
+      final proxy = !single && !same
+          ? _proxy
+          : <String, dynamic>{
+              ..._proxy,
+              'alpn': ['h2'],
+              'x-horizon-cf': {
+                ..._proxy['x-horizon-cf'] as Map,
+                'upload': !direct,
+                'download': !direct,
+                'auto_upload': true,
+                'auto_download': true,
+                'same_address': true,
+              },
+              'xhttp-opts': {
+                ..._proxy['xhttp-opts'] as Map,
+                'download-settings': {
+                  'server': 'up.example',
+                  'tls': true,
+                  'servername': 'up.example',
+                  'host': 'up.example',
+                  'port': 443,
+                },
+              },
+            };
+      final plan = cfPlans([proxy], includeDirect: true).values.single;
+      if (!direct) {
+        await MyPlanCfHeaderCache.instance.save(
+          profileId: id,
+          metadata: const MyPlanCfSubscriptionMetadata(mode: 'opt_in'),
+        );
+      }
       final budget = CfAutoBudget(
         await SharedPreferences.getInstance(),
         id,
         plan,
       );
       const currentIp = '192.0.2.1';
-      final stalled = change.startsWith("qos");
+      final stalled = change.startsWith('qos');
       final degraded =
           stalled ||
           const {
@@ -553,9 +588,9 @@ void main() {
           }.contains(change);
       final prior = cfChoice(id, plan, CfMode.auto, currentIp);
       final runningConfig = <String, dynamic>{
-        'proxies': [_proxy],
+        'proxies': [proxy],
       };
-      if (degraded) {
+      if (degraded && (!single || change == 'qos-pinned')) {
         applyCloudflareServerOverridesToRawConfig(
           rawConfig: runningConfig,
           preferences: [prior],
@@ -594,7 +629,9 @@ void main() {
       );
       when(() => core.readConfig(any())).thenAnswer(
         (_) async => {
-          'proxies': [_proxy],
+          'proxies': [proxy],
+          if (change == 'qos-empty')
+            'x-horizon-cf-candidates': {'revision': 'r1', 'addresses': []},
         },
       );
       final preflight = Completer<void>();
@@ -617,7 +654,13 @@ void main() {
         ).thenAnswer((invocation) async {
           final confirm = invocation.namedArguments[#confirm] as int?;
           reviews.add(confirm);
-          if (confirm == null) await measured.future;
+          if (confirm == null) {
+            expectSync(
+              invocation.namedArguments[#bodyBudget],
+              448 * 1024 - (single ? 0 : 4096),
+            );
+            await measured.future;
+          }
           return {'bytes': 180 * 1024, 'id': 17, 'action': 'temporary_h2'};
         });
       }
@@ -698,8 +741,8 @@ void main() {
               screen.target,
               screen.download ? plan.download : plan.upload,
             );
-            expectSync(count, 2);
-            expectSync(screen.protocols, ['h2']);
+            expectSync(count, same ? 1 : 2);
+            expectSync(screen.protocols, same ? ['h3', 'h2'] : ['h2']);
             if (degraded) expectSync(screen.currentIp, currentIp);
             calls++;
             await pending.future;
@@ -708,12 +751,12 @@ void main() {
         ],
       );
       addTearDown(container.dispose);
-      if (degraded) {
+      if (degraded && !single) {
         container
             .read(myPlanPortSettingsProvider.notifier)
             .update((s) => s.withCfChoice(prior));
       }
-      if (change == 'pinned') {
+      if (change == 'pinned' || change == 'qos-pinned') {
         container
             .read(myPlanPortSettingsProvider.notifier)
             .update(
@@ -761,15 +804,52 @@ void main() {
       }
       expect(container.read(cfSelectionRouteProvider).name, 'edge');
       if (stalled) {
-        expect(calls, 1);
+        expect(calls, single ? 0 : 1);
         pending.complete();
         await tester.pump();
         expect(reviews, [null]);
+        if (single) expect(trials, isEmpty);
+        if (same) {
+          final args = trials.single.namedArguments;
+          expect(args[#uploadCandidates], ['192.0.2.31']);
+          expect(args[#downloadCandidates], args[#uploadCandidates]);
+        }
+        if (change == 'qos-direct') {
+          when(() => core.getCfTransportStatus('edge')).thenAnswer(
+            (_) async => {
+              'upload': {'protocol': 'h3', 'bbr': true},
+              'download': {'protocol': 'h2', 'reason': 'severe-qos'},
+            },
+          );
+          await tester.pumpWidget(
+            UncontrolledProviderScope(
+              container: container,
+              child: TestApp(
+                locale: const Locale('zh', 'CN'),
+                child: Scaffold(
+                  title: 'Horizon',
+                  body: XhttpStatusShortcut(profile: profile),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.textContaining('H3 · BBR'), findsOneWidget);
+          expect(find.textContaining('下行 · H2'), findsOneWidget);
+        }
         if (change == 'qos-background') visible.shown = false;
+        if (change == 'qos-direct-network') {
+          container.read(localIpProvider.notifier).value = '';
+        }
         await tester.pump();
         measured.complete();
         await tester.pump();
-        expect(reviews, change == 'qos-background' ? [null] : [null, 17]);
+        expect(
+          reviews,
+          change == 'qos-background' || change == 'qos-direct-network'
+              ? [null]
+              : [null, 17],
+        );
         verifyNever(() => core.testDelay(any(), verifyHttps: true));
         return;
       }
