@@ -21,6 +21,7 @@ import 'package:fl_clash/my_plan/deployment_trial.dart';
 import 'package:fl_clash/my_plan/device_trust.dart';
 import 'package:fl_clash/my_plan/models.dart';
 import 'package:fl_clash/my_plan/profile_integrity.dart';
+import 'package:fl_clash/my_plan/routing_tree_models.dart';
 import 'package:fl_clash/my_plan/state.dart';
 import 'package:fl_clash/my_plan/subscription_sync.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -34,6 +35,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../helpers/app_paths.dart';
 import '../helpers/test_profiles.dart';
 import '../helpers/connect_service.dart';
+
+class _TestTree extends MyPlanRoutingTreeNotifier {
+  _TestTree(super.session);
+
+  @override
+  Future<MyPlanRoutingTree> build() async =>
+      const MyPlanRoutingTree(updatedAt: '2026-12-01T10:05:00Z');
+}
 
 class _TrialCore extends Mock implements CoreHandlerInterface {}
 
@@ -376,6 +385,70 @@ void main() {
       final remaining = await loadMyPlanPortSettings();
       expect(remaining.deviceOptimizers, isEmpty);
       expect(remaining.nodeIpVersionOverrides, {'entry': 'ipv4-only'});
+    },
+  );
+
+  test(
+    'same device revision acknowledges only the tree seen before download',
+    () async {
+      final grant = await openTestDevice();
+      addTearDown(grant.revoke);
+      final device = MyPlanSession(
+        server: Uri.parse(grant.issuer),
+        username: grant.username,
+        plan: null,
+        grant: grant,
+      );
+      final tree = myPlanRoutingTreeProvider(device);
+      final c = ProviderContainer(
+        overrides: [
+          profilesProvider.overrideWith(() => TestProfiles([profile])),
+          tree.overrideWith(() => _TestTree(device)),
+          myPlanProfileBytesReaderProvider.overrideWithValue(
+            (p) async => (await p.file).readAsBytes(),
+          ),
+        ],
+      );
+      addTearDown(c.dispose);
+      globalState.container = c;
+      c.read(myPlanSessionProvider.notifier).signIn(device);
+      final staged = c.read(myPlanSubscriptionSyncProvider.notifier);
+      final imported = await staged.download(
+        Profile.normal(label: 'Test', url: grant.profileUrl),
+        importing: true,
+        validate: (_, _) async => null,
+      );
+      final local = imported.profile;
+      c.read(profilesProvider.notifier).put(local);
+      c.read(currentProfileIdProvider.notifier).value = local.id;
+      await staged.complete(await staged.candidate(local), success: true);
+      final store = c.read(myPlanProfileIntegrityStoreProvider);
+      await store.save(
+        store
+            .cached(local.id)!
+            .copyWith(remoteTreeUpdatedAt: '2026-12-01T10:00:00Z'),
+      );
+      c.listen(tree, (_, _) {});
+      final seen = await c.read(tree.future);
+      grant.dio.interceptors.add(
+        InterceptorsWrapper(
+          onResponse: (response, handler) {
+            c
+                .read(tree.notifier)
+                .accept(seen.copyWith(updatedAt: '2026-12-01T10:06:00Z'));
+            handler.next(response);
+          },
+        ),
+      );
+      final updated = await staged.download(
+        local,
+        validate: (_, _) async => null,
+      );
+      expect(updated.alreadyApplied, isTrue);
+      final saved = (await staged.candidate(updated.profile))!;
+      expect(saved.downloadedVersion, saved.appliedVersion);
+      expect(saved.remoteTreeUpdatedAt, seen.updatedAt);
+      expect(c.read(tree).requireValue.updatedAt, '2026-12-01T10:06:00Z');
     },
   );
 

@@ -236,6 +236,12 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
           previous.accountKey != account) {
         throw StateError('Subscription belongs to another account');
       }
+      // Only a tree already observed for this subscription can be covered
+      // by the download. A later read may include edits made in flight.
+      final tree = myPlanRoutingTreeProvider(session);
+      final observed = matched && ref.exists(tree)
+          ? ref.read(tree).asData?.value.updatedAt?.trim()
+          : null;
       DevicePlan? plan;
       var version = '';
       var digest = '';
@@ -327,7 +333,11 @@ class MyPlanSubscriptionSync extends Notifier<MyPlanApplyOutcome?> {
           accountKey: account,
           downloadedVersion: version,
           appliedVersion: previous?.appliedVersion ?? '',
-          remoteTreeUpdatedAt: previous?.remoteTreeUpdatedAt ?? '',
+          remoteTreeUpdatedAt: observed != null && observed.isNotEmpty
+              ? observed
+              : tracked
+              ? previous!.remoteTreeUpdatedAt
+              : '',
           syncedAtIso: DateTime.now().toUtc().toIso8601String(),
         ),
       );

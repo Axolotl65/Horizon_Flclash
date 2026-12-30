@@ -26,6 +26,7 @@ class _IntegrityFakeRepository implements MyPlanRepository {
 
   final Uri? subscriptionUrl;
   String? routingTreeUpdatedAt;
+  bool failTree = false;
 
   @override
   Future<MyPlanDashboard> dashboard(
@@ -155,14 +156,17 @@ class _IntegrityFakeRepository implements MyPlanRepository {
   Future<MyPlanRoutingTree> routingTree(
     MyPlanSession session, {
     CancelToken? cancelToken,
-  }) async => MyPlanRoutingTree(
-    preferences: RoutePreferences({
-      'revision': 1,
-      'template_revision': 1,
-      'resolved': {'Default': {}},
-    }),
-    updatedAt: routingTreeUpdatedAt,
-  );
+  }) async {
+    if (failTree) throw StateError('Tree unavailable');
+    return MyPlanRoutingTree(
+      preferences: RoutePreferences({
+        'revision': 1,
+        'template_revision': 1,
+        'resolved': {'Default': {}},
+      }),
+      updatedAt: routingTreeUpdatedAt,
+    );
+  }
 
   @override
   Future<MyPlanRoutingTree> saveRoutingTree(
@@ -703,14 +707,22 @@ void main() {
           subscriptionUrl: Uri.parse(subscriptionUrl),
           routingTreeUpdatedAt: '2026-12-01T10:05:00Z',
         );
-        final profilesAction = _FakeIntegrityProfilesAction();
+        var unreadable = false;
+        var first = true;
+        final profilesAction = _FakeIntegrityProfilesAction(
+          onUpdateProfile: (_) {
+            unreadable = first;
+            first = false;
+          },
+        );
         final profiles = TestProfiles([normalizedProfile]);
         final container = ProviderContainer(
           overrides: [
             myPlanRepositoryProvider.overrideWithValue(repository),
             myPlanProfileIntegrityStoreProvider.overrideWithValue(store),
             myPlanProfileBytesReaderProvider.overrideWithValue(
-              (_) async => Uint8List.fromList(utf8.encode(yamlText)),
+              (_) async =>
+                  unreadable ? null : Uint8List.fromList(utf8.encode(yamlText)),
             ),
             profilesProvider.overrideWith(() => profiles),
             profilesActionProvider.overrideWith(() => profilesAction),
@@ -763,10 +775,29 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        repository.failTree = true;
+        await tester.tap(find.text('同步'));
+        await tester.pumpAndSettle();
+        expect(profilesAction.updateCalls, 0);
+        expect(find.text('同步配置失败'), findsOneWidget);
+
+        repository.failTree = false;
         await tester.tap(find.text('同步'));
         await tester.pumpAndSettle();
 
         expect(profilesAction.updateCalls, 1);
+        expect(find.text('同步配置失败'), findsOneWidget);
+        expect(find.text('云端配置有更新'), findsOneWidget);
+        expect(
+          (await store.load(902))?.remoteTreeUpdatedAt,
+          '2026-12-01T10:00:00Z',
+        );
+
+        unreadable = false;
+        await tester.tap(find.text('同步'));
+        await tester.pumpAndSettle();
+        expect(profilesAction.updateCalls, 2);
+        expect(find.text('同步配置失败'), findsNothing);
         expect(
           find.byKey(const ValueKey('my_plan_profile_outdated_banner')),
           findsNothing,

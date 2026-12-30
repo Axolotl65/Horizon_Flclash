@@ -200,41 +200,22 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     ref.invalidate(myPlanPrivacyAuditProvider(session));
   }
 
-  Future<String?> _resolveRemoteUpdatedAt(
-    MyPlanSession? session, {
-    String? fallback,
-  }) async {
-    final cleanFallback = fallback?.trim();
-    if (cleanFallback != null && cleanFallback.isNotEmpty) {
-      return cleanFallback;
-    }
-    if (session == null) {
-      return null;
-    }
-    final cached = ref
-        .read(myPlanRoutingTreeProvider(session))
-        .value
-        ?.updatedAt
-        ?.trim();
-    if (cached != null && cached.isNotEmpty) {
-      return cached;
-    }
-    try {
-      final tree = await ref.read(myPlanRoutingTreeProvider(session).future);
-      final updated = tree.updatedAt?.trim();
-      return (updated == null || updated.isEmpty) ? null : updated;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<void> _recordProfileBaseline(
+  Future<bool> _recordProfileBaseline(
     Profile profile,
     String? remoteUpdatedAt,
   ) async {
     final session = ref.read(myPlanSessionProvider);
+    bool failed() {
+      if (session != null && _activeSession(session)) {
+        setState(() => _syncError = context.myPlanL10n.syncChangesFailed);
+      }
+      return false;
+    }
+
     final latest = ref.read(profilesProvider).getProfile(profile.id);
-    if (session == null || latest == null || latest.url != profile.url) return;
+    if (session == null || latest == null || latest.url != profile.url) {
+      return failed();
+    }
     final store = ref.read(myPlanProfileIntegrityStoreProvider);
     unawaited(
       MyPlanDeviceTrustStore.instance.recordManagedProfileId(latest.id),
@@ -247,33 +228,47 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
     final metaDigest = computeProfileMetaDigest(latest);
     final previous = await store.load(profile.id);
     if (!_activeSession(session) ||
-        ref.read(profilesProvider).getProfile(profile.id) != latest) {
-      return;
+        ref.read(profilesProvider).getProfile(profile.id) != latest ||
+        yamlSha256.isEmpty) {
+      return failed();
     }
     final account = myPlanAccountKey(session);
-    if (previous != null &&
-        previous.downloadedVersion.isNotEmpty &&
-        (previous.accountKey != account ||
-            previous.yamlSha256 != yamlSha256 ||
-            previous.metaDigest != metaDigest)) {
-      return;
+    if (previous != null && previous.downloadedVersion.isNotEmpty) {
+      // The downloader owns the versioned baseline, including its tree time.
+      // Rewriting it here can race the core's apply receipt.
+      if (previous.accountKey != account ||
+          previous.url != latest.url ||
+          previous.yamlSha256 != yamlSha256 ||
+          evaluateProfileIntegrity(
+            profile: latest,
+            baseline: previous,
+            currentYamlSha256: yamlSha256,
+            currentMetaDigest: metaDigest,
+            remoteTreeUpdatedAt: remoteUpdatedAt,
+          ).hasIssue) {
+        return failed();
+      }
+    } else {
+      if (session.grant != null ||
+          (previous != null &&
+              previous.accountKey.isNotEmpty &&
+              previous.accountKey != account)) {
+        return failed();
+      }
+      await store.save(
+        MyPlanProfileBaseline(
+          accountKey: account,
+          profileId: latest.id,
+          url: latest.url,
+          label: latest.label,
+          yamlSha256: yamlSha256,
+          metaDigest: metaDigest,
+          remoteTreeUpdatedAt:
+              remoteUpdatedAt?.trim() ?? previous?.remoteTreeUpdatedAt ?? '',
+          syncedAtIso: DateTime.now().toUtc().toIso8601String(),
+        ),
+      );
     }
-    final baseline = MyPlanProfileBaseline(
-      accountKey: account,
-      downloadedVersion: previous?.downloadedVersion ?? '',
-      devicePlan: previous?.devicePlan,
-      appliedVersion: previous?.accountKey == account
-          ? previous!.appliedVersion
-          : '',
-      profileId: latest.id,
-      url: latest.url,
-      label: latest.label,
-      yamlSha256: yamlSha256,
-      metaDigest: metaDigest,
-      remoteTreeUpdatedAt: remoteUpdatedAt?.trim() ?? '',
-      syncedAtIso: DateTime.now().toUtc().toIso8601String(),
-    );
-    await store.save(baseline);
     if (_activeSession(session)) {
       if (_routingSync.result == MyPlanRoutingResult.modified ||
           _routingSync.result == MyPlanRoutingResult.localFailed ||
@@ -282,6 +277,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
       }
       ref.read(myPlanProfileIntegrityTickProvider.notifier).bump();
     }
+    return true;
   }
 
   bool _activeSession(MyPlanSession session) =>
@@ -301,33 +297,22 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
       _isSyncing = true;
       _syncError = null;
     });
-    final previousUpdatedAt = ref
-        .read(myPlanRoutingTreeProvider(session))
-        .value
-        ?.updatedAt;
+    final matched = _findMatchedProfileFrom(
+      ref.read(profilesProvider),
+      subscriptionUrl,
+    );
     _invalidateRemoteState(session);
     try {
-      String? freshUpdatedAt;
-      try {
-        final tree = await ref.read(myPlanRoutingTreeProvider(session).future);
-        freshUpdatedAt = tree.updatedAt;
-      } catch (_) {
-        freshUpdatedAt = previousUpdatedAt;
-      }
+      if (matched == null) return;
+      final tree = await ref.read(myPlanRoutingTreeProvider(session).future);
       if (!_activeSession(session)) return;
-      final matched = _findMatchedProfileFrom(
-        ref.read(profilesProvider),
-        subscriptionUrl,
+      final result = await _syncMatchedProfile(
+        session,
+        matched,
+        remoteUpdatedAt: tree.updatedAt,
       );
-      if (matched != null) {
-        unawaited(
-          MyPlanDeviceTrustStore.instance.recordManagedProfileId(matched.id),
-        );
-        await _syncMatchedProfile(
-          session,
-          matched,
-          remoteUpdatedAt: freshUpdatedAt ?? previousUpdatedAt,
-        );
+      if (result != MyPlanRoutingResult.updated && _activeSession(session)) {
+        setState(() => _syncError = context.myPlanL10n.syncChangesFailed);
       }
     } catch (_) {
       if (_activeSession(session)) {
@@ -392,13 +377,10 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
           ref.read(profilesProvider).getProfile(target.id) ??
           latest.copyWith(label: myPlanDefaultProfileLabel);
     }
-    final resolvedRemote = await _resolveRemoteUpdatedAt(
-      ref.read(myPlanSessionProvider),
-      fallback: remoteUpdatedAt,
-    );
-    if (!_activeSession(session)) return MyPlanRoutingResult.localFailed;
-    await _recordProfileBaseline(latest, resolvedRemote);
-    return MyPlanRoutingResult.updated;
+    final recorded = await _recordProfileBaseline(latest, remoteUpdatedAt);
+    return recorded
+        ? MyPlanRoutingResult.updated
+        : MyPlanRoutingResult.localFailed;
   }
 
   Future<void> _restoreHorizonProfile(
@@ -436,14 +418,9 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
               overrides: const ProfileOverrides(),
             ),
           );
-      final resolvedRemote = await _resolveRemoteUpdatedAt(
-        session,
-        fallback: remoteUpdatedAt,
-      );
-      if (!_activeSession(session)) return;
       final latest =
           ref.read(profilesProvider).getProfile(matched.id) ?? resetProfile;
-      await _recordProfileBaseline(latest, resolvedRemote);
+      await _recordProfileBaseline(latest, remoteUpdatedAt);
     } catch (_) {
       if (_activeSession(session)) {
         setState(() => _syncError = context.myPlanL10n.syncChangesFailed);
@@ -1869,11 +1846,14 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
         subscriptionUrl,
       );
       if (existing != null) {
-        await _syncMatchedProfile(
+        final result = await _syncMatchedProfile(
           session,
           existing,
           remoteUpdatedAt: remoteUpdatedAt,
         );
+        if (result != MyPlanRoutingResult.updated && _activeSession(session)) {
+          setState(() => _syncError = context.myPlanL10n.syncChangesFailed);
+        }
         return;
       }
       await ref
@@ -1899,12 +1879,7 @@ class _MyPlanViewState extends ConsumerState<MyPlanView>
               ref.read(profilesProvider).getProfile(matched.id) ??
               matched.copyWith(label: myPlanDefaultProfileLabel);
         }
-        final resolvedRemote = await _resolveRemoteUpdatedAt(
-          ref.read(myPlanSessionProvider),
-          fallback: remoteUpdatedAt,
-        );
-        if (!_activeSession(session)) return;
-        await _recordProfileBaseline(matched, resolvedRemote);
+        await _recordProfileBaseline(matched, remoteUpdatedAt);
       }
     } catch (_) {
       if (_activeSession(session)) {
