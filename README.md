@@ -113,7 +113,9 @@
 | `windows-amd64-candidate` | x64 安装器与清单 | 核对来源、安装结果和摘要 |
 | `windows-amd64-verification` | 安装验证报告 | 要求 passed 为真且安装器摘要与候选一致 |
 
-macOS arm64 首选 Codemagic 的 `macos-arm64-check`。手动选择 `horizon` 分支，输入该分支待验收的完整 40 位提交号。工作流核对检出提交与分支，在临时副本构建，校验应用和内核架构、镜像与清单。下载 DMG、`manifest.json`、`build.json` 和对应的 `*-SHA256SUMS` 至同一空目录。这里只用版本名标记候选，不创建 Git 标签，不自动发布。正式合并前另核对发行标签与所有平台的提交、构建号一致。
+macOS arm64 首选 Codemagic 的 `macos-arm64-cached`。手动选择 `horizon` 分支，输入该分支待验收的完整 40 位提交号。工作流核对检出提交与分支，在临时副本构建，校验应用和内核架构、镜像与清单。下载 DMG、`manifest.json`、`build.json` 和对应的 `*-SHA256SUMS` 至同一空目录。这里只用版本名标记候选，不创建 Git 标签，不自动发布。正式合并前另核对发行标签与所有平台的提交、构建号一致。
+
+Codemagic 跨构建复用 Go 编译缓存和按工作区分开的 Cargo 中间文件。每次重新检出源码、打包和核验，保持 Release 编译参数不变。依赖或工具链变化后，如需重新生成缓存，可在应用的 Caching 页清除该工作流的缓存，再手动构建。
 
 macOS 本机备用打包使用同一提交和构建号。先在用户主目录之外的临时目录准备干净副本。打包前会检查应用内是否残留本机主目录路径，命中时停止生成镜像。以下命令用于该副本，安装 Flutter 3.50.1、Go 1.27.1、Rust、appdmg 和 Android SDK Build Tools 后执行。先将同一次成功运行的 Linux 和 Android 制品分别解压到 `dist/linux` 与 `dist/android`，保留原清单和校验文件。从该运行的 `build.json` 读取 `tag`、`build_number`，分别设置为 `tag`、`build`，`sha` 设置为该运行的完整提交号。
 
