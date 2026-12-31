@@ -1,14 +1,19 @@
+# Manual verification only. No automatic triggers, store credentials or publishing.
 workflows:
-  macos-arm64-release:
-    name: macOS arm64 manual DMG (Horizon)
+  macos-arm64-check:
+    name: FlClash macOS arm64 candidate
     instance_type: mac_mini_m2
     max_build_duration: 45
+    inputs:
+      expected_commit:
+        description: Full 40-character commit from the horizon branch
+        type: string
     environment:
       xcode: latest
+      flutter: 3.50.1
       vars:
-        FLUTTER_VERSION: "3.50.1"
-        GO_VERSION: "1.27.1"
-        FLUTTER_MACOS_ARM64_ONLY: "true"
+        EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        GOTOOLCHAIN: go1.27.1
         CARGO_PROFILE_RELEASE_LTO: "thin"
         CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         CARGO_INCREMENTAL: "0"
@@ -17,94 +22,84 @@ workflows:
         - $HOME/.pub-cache
         - $HOME/Library/Caches/CocoaPods
         - $HOME/go/pkg/mod
-        - $HOME/.cache/go-build
         - $HOME/.cargo/registry
         - $HOME/.cargo/git
-        - $HOME/.rustup
-        - $HOME/.local/flutter-3.50.1
-        - $HOME/.local/go-1.27.1
-        - $CM_BUILD_DIR/plugins/rust_api/rust/target
-        - $CM_BUILD_DIR/.dart_tool/hooks_runner
     scripts:
-      - name: Resolve release tag and checkout submodules over HTTPS
+      - name: Check branch, commit and version
         script: |
+          #!/usr/bin/env bash
           set -euo pipefail
-          version="$(sed -n 's/^version: //p' pubspec.yaml)"
-          TAG="v${version%+*}"
-          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-horizon\.[0-9]+$ ]]; then
-            echo "Expected a Horizon version in pubspec.yaml" >&2
-            exit 1
-          fi
-          echo "RESOLVED_TAG=$TAG" >> "$CM_ENV"
-          echo "RESOLVED_SEMVER=${BASH_REMATCH[1]}" >> "$CM_ENV"
-
-          git config --global url."https://github.com/".insteadOf "git@github.com:"
-          git submodule sync --recursive
+          [[ "$CM_BRANCH" == horizon && "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$CM_COMMIT" == "$EXPECTED_COMMIT" && "$(git rev-parse HEAD)" == "$EXPECTED_COMMIT" ]] || exit 1
+          committed="$(sed -n 's/^version: //p' pubspec.yaml)"
+          [[ "$committed" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-horizon\.([0-9]+)\+([1-9][0-9]{9})$ ]] || exit 1
+          semver="${BASH_REMATCH[1]}"
+          build="${BASH_REMATCH[3]}"
+          (( build >= 2026122011 && build + 2000 <= 2100000000 )) || exit 1
+          printf 'APP_TAG=v%s\nAPP_VERSION=%s\nAPP_BUILD=%s\n' "${committed%+*}" "$semver" "$build" >> "$CM_ENV"
+      - name: Package in an isolated checkout
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 ]] || exit 1
+          work="$(mktemp -d /private/tmp/flclash.XXXXXXXX)"
+          trap 'rm -rf -- "$work"' EXIT
+          git clone --no-hardlinks --no-checkout "$CM_BUILD_DIR" "$work/src"
+          cd "$work/src"
+          git checkout --detach "$EXPECTED_COMMIT"
           git submodule update --init --recursive
-
-      - name: Ensure Flutter 3.50.1, Go 1.27.1, Rust, and appdmg
-        script: |
-          set -euo pipefail
-
-          # Ensure Flutter matches FLUTTER_VERSION (install cached copy if preinstalled version differs).
-          FLUTTER_DIR="$HOME/.local/flutter-${FLUTTER_VERSION}"
-          if [[ ! -x "$FLUTTER_DIR/bin/flutter" ]]; then
-            mkdir -p "$HOME/.local"
-            git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$FLUTTER_DIR"
+          git submodule status --recursive > "$work/modules"
+          if grep -Eq '^[-+U]' "$work/modules"; then exit 1; fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          flutter --version --machine | jq -e '.frameworkVersion == "3.50.1"'
+          if ! command -v go >/dev/null; then
+            curl -fsSL --retry 3 "https://go.dev/dl/$GOTOOLCHAIN.darwin-arm64.tar.gz" -o "$work/go.tar.gz"
+            tar -xzf "$work/go.tar.gz" -C "$work"
+            export PATH="$work/go/bin:$PATH"
           fi
-
-          # Ensure Go matches GO_VERSION.
-          GO_DIR="$HOME/.local/go-${GO_VERSION}"
-          if [[ ! -x "$GO_DIR/bin/go" ]]; then
-            mkdir -p "$GO_DIR"
-            curl -fsSL --retry 3 "https://go.dev/dl/go${GO_VERSION}.darwin-arm64.tar.gz" \
-              | tar -xz -C "$GO_DIR" --strip-components=1
-          fi
-
-          # Ensure Rust toolchain is on PATH (install rustup if absent on image).
-          if [[ -f "$HOME/.cargo/env" ]]; then
-            # shellcheck disable=SC1091
-            source "$HOME/.cargo/env"
-          fi
-          if ! command -v cargo >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-            # shellcheck disable=SC1091
-            source "$HOME/.cargo/env"
-          fi
-
-          NEW_PATH="$HOME/.cargo/bin:$GO_DIR/bin:$FLUTTER_DIR/bin:$PATH"
-          echo "PATH=$NEW_PATH" >> "$CM_ENV"
-          export PATH="$NEW_PATH"
-          flutter --version
+          (cd core && [[ "$(go env GOVERSION)" == "$GOTOOLCHAIN" ]]) || exit 1
           go version
+          if ! command -v rustup >/dev/null; then
+            curl -fsSL --retry 3 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          fi
+          rust="$(sed -n 's/^channel = "\(.*\)"$/\1/p' plugins/rust_api/rust/rust-toolchain.toml)"
+          rustup toolchain install "$rust" --profile minimal --target aarch64-apple-darwin
+          export RUSTUP_TOOLCHAIN="$rust"
+          xcodebuild -version
           cargo --version
           rustc --version
-
-          if ! command -v appdmg >/dev/null 2>&1; then
-            npm install -g appdmg
-          fi
-
-      - name: Apply version, fetch pinned CA bundle, and build macOS arm64 DMG
-        script: |
-          set -euo pipefail
-          committed="$(sed -n 's/^version: .*+\([0-9]*\)$/\1/p' pubspec.yaml)"
-          sed "s/^version: .*/version: ${RESOLVED_SEMVER}+${committed}/" pubspec.yaml > pubspec.yaml.tmp
-          mv pubspec.yaml.tmp pubspec.yaml
-
-          CA_BUNDLE="cacert-2026-09-25.pem"
-          CA_BUNDLE_SHA256="a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505"
-          CA_DEST="core/Clash.Meta/component/ca/ca-certificates.crt"
-          curl -fsSL --retry 3 -o "$CA_DEST" "https://curl.se/ca/$CA_BUNDLE"
-          echo "${CA_BUNDLE_SHA256}  ${CA_DEST}" | shasum -a 256 -c -
-
+          pod --version
+          if ! command -v appdmg >/dev/null; then npm install --prefix "$work/tools" appdmg@0.6.6; fi
+          export PATH="$work/tools/node_modules/.bin:$PATH"
+          ca=core/Clash.Meta/component/ca/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$ca" https://curl.se/ca/cacert-2026-09-25.pem
+          echo "a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505  $ca" | shasum -a 256 -c -
+          sed -i '' "s/^version: .*/version: $APP_VERSION+$APP_BUILD/" pubspec.yaml
           flutter pub get --enforce-lockfile
-          dart tool/package.dart macos \
-            --tag "$RESOLVED_TAG" \
-            --env stable --arch arm64 \
-            --targets dmg \
-            --out dist
-
+          dart tool/package.dart macos --tag "$APP_TAG" --env stable --arch arm64 --targets dmg --out dist/macos
+          apps=(build/macos/Build/Products/Release/*.app)
+          app="${apps[0]}"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          for bin in "$executable" FlClashCore; do
+            arch="$(lipo -archs "$app/Contents/MacOS/$bin")"
+            echo "$bin: $arch"
+            [[ "$arch" == arm64 ]] || exit 1
+          done
+          hdiutil verify -nocache dist/macos/*.dmg
+          jq -n --arg tag "$APP_TAG" --arg commit "$EXPECTED_COMMIT" --arg build_number "$APP_BUILD" \
+            '{tag:$tag,commit:$commit,build_number:$build_number}' > dist/macos/build.json
+          python3 -B - <<'PY'
+          import os, pathlib, sys
+          sys.path.insert(0, 'tool')
+          from merge_release_manifest import read_part
+          out = pathlib.Path('dist/macos')
+          data = dict(tag=os.environ['APP_TAG'], commit=os.environ['EXPECTED_COMMIT'], build_number=os.environ['APP_BUILD'])
+          print(read_part(out, 'macos', data)['name'])
+          PY
+          mkdir -p "$CM_BUILD_DIR/candidate"
+          cp dist/macos/{*.dmg,*-SHA256SUMS,manifest.json,build.json} "$CM_BUILD_DIR/candidate/"
     artifacts:
-      - dist/*.dmg
-      - dist/manifest.json
-      - dist/*-SHA256SUMS
+      - candidate/*.dmg
+      - candidate/manifest.json
+      - candidate/build.json
+      - candidate/*-SHA256SUMS
