@@ -74,8 +74,9 @@
 
 | 文件路径 | 作用说明 |
 | --- | --- |
-| `.github/workflows/build.yaml` | Ubuntu 生成 Linux、未签名 Android 和 Windows 输入，成功后串行调用 Windows 原生任务 |
-| `codemagic.yaml` | Codemagic 手动构建 macOS arm64 候选，保留本机备用流程 |
+| `.github/workflows/build.yaml` | 校验发行标签后并行运行 Ubuntu 和 macOS，Windows 依赖 Ubuntu 的输入 |
+| `codemagic.yaml` | Codemagic 按标签或手动按分支构建 macOS arm64 候选 |
+| `tool/codemagic_macos.py` | 通过 Codemagic API v3 启动标签构建并校验返回的 macOS 制品 |
 | `tool/merge_release_manifest.py` | 多平台构建产物合并生成统一 `manifest.json` 与 `SHA256SUMS` 工具 |
 | `plugins/rust_api/rust/rust-toolchain.toml` | Rust 工具链版本对齐至 `1.99.1` |
 | `.gitignore`、`.gitmodules`、`README.md` | 忽略上游临时 Agent/IDE 配置目录、将公开子模块改为 HTTPS 以便 Codemagic 免 SSH 拉取，并维护本说明文档 |
@@ -109,15 +110,22 @@
 |---|---|---|
 | `linux-amd64` | AppImage | 核对清单与摘要 |
 | `android-arm64-unsigned` | 正式包名、未签名 APK | 用原长期证书本地签名，核对包内容和签名 |
+| `macos-arm64` | DMG、构建信息、清单和校验文件 | 解压到 `dist/macos`，与同一提交的其他平台制品合并 |
 | `windows-amd64-inputs` | Core、实验性 Windows 内核中间文件、工具链信息 | 供 [Windows 原生工作流](.github/workflows/windows.yaml) 复用 Core 和核对引擎，禁止作为安装包发布 |
 | `windows-amd64-candidate` | x64 安装器与清单 | 核对来源、安装结果和摘要 |
 | `windows-amd64-verification` | 安装验证报告 | 要求 passed 为真且安装器摘要与候选一致 |
 
-macOS arm64 首选 Codemagic 的 `macos-arm64-cached`。手动选择 `horizon` 分支，输入该分支待验收的完整 40 位提交号。工作流核对检出提交与分支，在临时副本构建，校验应用和内核架构、镜像与清单。下载 DMG、`manifest.json`、`build.json` 和对应的 `*-SHA256SUMS` 至同一空目录。这里只用版本名标记候选，不创建 Git 标签，不自动发布。正式合并前另核对发行标签与所有平台的提交、构建号一致。
+### macOS 自动构建与本机备用
+
+在 GitHub 的 Settings → Environments 创建 `codemagic`，仅允许标签 `v*.*.*-horizon.*`。在该环境的 Variables 设 `CODEMAGIC_APP_ID`，在 Environment secrets 设 `CODEMAGIC_API_TOKEN`。使用有权构建目标应用的 Codemagic 账户令牌。令牌只交给取包步骤，禁止写入仓库、制品或日志。
+
+新建发行标签通过来源和版本检查后，`macos` 与 Ubuntu 并行。Actions 按同一标签和完整提交号启动 `macos-arm64-cached`，按返回的构建编号查询，最长等待 50 分钟。核对应用、工作流、标签、提交后，使用临时地址下载 ZIP。仅接收 `candidate/` 下的 DMG、`build.json`、`manifest.json` 和 `*-SHA256SUMS`。校验构建号、平台、文件名、大小和摘要后上传 `macos-arm64`。工作流不创建发行版。手动试编仍可在 Codemagic 选择 `horizon`，填入完整的 40 位提交号，无需打标签。
+
+缺少凭据、超时或校验失败时，macOS 任务失败，其他平台继续。重跑前按日志中的构建编号检查 Codemagic，启动请求失联或取消 Actions 后远端仍可能运行。重跑 macOS 任务会发起新构建。若已成功，可从该次 Codemagic 构建下载并核对同一提交的四个文件，或采用下方本机备用流程。缺少通过校验的 macOS 制品时停止合并。
 
 Codemagic 跨构建复用 Go 编译缓存和按工作区分开的 Cargo 中间文件。每次重新检出源码、打包和核验，保持 Release 编译参数不变。依赖或工具链变化后，如需重新生成缓存，可在应用的 Caching 页清除该工作流的缓存，再手动构建。
 
-macOS 本机备用打包使用同一提交和构建号。先在用户主目录之外的临时目录准备干净副本。打包前会检查应用内是否残留本机主目录路径，命中时停止生成镜像。以下命令用于该副本，安装 Flutter 3.50.1、Go 1.27.1、Rust、appdmg 和 Android SDK Build Tools 后执行。先将同一次成功运行的 Linux 和 Android 制品分别解压到 `dist/linux` 与 `dist/android`，保留原清单和校验文件。从该运行的 `build.json` 读取 `tag`、`build_number`，分别设置为 `tag`、`build`，`sha` 设置为该运行的完整提交号。
+以下仅在需要本机备用打包时执行，使用同一提交和构建号。先在用户主目录之外的临时目录准备干净副本。打包前会检查应用内是否残留本机主目录路径，命中时停止生成镜像。以下命令用于该副本，安装 Flutter 3.50.1、Go 1.27.1、Rust、appdmg 和 Android SDK Build Tools 后执行。先将同一次成功运行的 Linux 和 Android 制品分别解压到 `dist/linux` 与 `dist/android`，保留原清单和校验文件。从该运行的 `build.json` 读取 `tag`、`build_number`，分别设置为 `tag`、`build`，`sha` 设置为该运行的完整提交号。
 
 ```bash
 set -euo pipefail
@@ -133,6 +141,10 @@ FLUTTER_MACOS_ARM64_ONLY=true dart tool/package.dart macos --arch arm64 --target
 jq -n --arg tag "$tag" --arg commit "$sha" --arg build_number "$build" \
   '{tag:$tag,commit:$commit,build_number:$build_number}' > dist/macos/build.json
 ```
+
+### 汇总制品与 Android 签名
+
+将同一运行的 Linux、Android、macOS 制品分别解压到 `dist/linux`、`dist/android`、`dist/macos`。本机备用时保留刚生成的 `dist/macos`。从 Linux 的 `build.json` 读取 `tag`、`build_number`、`commit` 分别作为 `tag`、`build`、`sha`，令 `version=${tag#v}`。
 
 Android 使用从 `v0.9.5-horizon.6` 起的长期签名。用本机 Android SDK 的 `apksigner` 和安全保管的密钥库签名，密码由本机交互输入。保留原 APK，签名结果另存。CI 核对包名 `com.follow.clash`、版本名与 arm64 的 `versionCode`（基础号加 2000）。下例的 `keystore` 是本地密钥库路径。
 

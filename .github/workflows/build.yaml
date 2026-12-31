@@ -23,12 +23,11 @@ env:
   CARGO_INCREMENTAL: '0'
 
 jobs:
-  build:
+  prepare:
     if: github.event.created && !github.event.deleted
     runs-on: ubuntu-22.04
     outputs:
       build_number: ${{ steps.version.outputs.build_number }}
-      core_sha256: ${{ steps.windows.outputs.core_sha256 }}
     defaults:
       run:
         shell: bash
@@ -37,23 +36,42 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          submodules: recursive
           persist-credentials: false
 
-      - name: Check version and prepare build copy
+      - name: Validate release tag and source
         id: version
         run: |
           [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-horizon\.[0-9]+$ ]]
-          name="${BASH_REMATCH[1]}"
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$GITHUB_SHA" ]]
           git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/horizon
           committed="$(sed -n 's/^version: //p' pubspec.yaml)"
           BUILD_NUMBER="${committed##*+}"
           [[ "$committed" == "${TAG#v}+$BUILD_NUMBER" && "$BUILD_NUMBER" =~ ^[1-9][0-9]{9}$ ]]
           (( BUILD_NUMBER >= 2026122011 && BUILD_NUMBER + 2000 <= 2100000000 ))
-          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
           echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
-          sed -i "s/^version: .*/version: $name+$BUILD_NUMBER/" pubspec.yaml
+
+  build:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    outputs:
+      build_number: ${{ needs.prepare.outputs.build_number }}
+      core_sha256: ${{ steps.windows.outputs.core_sha256 }}
+    env:
+      BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Prepare build copy
+        run: |
+          version="${TAG#v}"
+          sed -i "s/^version: .*/version: ${version%%-*}+$BUILD_NUMBER/" pubspec.yaml
           jq -n --arg tag "$TAG" --arg commit "$GITHUB_SHA" --arg build_number "$BUILD_NUMBER" \
             '{tag:$tag,commit:$commit,build_number:$build_number}' > "$RUNNER_TEMP/build.json"
           git submodule status --recursive
@@ -201,6 +219,31 @@ jobs:
         with:
           name: windows-amd64-inputs
           path: dist/windows/
+          if-no-files-found: error
+
+  macos:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    environment:
+      name: codemagic
+      deployment: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: tool
+      - name: Build on Codemagic and verify macOS candidate
+        env:
+          CODEMAGIC_APP_ID: ${{ vars.CODEMAGIC_APP_ID }}
+          CODEMAGIC_API_TOKEN: ${{ secrets.CODEMAGIC_API_TOKEN }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+        run: python3 -Bu tool/codemagic_macos.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: dist/macos/
           if-no-files-found: error
 
   windows:

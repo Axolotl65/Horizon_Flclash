@@ -213,7 +213,7 @@ void main() {
     });
   });
 
-  test('Ubuntu feeds a serial, read-only Windows build', () {
+  test('Validated tags fan out to Ubuntu and Codemagic before Windows', () {
     final workflow =
         loadYaml(File('.github/workflows/build.yaml').readAsStringSync())
             as YamlMap;
@@ -229,7 +229,24 @@ void main() {
       jobs['windows']['with']['build_number'],
       r'${{ needs.build.outputs.build_number }}',
     );
-    expect(jobs.keys, ['build', 'windows']);
+    expect(jobs.keys, ['prepare', 'build', 'macos', 'windows']);
+    expect(jobs['build']['needs'], 'prepare');
+    final mac = jobs['macos'];
+    expect(mac['needs'], 'prepare');
+    expect(mac['environment']['name'], 'codemagic');
+    expect(mac['steps'].last['with']['name'], 'macos-arm64');
+    final bridge = mac['steps'].singleWhere(
+      (step) =>
+          (step['run'] as String?)?.contains('codemagic_macos.py') == true,
+    );
+    expect(
+      bridge['env']['BUILD_NUMBER'],
+      r'${{ needs.prepare.outputs.build_number }}',
+    );
+    expect(
+      bridge['env']['CODEMAGIC_API_TOKEN'],
+      r'${{ secrets.CODEMAGIC_API_TOKEN }}',
+    );
     expect(jobs['windows']['needs'], 'build');
     expect(jobs['windows']['uses'], './.github/workflows/windows.yaml');
     expect(jobs['windows']['with']['input_run'], r'${{ github.run_id }}');

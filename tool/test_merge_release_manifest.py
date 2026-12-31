@@ -1,4 +1,5 @@
 import argparse
+import io
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -6,6 +7,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+from codemagic_macos import WORKFLOW, build_candidate, collect
 from merge_release_manifest import ANDROID_CERT, TARGETS, digest, finalize, read_part
 
 
@@ -64,3 +66,38 @@ class ReleaseTest(unittest.TestCase):
             path.write_text(json.dumps(dict(manifest, artifacts=manifest["artifacts"] * count)))
             with self.assertRaisesRegex(ValueError, "exactly one"):
                 read_part(self.args.macos, "macos", self.build)
+
+    @patch("codemagic_macos.time.sleep")
+    @patch("codemagic_macos.api")
+    def test_macos_poll_is_bound_to_one_tag_build(self, api, sleep):
+        app, run = "1" * 24, "2" * 24
+        url = "https://example.test/artifact.zip"
+        result = dict(status="finished", app_id=app, id=run, workflow=dict(id=WORKFLOW),
+                      tag=self.build["tag"], commit=dict(hash=self.build["commit"]),
+                      artifacts=[dict(name="candidate.zip", short_lived_download_url=url)])
+        api.side_effect = [dict(id=run), ConnectionError(), dict(status="building"), result]
+        self.assertEqual(build_candidate(app, "fixture", self.build), url)
+        start, *polls = [call.args for call in api.call_args_list]
+        self.assertEqual(start[2]["tag"], self.build["tag"])
+        self.assertEqual(start[2]["inputs"]["expected_commit"], self.build["commit"])
+        self.assertEqual(polls, [("fixture", f"builds/{run}")] * 3)
+        for wrong in (dict(status="failed"), dict(result, commit=dict(hash="b" * 40)),
+                      dict(result, tag="other"), dict(result, artifacts=[])):
+            api.side_effect = [dict(id=run), wrong]
+            with self.assertRaises(ValueError):
+                build_candidate(app, "fixture", self.build)
+
+    @patch("codemagic_macos.urlopen")
+    def test_macos_zip_checked_before_upload(self, download):
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as zip_file:
+            for path in self.args.macos.iterdir():
+                zip_file.write(path, "candidate/" + path.name)
+        url = "https://example.test/artifact.zip"
+        download.side_effect = [io.BytesIO(archive.getvalue()) for _ in range(2)]
+        with self.assertRaisesRegex(ValueError, "commit"):
+            collect(url, dict(self.build, commit="b" * 40), self.args.dist)
+        self.assertFalse(self.args.dist.exists())
+        collect(url, self.build, self.args.dist)
+        download.assert_called_with(url, timeout=120)
+        self.assertEqual(read_part(self.args.dist, "macos", self.build)["arch"], "arm64")

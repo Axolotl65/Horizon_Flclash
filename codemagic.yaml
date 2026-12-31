@@ -1,4 +1,4 @@
-# Manual verification only. No automatic triggers, store credentials or publishing.
+# Started manually on horizon or by the release workflow via API. No webhooks or publishing.
 workflows:
   macos-arm64-cached:
     name: FlClash macOS arm64 candidate (Go + Rust cache)
@@ -6,7 +6,7 @@ workflows:
     max_build_duration: 45
     inputs:
       expected_commit:
-        description: Full 40-character commit from the horizon branch
+        description: Full 40-character commit to build
         type: string
     environment:
       xcode: latest
@@ -30,13 +30,19 @@ workflows:
         script: |
           #!/usr/bin/env bash
           set -euo pipefail
-          [[ "$CM_BRANCH" == horizon && "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ ]] || exit 1
           [[ "$CM_COMMIT" == "$EXPECTED_COMMIT" && "$(git rev-parse HEAD)" == "$EXPECTED_COMMIT" ]] || exit 1
           committed="$(sed -n 's/^version: //p' pubspec.yaml)"
           [[ "$committed" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-horizon\.([0-9]+)\+([1-9][0-9]{9})$ ]] || exit 1
           semver="${BASH_REMATCH[1]}"
           build="${BASH_REMATCH[3]}"
           (( build >= 2026122011 && build + 2000 <= 2100000000 )) || exit 1
+          # CM_TAG may be unset for API builds. Actions passes the requested tag separately.
+          if [[ -n "${EXPECTED_TAG:-}" ]]; then
+            [[ "$EXPECTED_TAG" == "v${committed%+*}" && "${CM_TAG:-$EXPECTED_TAG}" == "$EXPECTED_TAG" ]] || exit 1
+          else
+            [[ "${CM_BRANCH:-}" == horizon && -z "${CM_TAG:-}" ]] || exit 1
+          fi
           printf 'APP_TAG=v%s\nAPP_VERSION=%s\nAPP_BUILD=%s\n' "${committed%+*}" "$semver" "$build" >> "$CM_ENV"
       - name: Package in an isolated checkout
         script: |
